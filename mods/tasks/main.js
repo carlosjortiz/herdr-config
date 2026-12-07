@@ -1,13 +1,12 @@
 // Tasks: the board of the agent you look at, the work put off for later, and the sessions of this folder.
 // Data comes from the `board` CLI (D:\personal\agent-plugins\board): `board view` prints it as JSON.
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { agents, checking, exec, focused, hc, home, panes, run, settings, spaces, theme, watchFolder } from "herdr";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
-const ICON = { pending: "○", in_progress: "◉", done: "✔", blocked: "✖" };
-const SESSION = { self: "◆", open: "◈", closed: "◇" };
+const ICONS = "mods/tasks/icons/";
 const DAY = 86400000;
 
 function age(ms) {
@@ -116,17 +115,35 @@ export default class Tasks extends View {
     const height = this.size ? this.size.height / zoom - 16 : null;
     const heights = height ? [Math.round(height * 0.3), Math.round(height * 0.3), height - 2 * Math.round(height * 0.3)] : [null, null, null];
 
+    // A small icon, centered in a fixed 16 px cell, so every row lines up.
+    const icon = (name, color, spin = false) =>
+      div().w(16).h(16).flex_none().flex().items_center().justify_center()
+        .child(spin ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(color).spin(900) : svg(ICONS + name + ".svg").size(13).text_color(color));
+
+    const statusIcon = (status, working) => {
+      if (status === "done") return icon("check", t.ansi2);
+      if (status === "failed") return icon("cross", t.ansi1);
+      if (status === "blocked") return icon("wait", t.ansi3);
+      if (status === "in_progress") return working ? icon(null, t.accent, true) : icon("dot", t.accent);
+      return icon("circle", t.dim);
+    };
+
     const button = (id, label, onClick, danger = false) =>
-      div().id(id).h(24).px(8).flex().items_center().rounded(6).border_1().border_color(danger ? t.blocked : t.border)
-        .text_size(11.5).text_color(danger ? t.blocked : t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+      div().id(id).h(24).px(8).flex().items_center().rounded(6).border_1().border_color(danger ? t.ansi1 : t.border)
+        .text_size(11.5).text_color(danger ? t.ansi1 : t.foreground).bg(t.background).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }).child(label);
 
-    const row = (key, children, open) =>
-      h_flex().id(key).min_h(26).px(8).gap(8).items_center().rounded(7).cursor_pointer()
-        .when(open, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => this.toggle(key, cx)).children(children);
+    const line = (text, color = t.muted) => div().text_size(11.5).text_color(color).child(text);
 
-    const note = (text, color = t.muted) => div().pl(26).pr(8).text_size(11.5).text_color(color).child(text);
+    // One item and what belongs to it. Opened, it becomes a framed block, and a line on the left
+    // joins its text to its row, so it is clear which item the text is about.
+    const group = (key, rowChildren, below, open, alwaysBelow = []) =>
+      v_flex().id("g-" + key).rounded(8).border_1().border_color(open ? t.border : t.background).when(open, (e) => e.bg(t.raised))
+        .child(h_flex().id(key).min_h(28).px(7).gap(8).items_center().rounded(7).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx)).children(rowChildren))
+        .when(alwaysBelow.length > 0 && !open, (e) => e.child(v_flex().pl(31).pr(8).pb(4).gap(2).children(alwaysBelow)))
+        .when(open && (below.length > 0 || alwaysBelow.length > 0), (e) => e.child(
+          v_flex().ml(14).mr(8).mb(8).mt(2).pl(16).border_l(2).border_color(t.accent).gap(4).children([...alwaysBelow, ...below])));
 
     const box = (id, title, subtitle, h, items) =>
       v_flex().id("box-" + id).when(h !== null, (e) => e.h(h)).when(h === null, (e) => e.flex_1()).min_h(60).flex_none()
@@ -135,33 +152,33 @@ export default class Tasks extends View {
           .child(div().font_semibold().text_size(12.5).child(title))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle)))
         .child(div().flex_1().min_h(0).relative()
-          .child(v_flex().id("list-" + id).absolute().inset_0().overflow_y_scroll().p(6).gap(2).children(items))
+          .child(v_flex().id("list-" + id).absolute().inset_0().overflow_y_scroll().p(6).gap(3).children(items))
           .child(Scrollbar.vertical("list-" + id).absolute().inset_0()));
 
     // ---- Current session
     const current = d?.current;
     const currentItems = [];
-    if (!current) currentItems.push(note(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim));
+    if (!current) currentItems.push(div().p(8).child(line(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim)));
     else {
       if (current.goal) currentItems.push(div().px(8).py(2).text_size(12).text_color(t.muted).child(current.goal));
       for (const task of current.tasks) {
         const key = "c:" + task.id, open = this.open.has(key), active = task.status === "in_progress";
-        const color = task.status === "done" ? t.done : task.status === "blocked" ? t.blocked : active ? t.working : t.dim;
         const time = task.startedAt ? duration((task.endedAt ?? d.now) - task.startedAt) : "";
-        currentItems.push(row(key, [
-          div().w(14).text_color(color).child(ICON[task.status]),
-          div().flex_1().min_w(0).truncate().text_size(12.5).when(active, (e) => e.font_semibold()).when(task.status === "pending", (e) => e.text_color(t.muted)).child(task.title),
-          div().text_size(10.5).text_color(t.dim).child([task.id, time].filter(Boolean).join(" · ")),
-        ], open));
         const status = [active ? task.phase : null, active && where.working ? current.activity?.text : null, task.note].filter(Boolean);
-        if (status.length) currentItems.push(note(status.join(" · "), active ? t.working : t.muted));
-        if (open && task.detail) currentItems.push(note(task.detail, t.foreground));
+        const color = active ? t.accent : task.status === "blocked" ? t.ansi3 : task.status === "failed" ? t.ansi1 : t.muted;
+        const below = [];
+        if (task.detail) below.push(line(task.detail, t.foreground));
         const stats = active ? task.liveStats : task.git?.stats;
-        if (open && stats) currentItems.push(h_flex().pl(26).gap(8).text_size(11)
+        if (stats) below.push(h_flex().gap(8).text_size(11)
           .child(div().text_color(t.muted).child(stats.modified + " modified · " + stats.added + " added"))
           .child(div().text_color(t.ansi2).child("+" + stats.plus)).child(div().text_color(t.ansi1).child("−" + stats.minus)));
-        const ops = open ? task.ops ?? [] : active ? (task.ops ?? []).slice(-3) : [];
-        for (const op of ops) currentItems.push(note("· " + op.label, t.dim));
+        for (const op of task.ops ?? []) below.push(line("· " + op.label, t.dim));
+        if (!below.length) below.push(line("No detail yet.", t.dim));
+        currentItems.push(group(key, [
+          statusIcon(task.status, where.working),
+          div().flex_1().min_w(0).truncate().text_size(12.5).when(active, (e) => e.font_semibold()).when(task.status === "pending", (e) => e.text_color(t.muted)).child(task.title),
+          div().text_size(10.5).text_color(t.dim).child([task.id, time].filter(Boolean).join(" · ")),
+        ], below, open, status.length ? [line(status.join(" · "), color)] : []));
       }
     }
 
@@ -169,16 +186,11 @@ export default class Tasks extends View {
     const pendingItems = [];
     for (const item of d?.pending ?? []) {
       const key = "p:" + item.id, open = this.open.has(key);
-      pendingItems.push(row(key, [
-        div().w(14).text_color(t.blocked).child("▪"),
-        div().flex_1().min_w(0).truncate().text_size(12.5).child(item.title),
-        div().text_size(10.5).text_color(t.dim).child(item.id),
-      ], open));
-      if (!open) continue;
-      if (item.detail) pendingItems.push(note(item.detail, t.foreground));
-      pendingItems.push(note("from " + (item.origin.name ?? item.origin.sessionId) + " · " + (item.isOpen ? "open" : age(d.now - item.createdAt)), t.dim));
-      if (item.origin.cwd !== where.cwd) pendingItems.push(note(item.origin.cwd, t.dim));
-      pendingItems.push(h_flex().pl(26).py(4).gap(6).flex_wrap()
+      const below = [];
+      if (item.detail) below.push(line(item.detail, t.foreground));
+      below.push(line("from " + (item.origin.name ?? item.origin.sessionId) + " · " + (item.isOpen ? "open" : age(d.now - item.createdAt)), t.dim));
+      if (item.origin.cwd !== where.cwd) below.push(line(item.origin.cwd, t.dim));
+      below.push(h_flex().pt(2).gap(6).flex_wrap()
         .when(Boolean(current && where.terminal), (e) => e.child(button("work-" + item.id, "Work on it here", (cx) =>
           this.board(["take", item.id, "--session", current.sessionId], cx, async (r) => {
             const task = /took \S+ as (T\d+)/.exec(r.stdout)?.[1];
@@ -187,42 +199,45 @@ export default class Tasks extends View {
         .child(button("origin-" + item.id, "Open its session", () =>
           item.isOpen && item.terminal ? run("pane.focus", { terminal: item.terminal }) : this.resume({ id: item.origin.sessionId, name: item.origin.name }, item.origin.cwd)))
         .child(button("done-" + item.id, "Done", (cx) => this.board(["resolve", item.id, "--session", current?.sessionId ?? item.origin.sessionId], cx))));
+      pendingItems.push(group(key, [
+        icon("item", t.ansi3),
+        div().flex_1().min_w(0).truncate().text_size(12.5).child(item.title),
+        div().text_size(10.5).text_color(t.dim).child(item.id),
+      ], below, open));
     }
-    if (!pendingItems.length) pendingItems.push(note("Nothing put off for later. Tell the agent to leave something for later.", t.dim));
+    if (!pendingItems.length) pendingItems.push(div().p(8).child(line("Nothing put off for later. Tell the agent to leave something for later.", t.dim)));
 
-    // ---- Sessions here
+    // ---- Sessions here: this session is a green filled diamond, other open ones blue, closed ones an outline.
     const sessionItems = [];
     for (const s of d?.sessions ?? []) {
       const key = "s:" + s.id, open = this.open.has(key);
       const isSelf = s.id === current?.sessionId;
-      const kind = isSelf ? "self" : s.running ? "open" : "closed";
+      const mark = isSelf ? icon("diamond-fill", t.ansi2) : s.running ? icon("diamond-fill", t.ansi4) : icon("diamond", t.dim);
       const state = isSelf ? "this session" : s.running ? "open" : "closed " + age(d.now - s.mtimeMs);
-      sessionItems.push(h_flex().id(key).px(8).py(4).gap(8).items_start().rounded(7).cursor_pointer()
-        .when(open, (e) => e.bg(t.selected)).hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx))
-        .child(div().w(14).pt(1).text_color(kind === "self" ? t.accent : kind === "open" ? t.done : t.dim).child(SESSION[kind]))
-        .child(v_flex().flex_1().min_w(0)
-          .child(div().truncate().text_size(12.5).font_medium().child(s.name))
-          .child(div().text_size(10.5).text_color(t.dim).child((s.total ? s.done + "/" + s.total + " tasks · " : "") + state))));
-      if (!open || isSelf) continue;
-      const actions = h_flex().pl(26).py(4).gap(6).flex_wrap();
-      if (s.running) {
-        sessionItems.push(actions.when(Boolean(s.terminal), (e) => e.child(button("focus-" + s.id, "Go to it", () => run("pane.focus", { terminal: s.terminal })))));
-      } else if (this.confirm === s.id) {
-        sessionItems.push(actions
+      const below = [];
+      if (s.running && !isSelf && s.terminal) below.push(h_flex().gap(6).child(button("focus-" + s.id, "Go to it", () => run("pane.focus", { terminal: s.terminal }))));
+      else if (!s.running && this.confirm === s.id) {
+        below.push(h_flex().gap(6)
           .child(button("really-" + s.id, "Delete for good", (cx) => { this.confirm = null; this.board(["session-delete", s.id, "--cwd", where.cwd], cx); }, true))
           .child(button("keep-" + s.id, "Keep it", (cx) => { this.confirm = null; cx.notify(); })));
-      } else {
-        sessionItems.push(actions
+      } else if (!s.running) {
+        below.push(h_flex().gap(6)
           .child(button("resume-" + s.id, "Open in new tab", () => this.resume(s, where.cwd)))
           .child(button("delete-" + s.id, "Delete", (cx) => { this.confirm = s.id; cx.notify(); }, true)));
       }
+      sessionItems.push(group(key, [
+        mark,
+        v_flex().flex_1().min_w(0).py(3)
+          .child(div().truncate().text_size(12.5).font_medium().child(s.name))
+          .child(div().text_size(10.5).text_color(t.dim).child((s.total ? s.done + "/" + s.total + " tasks · " : "") + state)),
+      ], below, open && below.length > 0));
     }
-    if (!sessionItems.length) sessionItems.push(note("No sessions in this folder yet.", t.dim));
+    if (!sessionItems.length) sessionItems.push(div().p(8).child(line("No sessions in this folder yet.", t.dim)));
 
     const title = current ? (current.name || current.goal || "This session") + " · " + current.tasks.filter((x) => x.status === "done").length + "/" + current.tasks.length : "";
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
-      .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.blocked).text_size(11).text_color(t.blocked).child(this.error)))
+      .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
       .child(box("current", "Current session", title, heights[0], currentItems))
       .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", heights[1], pendingItems))
       .child(box("sessions", "Sessions here", String(d?.sessions?.length ?? 0), heights[2], sessionItems));
