@@ -10,7 +10,7 @@ const ICONS = "mods/tasks/icons/";
 const DAY = 86400000;
 const HEADER = 36;
 // Each box's share of the panel's height while it is open.
-const SHARE = { current: 0.35, pending: 0.25, sessions: 0.4 };
+const SHARE = { current: 0.4, pending: 0.3, sessions: 0.3 };
 // The groups the Tasks summary counts, and the filter each of its counts sets.
 const FILTER = { done: ["done"], todo: ["pending", "in_progress"], wait: ["blocked"], failed: ["failed"] };
 
@@ -52,6 +52,8 @@ export default class Tasks extends View {
     this.choose = null;
     this.folded = new Set();
     this.filter = null;
+    // Groups the user folded or opened by hand; the others follow the default (only the newest open).
+    this.groupOpen = new Map();
     this.busy = false;
     this.where = null;
     this.size = null;
@@ -183,34 +185,54 @@ export default class Tasks extends View {
           .child(Scrollbar.vertical("list-" + id).absolute().inset_0())));
     };
 
-    // ---- Current session
+    // ---- Tasks: one foldable section per group (one per request), newest first. Only the newest
+    // is open by default. A filter keeps each task under its group and hides groups with no match.
     const current = d?.current;
     const currentItems = [];
+    const taskItem = (task) => {
+      const key = "c:" + task.id, open = this.open.has(key), active = task.status === "in_progress";
+      const time = task.startedAt ? duration((task.endedAt ?? d.now) - task.startedAt) : "";
+      const status = [active ? task.phase : null, active && where.working ? current.activity?.text : null, task.note].filter(Boolean);
+      const color = active ? t.accent : task.status === "blocked" ? t.ansi3 : task.status === "failed" ? t.ansi1 : t.muted;
+      const below = [];
+      if (task.detail) below.push(line(task.detail, t.foreground));
+      const stats = active ? task.liveStats : task.git?.stats;
+      if (stats) below.push(h_flex().gap(8).text_size(11)
+        .child(div().text_color(t.muted).child(stats.modified + " modified · " + stats.added + " added"))
+        .child(div().text_color(t.ansi2).child("+" + stats.plus)).child(div().text_color(t.ansi1).child("−" + stats.minus)));
+      for (const op of task.ops ?? []) below.push(line("· " + op.label, t.dim));
+      if (!below.length) below.push(line("No detail yet.", t.dim));
+      return group(key, [
+        statusIcon(task.status, where.working),
+        div().flex_1().min_w(0).truncate().text_size(12.5).when(active, (e) => e.font_semibold()).when(task.status === "pending", (e) => e.text_color(t.muted)).child(task.title),
+        div().text_size(10.5).text_color(t.dim).child([task.id, time].filter(Boolean).join(" · ")),
+      ], below, open, status.length ? [line(status.join(" · "), color)] : []);
+    };
     if (!current) currentItems.push(div().p(8).child(line(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim)));
+    else if (!current.tasks.length) currentItems.push(div().p(8).child(line("No tasks yet. The agent adds them when it starts a task with several steps.", t.dim)));
     else {
-      if (current.goal) currentItems.push(div().px(8).py(2).text_size(12).text_color(t.muted).child(current.goal));
-      const tasks = this.filter ? current.tasks.filter((x) => FILTER[this.filter].includes(x.status)) : current.tasks;
-      if (!current.tasks.length) currentItems.push(div().p(8).child(line("No tasks yet. The agent adds them when it starts a task with several steps.", t.dim)));
-      else if (!tasks.length) currentItems.push(div().p(8).child(line("No tasks match this filter. Click the count again to show all.", t.dim)));
-      for (const task of tasks) {
-        const key = "c:" + task.id, open = this.open.has(key), active = task.status === "in_progress";
-        const time = task.startedAt ? duration((task.endedAt ?? d.now) - task.startedAt) : "";
-        const status = [active ? task.phase : null, active && where.working ? current.activity?.text : null, task.note].filter(Boolean);
-        const color = active ? t.accent : task.status === "blocked" ? t.ansi3 : task.status === "failed" ? t.ansi1 : t.muted;
-        const below = [];
-        if (task.detail) below.push(line(task.detail, t.foreground));
-        const stats = active ? task.liveStats : task.git?.stats;
-        if (stats) below.push(h_flex().gap(8).text_size(11)
-          .child(div().text_color(t.muted).child(stats.modified + " modified · " + stats.added + " added"))
-          .child(div().text_color(t.ansi2).child("+" + stats.plus)).child(div().text_color(t.ansi1).child("−" + stats.minus)));
-        for (const op of task.ops ?? []) below.push(line("· " + op.label, t.dim));
-        if (!below.length) below.push(line("No detail yet.", t.dim));
-        currentItems.push(group(key, [
-          statusIcon(task.status, where.working),
-          div().flex_1().min_w(0).truncate().text_size(12.5).when(active, (e) => e.font_semibold()).when(task.status === "pending", (e) => e.text_color(t.muted)).child(task.title),
-          div().text_size(10.5).text_color(t.dim).child([task.id, time].filter(Boolean).join(" · ")),
-        ], below, open, status.length ? [line(status.join(" · "), color)] : []));
+      const groups = (current.groups?.length ? current.groups : [{ id: "G1", goal: current.goal }]).slice().reverse();
+      const newest = groups[0]?.id;
+      let shown = 0;
+      for (const g of groups) {
+        const mine = current.tasks.filter((x) => (x.group ?? "G1") === g.id);
+        const matches = this.filter ? mine.filter((x) => FILTER[this.filter].includes(x.status)) : mine;
+        if (this.filter && !matches.length) continue;
+        shown += 1;
+        const isOpen = this.groupOpen.has(g.id) ? this.groupOpen.get(g.id) : g.id === newest || Boolean(this.filter);
+        const done = mine.filter((x) => x.status === "done").length;
+        const waiting = mine.filter((x) => x.status === "blocked").length;
+        const failed = mine.filter((x) => x.status === "failed").length;
+        currentItems.push(h_flex().id("grp-" + g.id).min_h(28).px(7).gap(6).items_center().rounded(7).cursor_pointer()
+          .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { this.groupOpen.set(g.id, !isOpen); cx.notify(); })
+          .child(div().w(16).flex_none().flex().justify_center().child(svg(ICONS + (isOpen ? "chevron-down" : "chevron-right") + ".svg").size(12).text_color(t.dim)))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(g.goal || "Tasks"))
+          .when(waiting > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "wait.svg").size(10).text_color(t.ansi3)).child(div().text_size(10.5).text_color(t.dim).child(String(waiting)))))
+          .when(failed > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "cross.svg").size(10).text_color(t.ansi1)).child(div().text_size(10.5).text_color(t.dim).child(String(failed)))))
+          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(done + "/" + mine.length)));
+        if (isOpen) currentItems.push(v_flex().pl(10).gap(3).children(matches.map(taskItem)));
       }
+      if (!shown) currentItems.push(div().p(8).child(line("No tasks match this filter. Click the count again to show all.", t.dim)));
     }
 
     // ---- Pending
