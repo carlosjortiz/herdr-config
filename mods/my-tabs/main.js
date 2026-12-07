@@ -2,7 +2,6 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
-import { SpaceBackup } from "./backup.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -38,10 +37,7 @@ export default class Tabs extends View {
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     if (checking()) return;
     this.keeper = new AnchorKeeper();
-    this.backup = new SpaceBackup();
     cx.timer.every(1000, () => this.keeper.ensure());
-    cx.timer.every(60000, (cx) => cx.spawn(async () => { await this.backup.run().catch((e) => console.log(`space backup failed: ${e}`)); }));
-    cx.spawn(async () => { await this.backup.run().catch((e) => console.log(`space backup failed: ${e}`)); });
     cx.spawn(async () => {
       for (;;) {
         const c = await nextCommand();
