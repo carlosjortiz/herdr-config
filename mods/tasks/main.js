@@ -8,6 +8,11 @@ import { agents, checking, exec, focused, hc, home, panes, run, settings, spaces
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
 const DAY = 86400000;
+const HEADER = 36;
+// Each box's share of the panel's height while it is open.
+const SHARE = { current: 0.4, pending: 0.2, sessions: 0.4 };
+// The groups the Tasks summary counts, and the filter each of its counts sets.
+const FILTER = { done: ["done"], todo: ["pending", "in_progress"], wait: ["blocked"], failed: ["failed"] };
 
 function age(ms) {
   if (ms < 60000) return "now";
@@ -45,6 +50,8 @@ export default class Tasks extends View {
     this.open = new Set();
     this.confirm = null;
     this.choose = null;
+    this.folded = new Set();
+    this.filter = null;
     this.busy = false;
     this.where = null;
     this.size = null;
@@ -118,7 +125,14 @@ export default class Tasks extends View {
     const d = this.data;
     const zoom = settings().zoom ?? 1;
     const height = this.size ? this.size.height / zoom - 16 : null;
-    const heights = height ? [Math.round(height * 0.3), Math.round(height * 0.3), height - 2 * Math.round(height * 0.3)] : [null, null, null];
+    // Each open box gets its share of the height; a folded box keeps only its header, and the
+    // open boxes split what it leaves in the same proportions.
+    const ids = Object.keys(SHARE);
+    const shown = ids.filter((id) => !this.folded.has(id));
+    const room = height === null ? null : height - (ids.length - shown.length) * HEADER;
+    const total = shown.reduce((sum, id) => sum + SHARE[id], 0);
+    const heights = Object.fromEntries(ids.map((id) =>
+      [id, this.folded.has(id) ? HEADER : room === null ? null : Math.max(60, Math.floor((room * SHARE[id]) / total))]));
 
     // A small icon, centered in a fixed 16 px cell, so every row lines up.
     const icon = (name, color, spin = false) =>
@@ -151,17 +165,23 @@ export default class Tasks extends View {
         .when(alwaysBelow.length > 0 || (open && below.length > 0), (e) => e.child(
           v_flex().pl(31).pr(8).pb(open ? 8 : 4).gap(4).children(open ? [...alwaysBelow, ...below] : alwaysBelow)));
 
-    // A card with a header: the title, then a subtitle that fades out before the right-hand part.
-    const box = (id, title, subtitle, h, items, right = null) =>
-      v_flex().id("box-" + id).when(h !== null, (e) => e.h(h)).when(h === null, (e) => e.flex_1()).min_h(60).flex_none()
+    // A card with a header: a chevron that folds it, the title, then a subtitle that fades out before
+    // the right-hand part. A click anywhere on the header folds or unfolds the card.
+    const box = (id, title, subtitle, items, right = null) => {
+      const folded = this.folded.has(id), h = heights[id];
+      return v_flex().id("box-" + id).when(h !== null, (e) => e.h(h)).when(h === null, (e) => e.when(folded, (f) => f.h(HEADER)).when(!folded, (f) => f.flex_1().min_h(60))).flex_none()
         .rounded(10).bg(t.background).border_1().border_color(t.border).overflow_hidden()
-        .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(h_flex().id("head-" + id).h(HEADER - 2).flex_none().pl(8).pr(12).gap(6).items_center().cursor_pointer()
+          .when(!folded, (e) => e.border_b(1).border_color(t.border)).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { if (folded) this.folded.delete(id); else this.folded.add(id); cx.notify(); })
+          .child(svg(ICONS + (folded ? "chevron-right" : "chevron-down") + ".svg").size(12).text_color(t.dim))
           .child(div().flex_none().font_semibold().text_size(12.5).child(title))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle))
           .when(right !== null, (e) => e.child(div().flex_none().pl(8).child(right))))
-        .child(div().flex_1().min_h(0).relative()
+        .when(!folded, (e) => e.child(div().flex_1().min_h(0).relative()
           .child(v_flex().id("list-" + id).absolute().inset_0().overflow_y_scroll().p(6).gap(3).children(items))
-          .child(Scrollbar.vertical("list-" + id).absolute().inset_0()));
+          .child(Scrollbar.vertical("list-" + id).absolute().inset_0())));
+    };
 
     // ---- Current session
     const current = d?.current;
@@ -169,7 +189,10 @@ export default class Tasks extends View {
     if (!current) currentItems.push(div().p(8).child(line(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim)));
     else {
       if (current.goal) currentItems.push(div().px(8).py(2).text_size(12).text_color(t.muted).child(current.goal));
-      for (const task of current.tasks) {
+      const tasks = this.filter ? current.tasks.filter((x) => FILTER[this.filter].includes(x.status)) : current.tasks;
+      if (!current.tasks.length) currentItems.push(div().p(8).child(line("No tasks yet. The agent adds them when it starts a task with several steps.", t.dim)));
+      else if (!tasks.length) currentItems.push(div().p(8).child(line("No tasks match this filter. Click the count again to show all.", t.dim)));
+      for (const task of tasks) {
         const key = "c:" + task.id, open = this.open.has(key), active = task.status === "in_progress";
         const time = task.startedAt ? duration((task.endedAt ?? d.now) - task.startedAt) : "";
         const status = [active ? task.phase : null, active && where.working ? current.activity?.text : null, task.note].filter(Boolean);
@@ -248,19 +271,24 @@ export default class Tasks extends View {
     }
     if (!sessionItems.length) sessionItems.push(div().p(8).child(line("No sessions in this folder yet.", t.dim)));
 
-    // The Tasks header: the session's name, then on the right how many tasks are done, left, waiting and failed.
-    const count = (status) => current ? current.tasks.filter((x) => (Array.isArray(status) ? status.includes(x.status) : x.status === status)).length : 0;
-    const tally = (name, color, n) => h_flex().gap(2).items_center().child(svg(ICONS + name + ".svg").size(11).text_color(color)).child(div().text_size(11).text_color(t.muted).child(String(n)));
-    const summary = current ? h_flex().gap(9).items_center()
-      .child(tally("check", green, count("done")))
-      .child(tally("circle", t.muted, count(["pending", "in_progress"])))
-      .child(tally("wait", t.ansi3, count("blocked")))
-      .child(tally("cross", t.ansi1, count("failed"))) : null;
+    // The Tasks header: the session's name, then on the right how many tasks are done, left, waiting and
+    // failed. A click on a count shows only those tasks; a second click shows all of them again.
+    const count = (group) => current ? current.tasks.filter((x) => FILTER[group].includes(x.status)).length : 0;
+    const tally = (group, name, color) => h_flex().id("filter-" + group).h(22).px(5).gap(3).items_center().rounded(5).cursor_pointer()
+      .when(this.filter === group, (e) => e.bg(t.selected).border_1().border_color(t.border)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.filter = this.filter === group ? null : group; cx.notify(); })
+      .child(svg(ICONS + name + ".svg").size(11).text_color(color))
+      .child(div().text_size(11).text_color(this.filter === group ? t.foreground : t.muted).child(String(count(group))));
+    const summary = current ? h_flex().gap(3).items_center()
+      .child(tally("done", "check", green))
+      .child(tally("todo", "circle", t.muted))
+      .child(tally("wait", "wait", t.ansi3))
+      .child(tally("failed", "cross", t.ansi1)) : null;
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
-      .child(box("current", "Tasks", current ? current.name || current.goal || "" : "", heights[0], currentItems, summary))
-      .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", heights[1], pendingItems))
-      .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), heights[2], sessionItems));
+      .child(box("current", "Tasks", current ? current.name || current.goal || "New session" : "", currentItems, summary))
+      .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", pendingItems))
+      .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), sessionItems));
   }
 }
