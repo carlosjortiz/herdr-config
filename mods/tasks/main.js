@@ -3,7 +3,7 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, panes, run, settings, spaces, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, hc, home, knownAgents, panes, run, settings, spaces, theme, watchFolder } from "herdr";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
@@ -111,10 +111,12 @@ export default class Tasks extends View {
     cx.notify();
   }
 
-  // Resume a closed Claude session through the user's `claude` launcher: in a pane beside the one
-  // you look at (`here`), or in a new tab of this space.
-  resume(session, cwd, here = false) {
-    const argv = ["claude", "--resume", session.id];
+  // Resume a closed Claude session through the user's `claude` launcher (programs.json's `run`, which
+  // loads the plugins and the hooks that feed this board): in a pane beside the one you look at
+  // (`here`), or in a new tab of this space.
+  async resume(session, cwd, here = false) {
+    const known = await knownAgents().catch(() => []);
+    const argv = [...(known.find((a) => a.key === "claude")?.run ?? ["claude"]), "--resume", session.id];
     const name = (session.name ?? "session").slice(0, 40);
     if (here) run("terminal.open", { argv, folder: cwd, place: "right", name });
     else run("tab.new", { name, folder: cwd, argv });
