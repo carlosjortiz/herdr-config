@@ -44,6 +44,7 @@ export default class Tasks extends View {
     this.error = null;
     this.open = new Set();
     this.confirm = null;
+    this.choose = null;
     this.busy = false;
     this.where = null;
     this.size = null;
@@ -101,9 +102,13 @@ export default class Tasks extends View {
     cx.notify();
   }
 
-  // Open a closed Claude session in a new tab of this space, through the user's `claude` launcher.
-  resume(session, cwd) {
-    run("tab.new", { name: (session.name ?? "session").slice(0, 40), folder: cwd, argv: ["claude", "--resume", session.id] });
+  // Resume a closed Claude session through the user's `claude` launcher: in a pane beside the one
+  // you look at (`here`), or in a new tab of this space.
+  resume(session, cwd, here = false) {
+    const argv = ["claude", "--resume", session.id];
+    const name = (session.name ?? "session").slice(0, 40);
+    if (here) run("terminal.open", { argv, folder: cwd, place: "right", name });
+    else run("tab.new", { name, folder: cwd, argv });
   }
 
   render(cx) {
@@ -120,8 +125,10 @@ export default class Tasks extends View {
       div().w(16).h(16).flex_none().flex().items_center().justify_center()
         .child(spin ? svg("mods/workspace-chrome/spinner.svg").size(12).text_color(color).spin(900) : svg(ICONS + name + ".svg").size(13).text_color(color));
 
+    // The theme's bright green reads better than its normal green on a dark card.
+    const green = t.ansi10 || t.ansi2;
     const statusIcon = (status, working) => {
-      if (status === "done") return icon("check", t.ansi2);
+      if (status === "done") return icon("check", green);
       if (status === "failed") return icon("cross", t.ansi1);
       if (status === "blocked") return icon("wait", t.ansi3);
       if (status === "in_progress") return working ? icon(null, t.accent, true) : icon("dot", t.accent);
@@ -135,22 +142,23 @@ export default class Tasks extends View {
 
     const line = (text, color = t.muted) => div().text_size(11.5).text_color(color).child(text);
 
-    // One item and what belongs to it. Opened, it becomes a framed block, and a line on the left
-    // joins its text to its row, so it is clear which item the text is about.
+    // One item and what belongs to it. Opened, the row and its text share one framed block,
+    // so it is clear which item the text is about.
     const group = (key, rowChildren, below, open, alwaysBelow = []) =>
       v_flex().id("g-" + key).rounded(8).border_1().border_color(open ? t.border : t.background).when(open, (e) => e.bg(t.raised))
         .child(h_flex().id(key).min_h(28).px(7).gap(8).items_center().rounded(7).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.toggle(key, cx)).children(rowChildren))
-        .when(alwaysBelow.length > 0 && !open, (e) => e.child(v_flex().pl(31).pr(8).pb(4).gap(2).children(alwaysBelow)))
-        .when(open && (below.length > 0 || alwaysBelow.length > 0), (e) => e.child(
-          v_flex().ml(14).mr(8).mb(8).mt(2).pl(16).border_l(2).border_color(t.accent).gap(4).children([...alwaysBelow, ...below])));
+        .when(alwaysBelow.length > 0 || (open && below.length > 0), (e) => e.child(
+          v_flex().pl(31).pr(8).pb(open ? 8 : 4).gap(4).children(open ? [...alwaysBelow, ...below] : alwaysBelow)));
 
-    const box = (id, title, subtitle, h, items) =>
+    // A card with a header: the title, then a subtitle that fades out before the right-hand part.
+    const box = (id, title, subtitle, h, items, right = null) =>
       v_flex().id("box-" + id).when(h !== null, (e) => e.h(h)).when(h === null, (e) => e.flex_1()).min_h(60).flex_none()
         .rounded(10).bg(t.background).border_1().border_color(t.border).overflow_hidden()
         .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
-          .child(div().font_semibold().text_size(12.5).child(title))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle)))
+          .child(div().flex_none().font_semibold().text_size(12.5).child(title))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle))
+          .when(right !== null, (e) => e.child(div().flex_none().pl(8).child(right))))
         .child(div().flex_1().min_h(0).relative()
           .child(v_flex().id("list-" + id).absolute().inset_0().overflow_y_scroll().p(6).gap(3).children(items))
           .child(Scrollbar.vertical("list-" + id).absolute().inset_0()));
@@ -212,7 +220,7 @@ export default class Tasks extends View {
     for (const s of d?.sessions ?? []) {
       const key = "s:" + s.id, open = this.open.has(key);
       const isSelf = s.id === current?.sessionId;
-      const mark = isSelf ? icon("diamond-fill", t.ansi2) : s.running ? icon("diamond-fill", t.ansi4) : icon("diamond", t.dim);
+      const mark = isSelf ? icon("diamond-fill", green) : s.running ? icon("diamond-fill", t.ansi12 || t.ansi4) : icon("diamond", t.dim);
       const state = isSelf ? "this session" : s.running ? "open" : "closed " + age(d.now - s.mtimeMs);
       const below = [];
       if (s.running && !isSelf && s.terminal) below.push(h_flex().gap(6).child(button("focus-" + s.id, "Go to it", () => run("pane.focus", { terminal: s.terminal }))));
@@ -220,10 +228,16 @@ export default class Tasks extends View {
         below.push(h_flex().gap(6)
           .child(button("really-" + s.id, "Delete for good", (cx) => { this.confirm = null; this.board(["session-delete", s.id, "--cwd", where.cwd], cx); }, true))
           .child(button("keep-" + s.id, "Keep it", (cx) => { this.confirm = null; cx.notify(); })));
+      } else if (!s.running && this.choose === s.id) {
+        // Resume asks where: in this tab (a pane beside the one you look at) or in a new tab.
+        below.push(h_flex().gap(6)
+          .child(button("here-" + s.id, "In this tab", (cx) => { this.choose = null; this.resume(s, where.cwd, true); cx.notify(); }))
+          .child(button("tab-" + s.id, "In a new tab", (cx) => { this.choose = null; this.resume(s, where.cwd, false); cx.notify(); }))
+          .child(button("back-" + s.id, "Cancel", (cx) => { this.choose = null; cx.notify(); })));
       } else if (!s.running) {
         below.push(h_flex().gap(6)
-          .child(button("resume-" + s.id, "Open in new tab", () => this.resume(s, where.cwd)))
-          .child(button("delete-" + s.id, "Delete", (cx) => { this.confirm = s.id; cx.notify(); }, true)));
+          .child(button("resume-" + s.id, "Resume", (cx) => { this.choose = s.id; this.confirm = null; cx.notify(); }))
+          .child(button("delete-" + s.id, "Delete", (cx) => { this.confirm = s.id; this.choose = null; cx.notify(); }, true)));
       }
       sessionItems.push(group(key, [
         mark,
@@ -234,12 +248,19 @@ export default class Tasks extends View {
     }
     if (!sessionItems.length) sessionItems.push(div().p(8).child(line("No sessions in this folder yet.", t.dim)));
 
-    const title = current ? (current.name || current.goal || "This session") + " · " + current.tasks.filter((x) => x.status === "done").length + "/" + current.tasks.length : "";
+    // The Tasks header: the session's name, then on the right how many tasks are done, left, waiting and failed.
+    const count = (status) => current ? current.tasks.filter((x) => (Array.isArray(status) ? status.includes(x.status) : x.status === status)).length : 0;
+    const tally = (name, color, n) => h_flex().gap(2).items_center().child(svg(ICONS + name + ".svg").size(11).text_color(color)).child(div().text_size(11).text_color(t.muted).child(String(n)));
+    const summary = current ? h_flex().gap(9).items_center()
+      .child(tally("check", green, count("done")))
+      .child(tally("circle", t.muted, count(["pending", "in_progress"])))
+      .child(tally("wait", t.ansi3, count("blocked")))
+      .child(tally("cross", t.ansi1, count("failed"))) : null;
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
-      .child(box("current", "Current session", title, heights[0], currentItems))
+      .child(box("current", "Tasks", current ? current.name || current.goal || "" : "", heights[0], currentItems, summary))
       .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", heights[1], pendingItems))
-      .child(box("sessions", "Sessions here", String(d?.sessions?.length ?? 0), heights[2], sessionItems));
+      .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), heights[2], sessionItems));
   }
 }
