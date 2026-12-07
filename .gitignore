@@ -22,6 +22,7 @@
 !/mods/
 /mods/*
 !/mods/agent-launch/
+!/mods/my-changes/
 !/mods/my-agents/
 !/mods/my-menu/
 !/mods/my-pane/
