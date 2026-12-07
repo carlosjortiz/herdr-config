@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared } from "herdr";
+import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
+import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared } from "herdr";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -98,11 +98,58 @@ const key = () => JSON.stringify(location());
 // The icon color of each kind of change: new green, modified yellow, deleted red, a merge conflict purple.
 // It depends only on the kind, never on the numbers.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, U: (t) => t.ansi5 };
+
+// The changed files of a repository from its `git status --porcelain -z` output, with their line counts.
+async function changedFiles(root, on, statusOut) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
+  const entries = statusOut.split("\0").filter(Boolean), shown = entries.slice(0, 1000);
+  const tracked = shown.some(entry => !entry.startsWith("??"));
+  const hasHead = tracked && (await git(["rev-parse", "--verify", "HEAD"])).code === 0;
+  const stats = {};
+  const results = !tracked ? [] : hasHead ? [await git(["diff", "HEAD", "--numstat", "-z", "--no-renames"])] : [await git(["diff", "--cached", "--numstat", "-z", "--no-renames"]), await git(["diff", "--numstat", "-z", "--no-renames"])];
+  for (const result of results) {
+    if (result.code !== 0) throw new Error(result.stderr);
+    for (const entry of result.stdout.split("\0")) {
+      const [a, d, ...parts] = entry.split("\t");
+      if (!parts.length) continue;
+      const path = parts.join("\t"), old = stats[path] ?? { add: 0, del: 0 };
+      stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
+    }
+  }
+  const files = [];
+  for (const entry of shown) {
+    const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
+    const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
+    const s = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
+    const stat = stats[path] ?? { add: 0, del: 0 };
+    files.push({ path, status: s, fresh, ...stat });
+  }
+  // Git does not diff a file it does not track yet: count its lines, the way Git counts a new file
+  // (every line added). A binary or unreadable file gets no numbers.
+  await Promise.all(files.filter((f) => f.fresh).map(async (f) => {
+    const text = await readTextFile(`${root}/${f.path}`, { on }).catch(() => null);
+    if (text === null || text.includes("\0")) { f.binary = true; return; }
+    f.add = text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
+  }));
+  return { files, limited: entries.length > 1000, hasHead };
+}
+
+// A repository's line totals, for the picker.
+async function repoTotals(root, on) {
+  const status = await exec("git", [...READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+  if (status.code !== 0) return null;
+  const { files } = await changedFiles(root, on, status.stdout);
+  return { add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) };
+}
+
+// Finds the repositories the picker offers: see repos.mjs.
+const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
+
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 export default class Changes extends View {
   init(_props, cx) {
     // The files whose box is ticked. Every box starts unticked, new files too.
-    this.included = new Set(); this.branch = null;
+    this.included = new Set(); this.branch = null; this.picking = false; this.repoTotals = new Map();
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Commit message" });
     this.input.on("change", (_e, cx) => {
@@ -117,10 +164,10 @@ export default class Changes extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  // The line totals of the folder you look at, for the Changes button in the tab bar (my-tabs).
+  // The changes of the repository you look at, for the Changes button in the tab bar (my-tabs).
   // Null outside a repository. Set only when they change, since setting re-renders every mod.
   shareTotals(files) {
-    const totals = files ? { add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) } : null;
+    const totals = files ? { files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) } : null;
     if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
   }
 
@@ -194,10 +241,20 @@ export default class Changes extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        if (!this.current(context)) return;
-        if (top.code !== 0) { this.root = null; this.files = []; this.error = "Not a git repository"; this.shareTotals(null); return; }
-        const root = top.stdout.trim(), git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
+        // The repositories the picker offers, found once per folder: the folder's own one is picked first.
+        if (!context.repos) {
+          const found = on ? null : await exec("node", [REPOS, cwd], { timeout: 20000 }).catch(() => null);
+          let data = found?.code === 0 ? JSON.parse(found.stdout) : null;
+          if (!data?.current) {
+            const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
+            const path = top.code === 0 ? top.stdout.trim() : null;
+            data = { current: path, repos: path ? [{ path, name: path.split(/[\\/]/).pop() }] : [] };
+          }
+          if (!this.current(context)) return;
+          context.repos = data.repos; context.repo = data.current;
+        }
+        if (!context.repo) { this.root = null; this.files = []; this.error = "Not a git repository"; this.shareTotals(null); return; }
+        const root = context.repo;
         this.watch(root, context, cx);
         const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
         const branch = head.code === 0 ? head.stdout.trim() : "detached HEAD";
@@ -212,41 +269,13 @@ export default class Changes extends View {
         if (scan.error) throw scan.error;
         if (status.code !== 0) throw new Error(status.stderr);
         if (request.urgent && request.after > started) context.catchUp = true;
-        const entries = status.stdout.split("\0").filter(Boolean), shown = entries.slice(0, 1000);
-        const tracked = shown.some(entry => !entry.startsWith("??"));
-        const hasHead = tracked && (await git(["rev-parse", "--verify", "HEAD"])).code === 0;
-        const stats = {};
-        const results = !tracked ? [] : hasHead ? [await git(["diff", "HEAD", "--numstat", "-z", "--no-renames"])] : [await git(["diff", "--cached", "--numstat", "-z", "--no-renames"]), await git(["diff", "--numstat", "-z", "--no-renames"])];
-        for (const result of results) {
-          if (result.code !== 0) throw new Error(result.stderr);
-          for (const entry of result.stdout.split("\0")) {
-            const [a, d, ...parts] = entry.split("\t");
-            if (!parts.length) continue;
-            const path = parts.join("\t"), old = stats[path] ?? { add: 0, del: 0 };
-            stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
-          }
-        }
-        const files = [];
-        for (const entry of shown) {
-          const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
-          const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
-          const s = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
-          const stat = stats[path] ?? { add: 0, del: 0 };
-          files.push({ path, status: s, fresh, ...stat });
-        }
-        // Git does not diff a file it does not track yet: count its lines, the way Git counts a new file
-        // (every line added). A binary or unreadable file gets no numbers.
-        await Promise.all(files.filter((f) => f.fresh).map(async (f) => {
-          const text = await readTextFile(`${root}/${f.path}`, { on }).catch(() => null);
-          if (text === null || text.includes("\0")) { f.binary = true; return; }
-          f.add = text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
-        }));
+        const { files, limited, hasHead } = await changedFiles(root, on, status.stdout);
         const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
         this.branch = branch;
         this.included = new Set([...this.included].filter((path) => files.some((f) => f.path === path)));
-        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
+        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
@@ -288,6 +317,57 @@ export default class Changes extends View {
     cx.notify();
   }
 
+  // Show another repository: start over on it, keeping the folder and the repositories found there.
+  pickRepo(path, cx) {
+    this.picking = false;
+    const old = this.context;
+    if (!old || old.repo === path) { cx.notify(); return; }
+    old.watch?.pending?.cancel();
+    this.context = { key: old.key, on: old.on, dirtyAt: 0, repos: old.repos, repo: path };
+    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null;
+    this.error = null; this.note = null; this.limited = false; this.loading = false;
+    this.refresh(cx, true);
+    cx.notify();
+  }
+
+  // The line totals of every repository in the picker, read each time it opens.
+  loadRepoTotals(cx) {
+    const context = this.context;
+    for (const r of context?.repos ?? []) cx.spawn(async (cx) => {
+      const totals = await repoTotals(r.path, context.on).catch(() => null);
+      if (this.context !== context) return;
+      this.repoTotals.set(r.path, totals);
+      cx.notify();
+    });
+  }
+
+  // The repository's name: a press opens the list of repositories below it.
+  repoPicker(t) {
+    const repos = this.context?.repos ?? [], current = this.context?.repo;
+    const name = repos.find((r) => r.path === current)?.name ?? (current ?? "").split(/[\\/]/).pop();
+    const dupes = new Set(repos.map((r) => r.name).filter((n, i, all) => all.indexOf(n) !== i));
+    const outer = repos[0]?.path ?? "";
+    const row = (r) => {
+      const on = r.path === current, totals = this.repoTotals.get(r.path);
+      const where = dupes.has(r.name) && r.path !== outer ? r.path.slice(outer.length + 1).split("/").slice(0, -1).join("/") : "";
+      return h_flex().id("repo-" + r.path).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+        .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pickRepo(r.path, cx))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.name))
+        .when(Boolean(where), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(where)))
+        .when(Boolean(totals?.add), (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${totals.add}`)))
+        .when(Boolean(totals?.del), (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${totals.del}`)))
+        .child(div().w(14).flex_none().when(on, (e) => e.child(svg("mods/my-changes/icons/check.svg").size(13).text_color(t.accent))));
+    };
+    const label = div().min_w(0).truncate().text_color(t.muted).child(name || "Changes");
+    if (!repos.length) return label;
+    return Popover.new("repo-picker").open(Boolean(this.picking))
+      .on_open_change((open, cx) => { this.picking = open; if (open) this.loadRepoTotals(cx); cx.notify(); })
+      .trigger(h_flex().id("repo-trigger").min_w(0).h(26).px(3).items_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+        .child(label))
+      .content(v_flex().w(280).mt(4).p(4).gap(1).rounded(8).bg(t.background).border_1().border_color(t.border).text_color(t.foreground)
+        .children(repos.map(row)));
+  }
+
   // Tick or untick every file of a folder: untick them all when all are ticked, else tick them all.
   toggleFolder(paths, cx) {
     const all = paths.every((path) => this.included.has(path));
@@ -327,7 +407,10 @@ export default class Changes extends View {
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
-        .child((bare ? div().font_medium() : div().font_semibold()).min_w(0).truncate().child(this.branch ?? "Changes"))
+        // With repositories inside, the repository (its picker) / the branch; with none, the branch alone.
+        .child(h_flex().min_w(0).gap(4).items_center()
+          .when((this.context?.repos?.length ?? 0) > 1, (e) => e.child(this.repoPicker(t)).child(div().flex_none().text_color(t.dim).child("/")))
+          .child(div().min_w(0).truncate().text_color(t.muted).child(this.branch ?? "Changes")))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
         .when(this.files.length > 0, (e) => e.child(this.checkbox("check-all", ticked === this.files.length ? true : ticked === 0 ? false : "some", (cx) => this.toggleAll(cx), t))))
