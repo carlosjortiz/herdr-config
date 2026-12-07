@@ -1,6 +1,46 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+
+// The `board` CLI knows which Claude Code session runs in a terminal and when it started.
+const BOARD = "D:/personal/agent-plugins/board/board.mjs";
+
+// The agent you look at, as the Tasks panel finds it: the one in the focused pane, else the
+// most recent one in the active tab, then in the space.
+function agentTerminal() {
+  const f = focused(), space = spaces().find((s) => s.active), list = agents();
+  const here = f?.terminal ? list.find((a) => a.address === f.terminal) : null;
+  if (here) return here.address;
+  const mine = space ? list.filter((a) => a.space === space.id).sort((a, b) => (b.tab === f?.tab) - (a.tab === f?.tab) || b.seq - a.seq) : [];
+  return mine[0]?.address ?? null;
+}
+
+// The commits on the current branch since that agent's session started, newest first.
+// Returns { commits } or { note } when there is no session to measure from.
+async function sessionCommits(cwd, root, on) {
+  const terminal = agentTerminal();
+  if (on || !terminal) return { commits: [], note: "Focus an agent pane to see its session's commits" };
+  const view = await exec("node", [BOARD, "view", "--cwd", cwd, "--terminal", terminal], { timeout: 20000 });
+  if (view.code !== 0) return { commits: [], note: (view.stderr || "board view failed").trim() };
+  const d = JSON.parse(view.stdout);
+  const startedAt = d.sessions?.find((s) => s.id === d.current?.sessionId)?.startedAt;
+  if (!startedAt) return { commits: [], note: "No session found for this agent" };
+  const since = new Date(startedAt).toISOString().slice(0, 19) + "Z";
+  const log = await exec("git", [...READ, "log", "--format=%h%x00%s%x00%ct", "--since=" + since, "HEAD"], { cwd: root, on });
+  if (log.code !== 0) return { commits: [], note: "No commits yet" };
+  const commits = log.stdout.split("\n").filter(Boolean).map((line) => {
+    const [hash, subject, time] = line.split("\0");
+    return { hash, subject, at: Number(time) * 1000 };
+  });
+  return { commits, startedAt };
+}
+
+function age(ms) {
+  if (ms < 60000) return "now";
+  if (ms < 3600000) return Math.floor(ms / 60000) + "m";
+  if (ms < 86400000) return Math.floor(ms / 3600000) + "h";
+  return Math.floor(ms / 86400000) + "d";
+}
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -90,7 +130,7 @@ function diffRows(lines) {
 
 export default class Changes extends View {
   init(_props, cx) {
-    this.files = []; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
+    this.files = []; this.commits = []; this.commitsNote = null; this.rows = []; this.longest = 0; this.gutterChars = 4; this.message = ""; this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "Commit message" });
     this.input.on("change", (_e, cx) => {
       const hadMessage = Boolean(this.message.trim());
@@ -146,7 +186,7 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.open = null;
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.open = null;
       this.setLines([]); this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.closed = false; this.limited = false;
       this.loading = false;
     }
@@ -210,7 +250,9 @@ export default class Changes extends View {
           const stat = stats[path] ?? { add: 0, del: 0 };
           files.push({ path, status: s, fresh, ...stat });
         }
+        const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
         if (!this.current(context)) return;
+        this.commits = session.commits; this.commitsNote = session.note ?? null;
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
         // The first file's diff shows until you pick another.
@@ -331,6 +373,21 @@ export default class Changes extends View {
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
         .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")));
+        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")))
+      // The commits made on this branch during the session you look at, one under the other.
+      .child(v_flex().flex_none().border_t(1).border_color(t.border)
+        .child(h_flex().h(32).flex_none().px(14).gap(8).items_center()
+          .child(div().font_semibold().text_size(12.5).child("Commits"))
+          .child(div().text_size(11).text_color(t.dim).child("this session"))
+          .child(div().flex_1())
+          .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(String(this.commits.length))))
+        .child(div().h(this.commits.length ? Math.min(this.commits.length, 6) * 26 + 8 : 34).relative()
+          .child(v_flex().id("session-commits").absolute().inset_0().overflow_y_scroll().px(6).pb(8)
+            .children(this.commits.map((c) => h_flex().id("commit-" + c.hash).h(26).flex_none().px(8).gap(8).items_center().rounded(7)
+              .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.dim).child(c.hash))
+              .child(div().flex_1().min_w(0).truncate().text_size(12).child(c.subject))
+              .child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(Date.now() - c.at)))))
+            .when(!this.commits.length, (e) => e.child(div().px(8).py(6).text_size(11.5).text_color(t.dim).child(this.commitsNote || (this.root ? "No commits in this session yet" : "No folder")))))
+          .child(Scrollbar.vertical("session-commits").absolute().inset_0())));
   }
 }
