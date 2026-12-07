@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, Popover } from "gpui-base";
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared } from "herdr";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
@@ -151,7 +151,9 @@ export default class Changes extends View {
     // The files whose box is ticked. Every box starts unticked, new files too.
     this.included = new Set(); this.branch = null; this.picking = false; this.repoTotals = new Map();
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
-    this.input = InputState.new({ placeholder: "Commit message" });
+    // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
+    this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
+    this.amend = false;
     this.input.on("change", (_e, cx) => {
       const hadMessage = Boolean(this.message.trim());
       this.message = this.input.value();
@@ -431,9 +433,22 @@ export default class Changes extends View {
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
-      .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
-        .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit"))))
+      // The commit area, as in Zed: a lighter band under the line, with the message on several lines,
+      // then Amend and the buttons. Only Commit acts for now: Amend and Commit & Push are shown only.
+      .child(v_flex().flex_none().border_t(1).border_color(t.border).bg(t.raised).when(!bare, (e) => e.rounded_b(9))
+        .child(div().id("commit-message").px(6).pt(6).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)))
+        .child(h_flex().px(10).pt(4).pb(10).gap(6).items_center()
+          .child(h_flex().id("amend").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.amend = !this.amend; cx.notify(); })
+            .child(this.checkbox("amend-box", this.amend, (cx) => { this.amend = !this.amend; cx.notify(); }, t))
+            .child(div().text_size(12).text_color(t.muted).child("Amend")))
+          .child(div().flex_1())
+          .child(div().id("commit-push").h(28).px(10).flex().items_center().rounded(7).border_1().border_color(t.border).text_size(12)
+            .text_color(enabled ? t.foreground : t.dim).when(enabled, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover)))
+            .child(this.amend ? "Amend & Push" : "Commit & Push"))
+          .child(div().id("commit").h(28).px(12).flex().items_center().rounded(7).bg(enabled ? t.solid : t.background).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
+            .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
+            .child(this.busy ? "Committing…" : this.amend ? "Amend" : "Commit")))))
       // The commits made on this branch during the session you look at, one under the other.
       .child(card(4)
         .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
