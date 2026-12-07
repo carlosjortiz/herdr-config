@@ -54,6 +54,8 @@ export default class Tasks extends View {
     this.filter = null;
     // Groups the user folded or opened by hand; the others follow the default (only the newest open).
     this.groupOpen = new Map();
+    // Pending places the user folded by hand; every place starts open.
+    this.placeFolded = new Set();
     this.busy = false;
     this.where = null;
     this.size = null;
@@ -237,9 +239,9 @@ export default class Tasks extends View {
       if (!shown) currentItems.push(div().p(8).child(line("No tasks match this filter. Click the count again to show all.", t.dim)));
     }
 
-    // ---- Pending
-    const pendingItems = [];
-    for (const item of d?.pending ?? []) {
+    // ---- Pending: one foldable group per place the items belong to (a space, a devspace, a repo),
+    // the place you are in first. With a single place the box's title names it, so no group header.
+    const pendingItem = (item) => {
       const key = "p:" + item.id, open = this.open.has(key);
       const below = [];
       if (item.detail) below.push(line(item.detail, t.foreground));
@@ -254,11 +256,30 @@ export default class Tasks extends View {
         .child(button("origin-" + item.id, "Open its session", () =>
           item.isOpen && item.terminal ? run("pane.focus", { terminal: item.terminal }) : this.resume({ id: item.origin.sessionId, name: item.origin.name }, item.origin.cwd)))
         .child(button("done-" + item.id, "Done", (cx) => this.board(["resolve", item.id, "--session", current?.sessionId ?? item.origin.sessionId], cx))));
-      pendingItems.push(group(key, [
+      return group(key, [
         icon("item", t.ansi3),
         div().flex_1().min_w(0).truncate().text_size(12.5).child(item.title),
         div().text_size(10.5).text_color(t.dim).child(item.id),
-      ], below, open));
+      ], below, open);
+    };
+    const places = new Map();
+    for (const item of d?.pending ?? []) {
+      const node = item.place?.node ?? "";
+      if (!places.has(node)) places.set(node, { name: item.place?.name ?? "", items: [] });
+      places.get(node).items.push(item);
+    }
+    const here = d?.scope?.node;
+    const ordered = [...places].sort(([a, pa], [b, pb]) => (b === here) - (a === here) || pa.name.localeCompare(pb.name));
+    const pendingItems = [];
+    for (const [node, place] of ordered) {
+      if (ordered.length === 1) { pendingItems.push(...place.items.map(pendingItem)); break; }
+      const isOpen = !this.placeFolded.has(node);
+      pendingItems.push(h_flex().id("place-" + node).min_h(28).px(7).gap(6).items_center().rounded(7).cursor_pointer()
+        .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { if (isOpen) this.placeFolded.add(node); else this.placeFolded.delete(node); cx.notify(); })
+        .child(div().w(16).flex_none().flex().justify_center().child(svg(ICONS + (isOpen ? "chevron-down" : "chevron-right") + ".svg").size(12).text_color(t.dim)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(place.name))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(place.items.length))));
+      if (isOpen) pendingItems.push(v_flex().pl(10).gap(3).children(place.items.map(pendingItem)));
     }
     if (!pendingItems.length) pendingItems.push(div().p(8).child(line("Nothing put off for later. Tell the agent to leave something for later.", t.dim)));
 
