@@ -341,12 +341,15 @@ export default class Changes extends View {
     const t = theme(), size = settings().font_size, add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
     const bare = props()?.bare === true;
-    return v_flex().id("changes").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
-      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+    // Two cards, like the Tasks panel: the changes take 60% of the height, the session's commits 40%.
+    const card = (grow) => v_flex().flex_basis(0).flex_grow(grow).min_h(0).overflow_hidden()
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border));
+    return v_flex().id("changes").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
       })
+      .child(card(6)
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
@@ -373,21 +376,23 @@ export default class Changes extends View {
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)
         .child(div().id("commit-message").flex_1().min_w(0).h(32).px(10).flex().items_center().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.input).h_full().text_size(12).text_color(t.foreground)))
-        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit")))
+        .child(div().id("commit").h(32).px(14).flex().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12).when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx)).child(this.busy ? "Committing…" : "Commit"))))
       // The commits made on this branch during the session you look at, one under the other.
-      .child(v_flex().flex_none().border_t(1).border_color(t.border)
-        .child(h_flex().h(32).flex_none().px(14).gap(8).items_center()
-          .child(div().font_semibold().text_size(12.5).child("Commits"))
+      .child(card(4)
+        .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
+          .when(bare, el => el.text_size(12.5))
+          .when(!bare, el => el.border_b(1).border_color(t.border))
+          .child((bare ? div().font_medium() : div().font_semibold()).child("Commits"))
           .child(div().text_size(11).text_color(t.dim).child("this session"))
           .child(div().flex_1())
           .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(String(this.commits.length))))
-        .child(div().h(this.commits.length ? Math.min(this.commits.length, 6) * 26 + 8 : 34).relative()
-          .child(v_flex().id("session-commits").absolute().inset_0().overflow_y_scroll().px(6).pb(8)
+        .child(div().flex_1().min_h(0).relative()
+          .child(v_flex().id("session-commits").absolute().inset_0().overflow_y_scroll().p(6)
             .children(this.commits.map((c) => h_flex().id("commit-" + c.hash).h(26).flex_none().px(8).gap(8).items_center().rounded(7)
               .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.dim).child(c.hash))
               .child(div().flex_1().min_w(0).truncate().text_size(12).child(c.subject))
               .child(div().flex_none().text_size(10.5).text_color(t.dim).child(age(Date.now() - c.at)))))
-            .when(!this.commits.length, (e) => e.child(div().px(8).py(6).text_size(11.5).text_color(t.dim).child(this.commitsNote || (this.root ? "No commits in this session yet" : "No folder")))))
+            .when(!this.commits.length, (e) => e.child(div().px(8).py(6).text_size(11.5).text_color(t.dim).child(this.commitsNote || (this.root ? "No commits in this session yet" : this.error || "No folder")))))
           .child(Scrollbar.vertical("session-commits").absolute().inset_0())));
   }
 }
