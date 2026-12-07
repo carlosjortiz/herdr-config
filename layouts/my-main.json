@@ -128,6 +128,13 @@
                   "type": "stack",
                   "children": [
                     {
+                      "id": "tasks",
+                      "type": "block",
+                      "content": {
+                        "mod": "tasks"
+                      }
+                    },
+                    {
                       "id": "files",
                       "type": "block",
                       "content": {
