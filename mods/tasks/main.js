@@ -299,13 +299,13 @@ export default class Tasks extends View {
     // waiting and failed, each only when not 0 (or while it filters). A click on a count shows only
     // those tasks; a second click shows all of them again.
     const count = (group) => current ? current.tasks.filter((x) => FILTER[group].includes(x.status)).length : 0;
-    const tally = (group, name, color) => count(group) === 0 && this.filter !== group ? null : h_flex().id("filter-" + group).h(22).px(5).gap(3).items_center().rounded(5).cursor_pointer()
+    const tally = (group, name, color) => count(group) === 0 && this.filter !== group ? null : h_flex().id("filter-" + group).h(22).px(4).gap(3).items_center().rounded(5).cursor_pointer()
       .when(this.filter === group, (e) => e.bg(t.selected).border_1().border_color(t.border)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); this.filter = this.filter === group ? null : group; cx.notify(); })
       .child(svg(ICONS + name + ".svg").size(11).text_color(color))
       .child(div().text_size(11).text_color(this.filter === group ? t.foreground : t.muted).child(String(count(group))));
-    const summary = current ? h_flex().gap(3).items_center().children([
-      tally("running", "dot", t.accent),
+    const summary = current ? h_flex().gap(1).items_center().children([
+      tally("running", "running", t.accent),
       tally("done", "check", green),
       tally("todo", "circle", t.muted),
       tally("wait", "wait", t.ansi3),
