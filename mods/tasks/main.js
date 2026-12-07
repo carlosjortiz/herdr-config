@@ -12,7 +12,7 @@ const HEADER = 36;
 // Each box's share of the panel's height while it is open.
 const SHARE = { current: 0.4, pending: 0.3, sessions: 0.3 };
 // The groups the Tasks summary counts, and the filter each of its counts sets.
-const FILTER = { done: ["done"], todo: ["pending", "in_progress"], wait: ["blocked"], failed: ["failed"] };
+const FILTER = { running: ["in_progress"], done: ["done"], todo: ["pending"], wait: ["blocked"], failed: ["failed"] };
 
 function age(ms) {
   if (ms < 60000) return "now";
@@ -293,19 +293,22 @@ export default class Tasks extends View {
     }
     if (!sessionItems.length) sessionItems.push(div().p(8).child(line("No sessions in this folder yet.", t.dim)));
 
-    // The Tasks header: the session's name, then on the right how many tasks are done, left, waiting and
-    // failed. A click on a count shows only those tasks; a second click shows all of them again.
+    // The Tasks header: the session's name, then on the right how many tasks are running, done, left,
+    // waiting and failed, each only when not 0 (or while it filters). A click on a count shows only
+    // those tasks; a second click shows all of them again.
     const count = (group) => current ? current.tasks.filter((x) => FILTER[group].includes(x.status)).length : 0;
-    const tally = (group, name, color) => h_flex().id("filter-" + group).h(22).px(5).gap(3).items_center().rounded(5).cursor_pointer()
+    const tally = (group, name, color) => count(group) === 0 && this.filter !== group ? null : h_flex().id("filter-" + group).h(22).px(5).gap(3).items_center().rounded(5).cursor_pointer()
       .when(this.filter === group, (e) => e.bg(t.selected).border_1().border_color(t.border)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); this.filter = this.filter === group ? null : group; cx.notify(); })
       .child(svg(ICONS + name + ".svg").size(11).text_color(color))
       .child(div().text_size(11).text_color(this.filter === group ? t.foreground : t.muted).child(String(count(group))));
-    const summary = current ? h_flex().gap(3).items_center()
-      .child(tally("done", "check", green))
-      .child(tally("todo", "circle", t.muted))
-      .child(tally("wait", "wait", t.ansi3))
-      .child(tally("failed", "cross", t.ansi1)) : null;
+    const summary = current ? h_flex().gap(3).items_center().children([
+      tally("running", "dot", t.accent),
+      tally("done", "check", green),
+      tally("todo", "circle", t.muted),
+      tally("wait", "wait", t.ansi3),
+      tally("failed", "cross", t.ansi1),
+    ].filter(Boolean)) : null;
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
