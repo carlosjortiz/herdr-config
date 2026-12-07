@@ -10,7 +10,7 @@ const ICONS = "mods/tasks/icons/";
 const DAY = 86400000;
 const HEADER = 36;
 // Each box's share of the panel's height while it is open.
-const SHARE = { current: 0.4, pending: 0.2, sessions: 0.4 };
+const SHARE = { current: 0.35, pending: 0.25, sessions: 0.4 };
 // The groups the Tasks summary counts, and the filter each of its counts sets.
 const FILTER = { done: ["done"], todo: ["pending", "in_progress"], wait: ["blocked"], failed: ["failed"] };
 
