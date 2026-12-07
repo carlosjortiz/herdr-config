@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { agents, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared } from "herdr";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -117,7 +117,16 @@ export default class Changes extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
+  // The line totals of the folder you look at, for the Changes button in the tab bar (my-tabs).
+  // Null outside a repository. Set only when they change, since setting re-renders every mod.
+  shareTotals(files) {
+    const totals = files ? { add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) } : null;
+    if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
+  }
+
   refreshIfDue(cx) {
+    // The panel can be hidden behind another one: follow the focus here too, so the totals stay current.
+    if (key() !== this.context?.key) { this.refresh(cx); return; }
     const active = window()?.active !== false, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
@@ -187,7 +196,7 @@ export default class Changes extends View {
       try {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         if (!this.current(context)) return;
-        if (top.code !== 0) { this.root = null; this.files = []; this.error = "Not a git repository"; return; }
+        if (top.code !== 0) { this.root = null; this.files = []; this.error = "Not a git repository"; this.shareTotals(null); return; }
         const root = top.stdout.trim(), git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
         this.watch(root, context, cx);
         const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
@@ -238,6 +247,7 @@ export default class Changes extends View {
         this.branch = branch;
         this.included = new Set([...this.included].filter((path) => files.some((f) => f.path === path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
+        this.shareTotals(files);
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
