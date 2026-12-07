@@ -1,0 +1,35 @@
+# After link.ps1, this folder IS herdr's config folder (~/.config/herdr-app is a junction to it).
+# Herdr also keeps its own files here: shipped mods and layouts it rewrites on every start, state,
+# icons, the socket. Git tracks only what the person owns, listed below. Everything else is ignored.
+/*
+!/.gitignore
+!/README.md
+!/link.ps1
+!/settings.json
+!/keys.json
+!/programs.json
+!/AGENTS.local.md
+
+!/layouts/
+/layouts/*
+!/layouts/my-*.json
+
+!/themes/
+/themes/*
+!/themes/atom-one-dark.json
+
+# Your own mods. Add a line here when you make a new one.
+!/mods/
+/mods/*
+!/mods/agent-launch/
+!/mods/my-agents/
+!/mods/my-menu/
+!/mods/my-pane/
+!/mods/my-spaces/
+!/mods/my-tabs/
+!/mods/space-anchor/
+!/mods/subspace/
+!/mods/workspace/
+
+# Herdr writes these type files into every mod.
+/mods/*/gpui-kit.d.ts

@@ -1,0 +1,13 @@
+{
+  "programs": {
+    "claude": {
+      "run": [
+        "pwsh",
+        "-NoLogo",
+        "-NoProfile",
+        "-File",
+        "D:\\personal\\py-script-tools\\skill-scope\\claude.ps1"
+      ]
+    }
+  }
+}

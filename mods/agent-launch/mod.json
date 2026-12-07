@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Agent launch", "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 560, "height": 380, "frame": "none" } }
