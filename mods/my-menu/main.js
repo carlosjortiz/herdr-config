@@ -2,7 +2,8 @@
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead; "subspace.add" opens the
-// subspace dialog, and "subspace.detach" moves a subspace back to the top level.
+// subspace dialog, and "subspace.detach" moves a subspace back to the top level;
+// "space.new.permanent" / "space.new.temporary" open that dialog to pick a new space's folder.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -79,7 +80,7 @@ function items(p, git) {
     }
     case "space-new":
       return [
-        ["Permanent space", "space.new", {}],
+        ["Permanent space", "space.new.permanent", {}],
         ["Temporary space", "space.new.temporary", {}],
       ];
     case "space-workspace": {
@@ -125,6 +126,7 @@ function menuIcon(command, args) {
   if (command === "space.kind") return TYPE_ICONS[args?.kind] ? `mods/my-spaces/icons/${TYPE_ICONS[args.kind]}.svg` : "mods/workspace-chrome/layers.svg";
   if (command === "space.types") return "mods/my-spaces/icons/brain.svg";
   if (command === "space.new.temporary") return "mods/workspace-chrome/clock.svg";
+  if (command === "space.new.permanent") return "mods/workspace-chrome/plus.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command.startsWith("subspace.") ? "layers" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
@@ -158,11 +160,8 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    // space.new reports no id: my-tabs marks whichever space appears next as temporary.
-    else if (it[1] === "space.new.temporary") {
-      setShared("space.temporary.pending", { before: spaces().map((s) => s.id), at: Date.now() });
-      run("space.new", {});
-    }
+    // The folder dialog picks where the new space opens, then makes it.
+    else if (it[1] === "space.new.permanent" || it[1] === "space.new.temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: it[1].split(".").pop() } });
     else if (it[1] === "space.workspaces") openOverlay({ mod: "my-menu", kind: "popup", width: 220, height: 260, props: { tab: "space-workspace", target: { id: it[2].id } } });
     else if (it[1] === "space.workspace") {
       setShared("space.workspace", { ...(shared("space.workspace") ?? {}), [it[2].id]: { ws: it[2].ws, manual: true } });
