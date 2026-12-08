@@ -178,6 +178,8 @@ export default class Changes extends View {
   init(_props, cx) {
     // The ticked files and picked hunks are shared (hunks.js), so the diff window ticks the same boxes.
     this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
+    // Folders whose files are hidden: a click on a folder's row folds or unfolds it.
+    this.folded = new Set();
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
     // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
     this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
@@ -579,11 +581,18 @@ export default class Changes extends View {
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(folders.flatMap(([folder, files]) => {
         const paths = files.map((f) => f.path);
-        const head = h_flex().id(`folder-${folder}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7)
+        const folded = this.folded.has(folder);
+        const head = h_flex().id(`folder-${folder}`).h(28).flex_none().px(8).gap(6).items_center().rounded(7)
+          .cursor_pointer().hover((st) => st.bg(t.hover))
+          .on_click((_e, cx) => { folded ? this.folded.delete(folder) : this.folded.add(folder); cx.notify(); })
+          .child(svg(`mods/my-changes/icons/chevron-${folded ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
           .child(svg("mods/my-changes/icons/folder.svg").size(14).flex_none().text_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(folder || rootName))
+          // Folded, the folder says how many files it holds.
+          .when(folded, (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(String(files.length))))
           .child(this.checkbox(`check-folder-${folder}`, state(paths), (cx) => this.toggleFolder(paths, cx), t));
-        return [head, ...files.map((f) => h_flex().id(`change-${f.path}`).h(28).flex_none().pl(28).pr(8).gap(8).items_center().rounded(7)
+        if (folded) return [head];
+        return [head, ...files.map((f) => h_flex().id(`change-${f.path}`).h(28).flex_none().pl(46).pr(8).gap(8).items_center().rounded(7)
           .hover((st) => st.bg(t.hover)).on_click((e) => { if (e.click_count === 2) this.openDiff(f); })
           .child(svg("mods/my-changes/icons/file.svg").size(14).flex_none().text_color(KIND[f.status](t)))
           .child(div().flex_1().min_w(0).truncate().when(f.status === "D", (e) => e.text_color(t.dim).line_through()).child(f.path.split("/").pop()))
