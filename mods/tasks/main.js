@@ -268,6 +268,8 @@ export default class Tasks extends View {
 
     // ---- Sessions here: this session is a green filled diamond, other open ones blue, closed ones an outline.
     const sessionItems = [];
+    const tab = focused()?.tab;
+    const onAnchor = Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "space-anchor");
     for (const s of d?.sessions ?? []) {
       const key = "s:" + s.id, open = this.open.has(key);
       const isSelf = s.id === current?.sessionId;
@@ -281,8 +283,9 @@ export default class Tasks extends View {
           .child(button("keep-" + s.id, "Keep it", (cx) => { this.confirm = null; cx.notify(); })));
       } else if (!s.running && this.choose === s.id) {
         // Resume asks where: in this tab (a pane beside the one you look at) or in a new tab.
+        // The space's anchor tab holds only its anchor, so there it offers only a new tab.
         below.push(h_flex().gap(6)
-          .child(button("here-" + s.id, "In this tab", (cx) => { this.choose = null; this.resume(s, where.cwd, true); cx.notify(); }))
+          .when(!onAnchor, (e) => e.child(button("here-" + s.id, "In this tab", (cx) => { this.choose = null; this.resume(s, where.cwd, true); cx.notify(); })))
           .child(button("tab-" + s.id, "In a new tab", (cx) => { this.choose = null; this.resume(s, where.cwd, false); cx.notify(); }))
           .child(button("back-" + s.id, "Cancel", (cx) => { this.choose = null; cx.notify(); })));
       } else if (!s.running) {
