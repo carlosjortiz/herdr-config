@@ -3,13 +3,12 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, knownAgents, panes, run, settings, spaces, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, hc, home, knownAgents, panes, run, spaces, theme, watchFolder } from "herdr";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
 const DAY = 86400000;
-const HEADER = 36;
-// Each box's share of the panel's height while it is open.
+// Each box's share of the panel's height.
 const SHARE = { current: 0.4, pending: 0.3, sessions: 0.3 };
 // The groups the Tasks summary counts, and the filter each of its counts sets.
 const FILTER = { running: ["in_progress"], done: ["done"], todo: ["pending"], wait: ["blocked"], failed: ["failed"] };
@@ -50,7 +49,6 @@ export default class Tasks extends View {
     this.open = new Set();
     this.confirm = null;
     this.choose = null;
-    this.folded = new Set();
     this.filter = null;
     // Groups the user folded or opened by hand; the others follow the default (only the newest open).
     this.groupOpen = new Map();
@@ -58,7 +56,6 @@ export default class Tasks extends View {
     this.placeFolded = new Set();
     this.busy = false;
     this.where = null;
-    this.size = null;
     if (checking()) return;
     cx.timer.every(3000, (cx) => this.refresh(cx));
     // A board file changes as soon as an agent writes it: show it at once.
@@ -129,16 +126,6 @@ export default class Tasks extends View {
     const where = location();
     if (!this.busy && JSON.stringify(where) !== JSON.stringify(this.where)) this.refresh(cx);
     const d = this.data;
-    const zoom = settings().zoom ?? 1;
-    const height = this.size ? this.size.height / zoom - 16 : null;
-    // Each open box gets its share of the height; a folded box keeps only its header, and the
-    // open boxes split what it leaves in the same proportions.
-    const ids = Object.keys(SHARE);
-    const shown = ids.filter((id) => !this.folded.has(id));
-    const room = height === null ? null : height - (ids.length - shown.length) * HEADER;
-    const total = shown.reduce((sum, id) => sum + SHARE[id], 0);
-    const heights = Object.fromEntries(ids.map((id) =>
-      [id, this.folded.has(id) ? HEADER : room === null ? null : Math.max(60, Math.floor((room * SHARE[id]) / total))]));
 
     // A small icon, centered in a fixed 16 px cell, so every row lines up.
     const icon = (name, color, spin = false) =>
@@ -171,23 +158,19 @@ export default class Tasks extends View {
         .when(alwaysBelow.length > 0 || (open && below.length > 0), (e) => e.child(
           v_flex().pl(31).pr(8).pb(open ? 8 : 4).gap(4).children(open ? [...alwaysBelow, ...below] : alwaysBelow)));
 
-    // A card with a header: a chevron that folds it, the title, then a subtitle that fades out before
-    // the right-hand part. A click anywhere on the header folds or unfolds the card.
-    const box = (id, title, subtitle, items, right = null) => {
-      const folded = this.folded.has(id), h = heights[id];
-      return v_flex().id("box-" + id).when(h !== null, (e) => e.h(h)).when(h === null, (e) => e.when(folded, (f) => f.h(HEADER)).when(!folded, (f) => f.flex_1().min_h(60))).flex_none()
+    // A card with a header: the box's icon, the title, then a subtitle that fades out before the
+    // right-hand part. Each card takes its share of the panel's height.
+    const box = (id, title, subtitle, items, right = null) =>
+      v_flex().id("box-" + id).flex_basis(0).flex_grow(SHARE[id]).min_h(0)
         .rounded(10).bg(t.background).border_1().border_color(t.border).overflow_hidden()
-        .child(h_flex().id("head-" + id).h(HEADER - 2).flex_none().pl(8).pr(12).gap(6).items_center().cursor_pointer()
-          .when(!folded, (e) => e.border_b(1).border_color(t.border)).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { if (folded) this.folded.delete(id); else this.folded.add(id); cx.notify(); })
-          .child(svg(ICONS + (folded ? "chevron-right" : "chevron-down") + ".svg").size(12).text_color(t.dim))
+        .child(h_flex().id("head-" + id).h(34).flex_none().pl(12).pr(12).gap(6).items_center().border_b(1).border_color(t.border)
+          .child(svg(ICONS + "box-" + id + ".svg").size(14).flex_none().text_color(t.muted))
           .child(div().flex_none().font_semibold().text_size(12.5).child(title))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle))
           .when(right !== null, (e) => e.child(div().flex_none().pl(8).child(right))))
-        .when(!folded, (e) => e.child(div().flex_1().min_h(0).relative()
+        .child(div().flex_1().min_h(0).relative()
           .child(v_flex().id("list-" + id).absolute().inset_0().overflow_y_scroll().p(6).gap(3).children(items))
-          .child(Scrollbar.vertical("list-" + id).absolute().inset_0())));
-    };
+          .child(Scrollbar.vertical("list-" + id).absolute().inset_0()));
 
     // ---- Tasks: one foldable section per group (one per request), newest first. Only the newest
     // is open by default. A filter keeps each task under its group and hides groups with no match.
@@ -333,7 +316,6 @@ export default class Tasks extends View {
       tally("failed", "cross", t.ansi1),
     ].filter(Boolean)) : null;
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
-      .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
       .child(box("current", "Tasks", current ? current.name || current.goal || "New session" : "", currentItems, summary))
       .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", pendingItems))
