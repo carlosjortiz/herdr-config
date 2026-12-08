@@ -159,8 +159,8 @@ export default class Changes extends View {
       this.message = this.input.value();
       if (hadMessage !== Boolean(this.message.trim())) cx.notify();
     });
-    // Enter only breaks the line. Ctrl+Enter commits. Ctrl+Shift+Enter does nothing.
-    this.input.on("submit", (e, cx) => { if (e.secondary && !e.shift) this.commit(cx); });
+    // Enter only breaks the line. Ctrl+Enter commits.
+    this.input.on("submit", (e, cx) => { if (e.secondary) this.commit(cx); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.refresh(cx);
