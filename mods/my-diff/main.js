@@ -19,6 +19,8 @@ const TOOL = 22, BOX = 20;
 // The wave and the stripes are tiles laid side by side across each side (one drawing as wide as the
 // whole side is not drawn from its left edge). Stripes repeat every HATCH px.
 const WAVE = 480, STRIPES = 512, HATCH = 8;
+// The height of the sideways scrollbar under the text.
+const HBAR = 12;
 // Lines an expand arrow shows each time.
 const EXPAND = 10;
 
@@ -392,10 +394,38 @@ export default class Diff extends View {
   pan(e, cx) {
     const dx = Math.abs(e.delta.x) > Math.abs(e.delta.y) ? e.delta.x : e.modifiers?.shift ? e.delta.y : 0;
     if (!dx) return;
-    const size = settings().font_size ?? 13;
-    const max = Math.max(0, (this.longest ?? 0) * charWidth(size) + 40 - (this.halfWidth ?? 300));
-    this.scrollX = Math.min(max, Math.max(0, this.scrollX - dx));
+    this.scrollX = Math.min(this.maxPan(settings().font_size ?? 13), Math.max(0, this.scrollX - dx));
     cx.stop_propagation();
+    cx.notify();
+  }
+
+  // How far the text can move sideways: the longest line against a side's width.
+  maxPan(size) { return Math.max(0, (this.longest ?? 0) * charWidth(size) + 40 - (this.halfWidth ?? 300)); }
+
+  // The bar under a side's text, for a mouse with no sideways wheel: drag its thumb, or press the
+  // bar beside it to move a page. Both sides move together, so both bars show the same place.
+  panBar(t, size, side) {
+    const width = Math.max(0, Math.floor(this.halfWidth ?? 0)), max = this.maxPan(size);
+    const thumb = Math.min(width, Math.max(32, Math.round(width * width / (width + max)))), room = Math.max(1, width - thumb);
+    const left = Math.round(Math.min(1, this.scrollX / max) * room), lit = Boolean(this.panDrag);
+    return div().id(`pan-${side}`).w(width).h_full().flex_none().relative()
+      .on_mouse_down("left", (e, cx) => {
+        const x = (e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : 0)) / (settings().zoom || 1);
+        const page = Math.max(40, width - 40) * (x < left ? -1 : 1);
+        this.scrollX = Math.min(max, Math.max(0, this.scrollX + page));
+        cx.stop_propagation(); cx.notify();
+      })
+      .child(div().id(`pan-thumb-${side}`).absolute().top(3).bottom(3).left(left).w(thumb).rounded(4)
+        .bg(t.muted.slice(0, 7) + (lit ? "aa" : "55")).hover((s) => s.bg(t.muted.slice(0, 7) + "aa"))
+        .on_mouse_down("left", (e, cx) => { this.panDrag = { x: e.position.x, from: this.scrollX, scale: max / room }; cx.stop_propagation(); cx.notify(); }));
+  }
+
+  dragPan(m, cx) {
+    const d = this.panDrag;
+    if (!d) return;
+    if (m.pressed_button !== "left") { this.panDrag = null; cx.notify(); return; }
+    const moved = (m.position.x - d.x) / (settings().zoom || 1) * d.scale;
+    this.scrollX = Math.min(this.maxPan(settings().font_size ?? 13), Math.max(0, d.from + moved));
     cx.notify();
   }
 
@@ -689,13 +719,15 @@ export default class Diff extends View {
         .child(div().w(12).flex_none())))
       // The rows, one scroll for both sides, and the overview of where the differences are.
       .child(h_flex().id("diff-area").flex_1().min_h(0).relative()
-        .child(div().id("diff-body").flex_1().min_w(0).h_full().relative().font_family(mono).text_size(size)
+        .child(v_flex().id("diff-body").flex_1().min_w(0).h_full().relative().font_family(mono).text_size(size)
           .on_mouse_down("left", (e, cx) => {
             const x = e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : null);
             this.pressX = x === null ? null : x / (settings().zoom || 1);
             cx.stop_propagation();
           })
           .on_scroll_wheel((e, cx) => this.pan(e, cx))
+          .on_window_mouse_move((m, cx) => this.dragPan(m, cx))
+          .on_window_mouse_up("left", () => { this.panDrag = null; })
           // A virtual list takes its width from a row, so rows get the body's width as a number.
           .on_size_change((s, cx) => {
             const width = Math.floor(s.width / (settings().zoom || 1));
@@ -706,7 +738,11 @@ export default class Diff extends View {
             (range) => rows.slice(range.start, range.end).map((row, k) => row.fold !== undefined ? this.foldRow(row, t, size)
               : split ? this.splitRow(row, t, size, highlight, range.start + k) : this.unifiedRow(row, t, size, highlight)))
             .on_item_click((key, cx) => this.rowClick(Number(key), cx))
-            .track_scroll(this.scroll).size_full())
+            .track_scroll(this.scroll).w_full().flex_1().min_h(0))
+          .when(this.maxPan(size) > 0, (e) => e.child(h_flex().h(HBAR).w_full().flex_none()
+            .when(split, (e) => e.child(this.panBar(t, size, "left")))
+            .child(div().w(gutterWidth).h_full().flex_none().bg(t.surface).border_r(1).border_color(t.border).when(split, (e) => e.border_l(1)))
+            .child(this.panBar(t, size, "right"))))
           .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
           .when(this.confirm !== null, (e) => e.child(h_flex().absolute().top(8).left(0).right(0).justify_center()
             .child(h_flex().px(12).py(6).gap(10).items_center().rounded(8).bg(t.popover ?? t.raised).border_1().border_color(t.border).text_size(12)
