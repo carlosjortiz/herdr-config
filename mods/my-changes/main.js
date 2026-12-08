@@ -146,10 +146,23 @@ async function repoTotals(root, on) {
 const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+// Where the branch stands against its remote, from what git already knows (no fetch): the commits
+// to push (ahead) and to pull (behind), whether it has an upstream, and whether it is the main branch.
+async function branchSync(root, on, branch) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
+  const main = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+  const name = main.code === 0 ? main.stdout.trim().replace(/^origin\//, "") : null;
+  const isMain = name ? branch === name : branch === "main" || branch === "master";
+  const counts = await git(["rev-list", "--left-right", "--count", "HEAD...@{u}"]);
+  if (counts.code !== 0) return { upstream: false, ahead: 0, behind: 0, isMain };
+  const [ahead, behind] = counts.stdout.trim().split(/\s+/).map(Number);
+  return { upstream: true, ahead, behind, isMain };
+}
+
 export default class Changes extends View {
   init(_props, cx) {
     // The files whose box is ticked. Every box starts unticked, new files too.
-    this.included = new Set(); this.branch = null; this.picking = false; this.repoTotals = new Map();
+    this.included = new Set(); this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
     // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
     this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
@@ -218,7 +231,7 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null;
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null; this.sync = null;
       this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
       this.loading = false;
     }
@@ -274,9 +287,10 @@ export default class Changes extends View {
         if (request.urgent && request.after > started) context.catchUp = true;
         const { files, limited, hasHead } = await changedFiles(root, on, status.stdout);
         const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
+        const sync = head.code === 0 ? await branchSync(root, on, branch).catch(() => null) : null;
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
-        this.branch = branch;
+        this.branch = branch; this.sync = sync;
         this.included = new Set([...this.included].filter((path) => files.some((f) => f.path === path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
@@ -327,7 +341,7 @@ export default class Changes extends View {
     if (!old || old.repo === path) { cx.notify(); return; }
     old.watch?.pending?.cancel();
     this.context = { key: old.key, on: old.on, dirtyAt: 0, repos: old.repos, repo: path };
-    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null;
+    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null; this.sync = null;
     this.error = null; this.note = null; this.limited = false; this.loading = false;
     this.refresh(cx, true);
     cx.notify();
@@ -381,6 +395,22 @@ export default class Changes extends View {
   toggleAll(cx) {
     this.included = this.included.size === this.files.length ? new Set() : new Set(this.files.map((f) => f.path));
     cx.notify();
+  }
+
+  // The branch against its remote: pull when the remote has commits you lack, push when you have
+  // commits it lacks (publish when the branch has no upstream yet), and a PR for a branch that is
+  // not the main one once it is on the remote.
+  syncButtons(t) {
+    const sync = this.sync;
+    const button = (id, icon, label) => h_flex().id(id).h(24).px(6).gap(3).flex_none().items_center().rounded(6).cursor_pointer()
+      .text_size(11.5).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13).flex_none())
+      .child(div().child(label));
+    return h_flex().flex_none().gap(2).items_center()
+      .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind))))
+      .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead))))
+      .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
+      .when(Boolean(sync?.upstream && !sync.isMain), (e) => e.child(button("pull-request", "pull-request", "PR")));
   }
 
   render(cx) {
@@ -459,6 +489,8 @@ export default class Changes extends View {
           .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(String(this.commits.length)))
           .child(div().text_size(11).text_color(t.dim).child("this session"))
           .child(div().flex_1())
+          // Pull, Push and PR show only when there is something to do; shown only for now.
+          .child(this.syncButtons(t))
           // Will open the branch graph; shown only for now.
           .child(div().id("git-graph").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
             .text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
