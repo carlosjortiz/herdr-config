@@ -160,12 +160,14 @@ export default class Tasks extends View {
 
     // A card with a header: the box's icon, the title, then a subtitle that fades out before the
     // right-hand part. Each card takes its share of the panel's height.
-    const box = (id, title, subtitle, items, right = null) =>
+    // badge: a count in a small outlined pill after the title, like the Commits card of Changes.
+    const box = (id, title, subtitle, items, right = null, badge = null) =>
       v_flex().id("box-" + id).flex_basis(0).flex_grow(SHARE[id]).min_h(0)
         .rounded(10).bg(t.background).border_1().border_color(t.border).overflow_hidden()
         .child(h_flex().id("head-" + id).h(34).flex_none().pl(12).pr(12).gap(6).items_center().border_b(1).border_color(t.border)
           .child(svg(ICONS + "box-" + id + ".svg").size(14).flex_none().text_color(t.muted))
           .child(div().flex_none().font_semibold().text_size(12.5).child(title))
+          .when(badge !== null, (e) => e.child(div().flex_none().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(String(badge))))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(subtitle))
           .when(right !== null, (e) => e.child(div().flex_none().pl(8).child(right))))
         .child(div().flex_1().min_h(0).relative()
@@ -321,7 +323,7 @@ export default class Tasks extends View {
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
       .child(box("current", "Tasks", current ? current.name || current.goal || "New session" : "", currentItems, summary))
-      .child(box("pending", "To do", "", pendingItems))
+      .child(box("pending", "To do", "", pendingItems, null, d?.pending?.length ?? 0))
       .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), sessionItems));
   }
 }
