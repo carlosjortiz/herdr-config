@@ -288,9 +288,10 @@ export default class Changes extends View {
         const { files, limited, hasHead } = await changedFiles(root, on, status.stdout);
         const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
         const sync = head.code === 0 ? await branchSync(root, on, branch).catch(() => null) : null;
+        const last = await exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on });
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
-        this.branch = branch; this.sync = sync;
+        this.branch = branch; this.sync = sync; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
         this.included = new Set([...this.included].filter((path) => files.some((f) => f.path === path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
@@ -302,18 +303,55 @@ export default class Changes extends View {
     });
   }
 
+  // Amend needs a last commit that is not on the remote yet: rewriting a pushed one needs a force push.
+  canAmend() {
+    return this.lastMessage != null && !(this.sync?.upstream && this.sync.ahead === 0);
+  }
+
+  canCommit() {
+    const amend = this.amend && this.canAmend();
+    return Boolean(this.message.trim() && this.root && !this.busy && !this.loading && (this.files.length > 0 || amend));
+  }
+
+  // Ticking Amend brings the last commit's message to edit, as Zed does; unticking takes it away
+  // again while it is unchanged.
+  toggleAmend(cx) {
+    if (!this.canAmend()) return;
+    this.amend = !this.amend;
+    const last = this.lastMessage ?? "";
+    if (this.amend && !this.message.trim()) { this.message = last; this.input.set_value(last); }
+    else if (!this.amend && this.message === last) { this.message = ""; this.input.set_value(""); }
+    cx.notify();
+  }
+
+  // Commit takes the ticked files, or every change when none is ticked. Amend rewrites the last
+  // commit with the message and the ticked files (none: the message only). The ticked files are the
+  // stage: everything else leaves the index first, so nothing staged elsewhere slips in.
   commit(cx) {
-    if (!this.message.trim() || !this.root || this.busy || this.loading || this.context?.key !== key()) return;
+    if (!this.canCommit() || this.context?.key !== key()) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
+    const amend = this.amend && this.canAmend(), hasCommit = this.lastMessage != null;
+    const paths = this.files.filter((f) => this.included.has(f.path)).map((f) => f.path);
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
+      const git = async (args) => {
+        const r = await exec("git", ["--literal-pathspecs", ...args], { cwd: root, on });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+      };
       try {
-        for (const args of [["add", "-A"], ["commit", "-m", message]]) {
-          const r = await exec("git", args, { cwd: root, on });
-          if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+        if (paths.length || amend) { if (hasCommit) await git(["reset", "-q"]); }
+        else await git(["add", "-A"]);
+        // A command line holds about 32,000 characters on Windows: add the paths in batches.
+        for (let i = 0, size = 0, batch = []; i <= paths.length; i++) {
+          if (i === paths.length || size + paths[i].length > 8000) {
+            if (batch.length) await git(["add", "-A", "--", ...batch]);
+            batch = []; size = 0;
+          }
+          if (i < paths.length) { batch.push(paths[i]); size += paths[i].length + 3; }
         }
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); }
-      } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
+        await git(["commit", ...(amend ? ["--amend"] : []), "-m", message]);
+        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; this.included = new Set(); }
+      } catch (e) { if (this.current(context)) this.note = `${amend ? "Amend" : "Commit"} failed: ${e.message ?? e}`; }
       finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
     });
     cx.notify();
@@ -417,7 +455,7 @@ export default class Changes extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = Boolean(this.message.trim() && this.root && !this.busy && !this.loading);
+    const enabled = this.canCommit(), canAmend = this.canAmend(), amend = this.amend && canAmend;
     const bare = props()?.bare === true;
     const ticked = this.files.filter((f) => this.included.has(f.path)).length;
     // The changed files by folder, folders in path order; files at the root sit under the repository's name.
@@ -467,18 +505,18 @@ export default class Changes extends View {
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       // The commit area, as in Zed: a lighter band under the line, with the message on several lines,
-      // then Amend and the Commit button. Amend is shown only for now.
+      // then Amend and the Commit button.
       .child(v_flex().flex_none().border_t(1).border_color(t.border).bg(t.raised).when(!bare, (e) => e.rounded_b(9))
         .child(div().id("commit-message").px(6).pt(6).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)))
         .child(h_flex().px(10).pt(4).pb(10).gap(6).items_center()
-          .child(h_flex().id("amend").gap(6).items_center().cursor_pointer().on_click((_e, cx) => { this.amend = !this.amend; cx.notify(); })
-            .child(this.checkbox("amend-box", this.amend, (cx) => { this.amend = !this.amend; cx.notify(); }, t))
-            .child(div().text_size(12).text_color(t.muted).child("Amend")))
+          .child(h_flex().id("amend").gap(6).items_center().when(canAmend, (e) => e.cursor_pointer()).on_click((_e, cx) => this.toggleAmend(cx))
+            .child(this.checkbox("amend-box", amend, (cx) => this.toggleAmend(cx), t))
+            .child(div().text_size(12).text_color(canAmend ? t.muted : t.dim).child("Amend")))
           .child(div().flex_1())
           .child(div().id("commit").h(28).px(12).flex().items_center().rounded(7).bg(enabled ? t.solid : t.background).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
             .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
-            .child(this.busy ? "Committing…" : this.amend ? "Amend" : "Commit")))))
+            .child(this.busy ? (amend ? "Amending…" : "Committing…") : amend ? "Amend" : this.files.length && !ticked ? "Commit all" : "Commit")))))
       // The commits made on this branch during the session you look at, one under the other.
       .child(card(4)
         .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
