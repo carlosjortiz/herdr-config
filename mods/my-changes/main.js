@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, Popover } from "gpui-base";
-import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared } from "herdr";
+import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -421,6 +421,15 @@ export default class Changes extends View {
       .when(on, (e) => e.child(svg(state === "some" ? "mods/my-changes/icons/minus.svg" : "mods/my-changes/icons/check.svg").size(12).text_color(t.solid_foreground ?? t.background)));
   }
 
+  // A double-click on a file opens its diff in a window over the app, as a peek does; its Keep moves
+  // the diff to a tab. One window: opening another file replaces it, where it was.
+  openDiff(f) {
+    openOverlay({
+      kind: "window", key: "my-diff", mod: "my-diff", width: 0.7, height: 0.75,
+      props: { root: this.root, on: this.on, path: f.path, status: f.status, fresh: Boolean(f.fresh), binary: Boolean(f.binary), hasHead: Boolean(this.hasHead) },
+    });
+  }
+
   toggleFile(path, cx) {
     if (this.included.has(path)) this.included.delete(path);
     else this.included.add(path);
@@ -555,6 +564,7 @@ export default class Changes extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(folder || rootName))
           .child(this.checkbox(`check-folder-${folder}`, on === paths.length ? true : on === 0 ? false : "some", (cx) => this.toggleFolder(paths, cx), t));
         return [head, ...files.map((f) => h_flex().id(`change-${f.path}`).h(28).flex_none().pl(28).pr(8).gap(8).items_center().rounded(7)
+          .hover((st) => st.bg(t.hover)).on_click((e) => { if (e.click_count === 2) this.openDiff(f); })
           .child(svg("mods/my-changes/icons/file.svg").size(14).flex_none().text_color(KIND[f.status](t)))
           .child(div().flex_1().min_w(0).truncate().when(f.status === "D", (e) => e.text_color(t.dim).line_through()).child(f.path.split("/").pop()))
           .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)))
