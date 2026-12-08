@@ -212,9 +212,12 @@ export default class Changes extends View {
     this.windowActive = active;
     if (!context) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading || this.busy) return;
+    if (this.loading || this.busy) return;
     const now = Date.now();
-    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
+    // What the folder watch saw shows even while the window is in the background (a commit made
+    // from another window); the timed poll waits for the window.
+    if (context.dirtyAt && now >= context.watchAt) this.refresh(cx, false, true);
+    else if (active && (context.catchUp || now >= context.pollAt)) this.refresh(cx);
   }
 
   watch(root, context, cx) {
@@ -243,7 +246,7 @@ export default class Changes extends View {
     return this.context === context && key() === context.key;
   }
 
-  refresh(cx, force = false) {
+  refresh(cx, force = false, background = false) {
     const { cwd, on } = location(), next = key();
     const visiting = next !== this.context?.key;
     if (visiting) {
@@ -267,7 +270,7 @@ export default class Changes extends View {
       after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
       visiting,
       urgent: force || visiting || context.catchUp,
-      allowInactive: force || visiting,
+      allowInactive: force || visiting || background,
     };
     context.catchUp = false;
     context.pollAt = context.watchAt = now + 10000;
