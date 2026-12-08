@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { exec, readTextFile, theme, settings, props, run, closeOverlay, shared, setShared } from "herdr";
+import { exec, readTextFile, watchFolder, theme, settings, props, run, closeOverlay, shared, setShared } from "herdr";
 import { fileDiff, applyHunks, splittable, ownsPicks, picksOf, setPicks, pickState } from "./hunks.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
@@ -95,23 +95,38 @@ function wordRuns(a, b, chars) {
 
 // The file's two versions and its hunks. Old lines come from HEAD, new lines from the file; either
 // is null when it can't be read (a file over 1 MiB), and rows then use the diff's own lines.
-async function loadFile({ root, on, hasHead }, file, ignore) {
+// `live` is the file as Git sees it now, not as the panel saw it: a commit or an edit since then
+// changes it, and a file with no changes left comes back `clean`.
+async function loadFile({ root, on }, listed, ignore) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const head = hasHead ? await git(["rev-parse", "--short", "HEAD"]) : null;
-  const hash = head?.code === 0 ? head.stdout.trim() : null;
+  const head = await git(["rev-parse", "--short", "--verify", "-q", "HEAD"]);
+  const hash = head.code === 0 ? head.stdout.trim() : null, hasHead = Boolean(hash);
+  const status = await git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", listed.path]);
+  if (status.code !== 0) throw new Error(status.stderr.trim() || "git status failed");
+  const xy = status.stdout.slice(0, 2);
+  if (!xy) return { hash, live: { ...listed, hasHead }, clean: true };
+  const fresh = xy === "??", conflict = xy.includes("U") || xy === "AA" || xy === "DD";
+  const file = { ...listed, hasHead, fresh, status: conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M" };
+  return { ...await readDiff(git, root, on, file, hasHead, ignore), hash, live: file };
+}
+
+const sameDiff = (a, b) => Boolean(a) && JSON.stringify([a.hash, a.note, a.clean, a.live, a.hunks?.map((h) => [h.header, h.key]), a.newLines])
+  === JSON.stringify([b.hash, b.note, b.clean, b.live, b.hunks?.map((h) => [h.header, h.key]), b.newLines]);
+
+async function readDiff(git, root, on, file, hasHead, ignore) {
   const whole = file.fresh || (!hasHead && file.status === "A");
   const added = whole || file.status === "A";
   const newText = file.status === "D" ? "" : await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
   if (whole) {
-    if (newText === null) return { hash, note: "Cannot preview this file (binary, too large, or unreadable)" };
-    if (newText.includes("\0")) return { hash, note: "Binary file · no text diff" };
+    if (newText === null) return { note: "Cannot preview this file (binary, too large, or unreadable)" };
+    if (newText.includes("\0")) return { note: "Binary file · no text diff" };
     const lines = linesOf(newText);
-    return { hash, oldLines: [], newLines: lines, hunks: [{ key: "all", oldStart: 0, oldCount: 0, newStart: 1, newCount: lines.length, lines: lines.map((l) => "+" + l) }] };
+    return { oldLines: [], newLines: lines, hunks: [{ key: "all", oldStart: 0, oldCount: 0, newStart: 1, newCount: lines.length, lines: lines.map((l) => "+" + l) }] };
   }
   const shown = added ? null : await git(["show", `HEAD:${file.path}`]);
   const { hunks } = await fileDiff({ root, on, path: file.path, ignore });
-  if (!hunks.length) return { hash, note: file.binary ? "Binary file changed" : "No text differences" };
-  return { hash, oldLines: added ? [] : shown?.code === 0 ? linesOf(shown.stdout) : null, newLines: linesOf(newText), hunks };
+  if (!hunks.length) return { note: file.binary ? "Binary file changed" : "No text differences" };
+  return { oldLines: added ? [] : shown?.code === 0 ? linesOf(shown.stdout) : null, newLines: linesOf(newText), hunks };
 }
 
 // The file as runs: unchanged lines between hunks (gaps, which fold), and inside a hunk the lines
@@ -218,19 +233,22 @@ export default class Diff extends View {
     this.handle.focus();
     this.menu = null; this.scrollX = 0; this.bodyWidth = 0; this.gutterChars = 3; this.rows = []; this.marks = []; this.stripHeight = 0; this.cursor = -1; this.confirm = null; this.note = null;
     this.load(cx);
+    this.follow(cx);
   }
 
-  file() { return { ...this.files[this.index], root: props()?.root, on: props()?.on, hasHead: props()?.hasHead }; }
+  file() { return { ...this.files[this.index], root: props()?.root, on: props()?.on, hasHead: props()?.hasHead, ...this.data?.live }; }
 
   // Reads the file again: on opening, on another file, on another whitespace choice, after a revert.
-  load(cx) {
+  // A quiet read (Git or the file changed) keeps the view as it is unless the diff itself changed.
+  load(cx, quiet = false) {
     const p = props() ?? {}, file = this.files[this.index], ignore = IGNORES.find(([k]) => k === prefs().ignore)?.[2] ?? [];
     const loading = this.loading = {};
-    this.data = null; this.note = "Loading…"; this.open = new Map(); this.cursor = -1; this.confirm = null;
+    if (!quiet) { this.data = null; this.note = "Loading…"; this.open = new Map(); this.cursor = -1; this.confirm = null; }
     cx.spawn(async (cx) => {
       try {
         const data = await loadFile(p, file, ignore);
-        if (this.loading !== loading) return;
+        if (this.loading !== loading || (quiet && sameDiff(this.data, data))) return;
+        if (quiet) { this.open = new Map(); this.cursor = -1; this.confirm = null; }
         this.data = data; this.note = data.note ?? null;
         if (data.hunks) {
           const { ops, blocks } = buildOps(data);
@@ -240,10 +258,33 @@ export default class Diff extends View {
           this.dropStalePicks(data.hunks);
         }
         this.layout();
-      } catch (e) { if (this.loading === loading) this.note = `Cannot show this diff: ${e.message ?? e}`; }
+      } catch (e) { if (this.loading === loading && (!quiet || !this.data)) this.note = `Cannot show this diff: ${e.message ?? e}`; }
       cx.notify();
     });
     cx.notify();
+  }
+
+  // A commit, a stage, a revert or an edit elsewhere changes what this diff shows: read again when
+  // the file or Git's folder changes, and every 10 s for what the watch can't see (another machine,
+  // a worktree whose Git folder lies outside the repository).
+  follow(cx) {
+    const { root, on } = props() ?? {};
+    if (!root) return;
+    cx.timer.every(10000, (cx) => this.load(cx, true));
+    if (on) return;
+    // Windows reports `\\?\D:\…` paths: compare them with forward slashes, no prefix, any case.
+    const norm = (path) => path.replace(/\\/g, "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "").toLowerCase();
+    const top = norm(root), git = `${top}/.git/`;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const paths = (await watchFolder(root)).map(norm), mine = norm(`${root}/${this.files[this.index].path}`);
+        if (!paths.length) { await cx.sleep(1000); continue; }
+        if (!paths.some((x) => x === top || x === mine || (x.startsWith(git) && !x.startsWith(`${git}objects/`)))) continue;
+        // A commit writes several files: read once they settle.
+        await cx.sleep(300);
+        this.load(cx, true);
+      }
+    });
   }
 
   // Rows from the runs, again after a toolbar choice or an opened fold.
@@ -647,7 +688,7 @@ export default class Diff extends View {
         // Over the overview strip.
         .child(div().w(12).flex_none())))
       // The rows, one scroll for both sides, and the overview of where the differences are.
-      .child(h_flex().id("diff-area").flex_1().min_h(0)
+      .child(h_flex().id("diff-area").flex_1().min_h(0).relative()
         .child(div().id("diff-body").flex_1().min_w(0).h_full().relative().font_family(mono).text_size(size)
           .on_mouse_down("left", (e, cx) => {
             const x = e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : null);
@@ -680,7 +721,12 @@ export default class Diff extends View {
           .children(rows.length && this.stripHeight ? marks.map((m, i) => h_flex().id(`mark-${i}`).absolute().left(2).right(2).gap(1)
             .top(Math.floor(m.row / rows.length * this.stripHeight)).h(Math.max(3, Math.round(m.size / rows.length * this.stripHeight)))
             .cursor_pointer().on_click((_e, cx) => { this.cursor = i; this.scroll.scroll_to_item(m.row, "center"); cx.notify(); })
-            .children((m.kind === "mod" ? ["del", "add"] : [m.kind]).map((k) => div().flex_1().h_full().rounded(1).bg(this.colors()[k].mark)))) : [])))
+            .children((m.kind === "mod" ? ["del", "add"] : [m.kind]).map((k) => div().flex_1().h_full().rounded(1).bg(this.colors()[k].mark)))) : []))
+        // Committed or reverted since it opened: the file is the HEAD version again.
+        .when(Boolean(this.data?.clean), (e) => e.child(v_flex().absolute().inset_0().items_center().justify_center().gap(6).bg(t.background)
+          .child(svg(icon("check")).size(28).text_color(this.colors().add.mark))
+          .child(div().text_size(14).font_semibold().child("No changes"))
+          .child(div().text_color(t.muted).child(`${file.path} matches HEAD${this.data.hash ? ` (${this.data.hash})` : ""}. Nothing left to commit here.`)))))
       // The branch, bottom right.
       .child(stop(h_flex().id("footer").h(24).flex_none().px(10).gap(6).items_center().justify_end().border_t(1).border_color(t.border)
         .text_size(11).text_color(t.muted)
