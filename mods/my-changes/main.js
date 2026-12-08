@@ -159,6 +159,19 @@ async function branchSync(root, on, branch) {
   return { upstream: true, ahead, behind, isMain };
 }
 
+// When each repository last fetched, so the pull count learns about new commits on the remote.
+// Kept across panels and folder changes: one quiet fetch per repository every five minutes.
+const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??= new Map();
+const FETCH_EVERY = 5 * 60 * 1000;
+
+// The remote actions of the commits header: the label while one runs, and the name in an error.
+const REMOTE = {
+  pull: { running: "Pulling…", name: "Pull" },
+  push: { running: "Pushing…", name: "Push" },
+  publish: { running: "Publishing…", name: "Publish" },
+  pr: { running: "Opening…", name: "PR" },
+};
+
 export default class Changes extends View {
   init(_props, cx) {
     // The files whose box is ticked. Every box starts unticked, new files too.
@@ -300,7 +313,48 @@ export default class Changes extends View {
         if (this.context === context) this.loading = false;
         cx.notify();
       }
+      const root = this.root, on = this.on, branch = this.branch;
+      if (!this.current(context) || !root || !this.sync || Date.now() - (fetchedAt.get(root) ?? 0) < FETCH_EVERY) return;
+      fetchedAt.set(root, Date.now());
+      const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: root, on, timeout: 60000 }).catch(() => null);
+      if (fetched?.code !== 0 || !this.current(context) || this.root !== root) return;
+      const sync = await branchSync(root, on, branch).catch(() => null);
+      if (sync && this.current(context) && this.root === root) { this.sync = sync; cx.notify(); }
     });
+  }
+
+  // Pull (fast-forward only: a branch that went its own way fails and says so), push, publish the
+  // branch to its remote, or open its PR in the browser (or GitHub's page to create one). One runs at
+  // a time, and the panel reloads when it ends.
+  remote(action, cx) {
+    if (!this.root || this.syncing || this.busy) return;
+    const root = this.root, on = this.on, context = this.context, branch = this.branch;
+    this.syncing = action; this.note = null;
+    cx.spawn(async (cx) => {
+      const run = async (command, args, timeout = 120000) => {
+        const r = await exec(command, args, { cwd: root, on, timeout });
+        if (r.code === 0) return r;
+        // Git adds hints around the error: keep the fatal or error line, else the last one.
+        const lines = (r.stderr || r.stdout).trim().split(/\r?\n/);
+        throw new Error(lines.filter((l) => /^(fatal|error):/.test(l)).pop() ?? lines.pop());
+      };
+      try {
+        if (action === "pull") await run("git", ["pull", "--ff-only"]);
+        else if (action === "push") await run("git", ["push"]);
+        else if (action === "publish") {
+          const remotes = (await run("git", ["remote"])).stdout.split(/\r?\n/).filter(Boolean);
+          const name = remotes.includes("origin") ? "origin" : remotes[0];
+          if (!name) throw new Error("this repository has no remote");
+          await run("git", ["push", "-u", name, branch]);
+        } else if (action === "pr") {
+          const open = await exec("gh", ["pr", "view", "--web"], { cwd: root, on, timeout: 30000 });
+          if (open.code !== 0) await run("gh", ["pr", "create", "--web"], 30000);
+        }
+        if (action !== "pr") fetchedAt.set(root, Date.now());
+      } catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
+      finally { this.syncing = null; this.refresh(cx, true); cx.notify(); }
+    });
+    cx.notify();
   }
 
   // Amend needs a last commit that is not on the remote yet: rewriting a pushed one needs a force push.
@@ -310,7 +364,7 @@ export default class Changes extends View {
 
   canCommit() {
     const amend = this.amend && this.canAmend();
-    return Boolean(this.message.trim() && this.root && !this.busy && !this.loading && (this.files.length > 0 || amend));
+    return Boolean(this.message.trim() && this.root && !this.busy && !this.syncing && !this.loading && (this.files.length > 0 || amend));
   }
 
   // Ticking Amend brings the last commit's message to edit, as Zed does; unticking takes it away
@@ -439,16 +493,18 @@ export default class Changes extends View {
   // commits it lacks (publish when the branch has no upstream yet), and a PR for a branch that is
   // not the main one once it is on the remote.
   syncButtons(t) {
-    const sync = this.sync;
-    const button = (id, icon, label) => h_flex().id(id).h(24).px(6).gap(3).flex_none().items_center().rounded(6).cursor_pointer()
-      .text_size(11.5).text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+    const sync = this.sync, idle = !this.syncing && !this.busy;
+    const button = (action, icon, label) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
+      .text_size(11.5).text_color(this.syncing === action ? t.foreground : t.muted)
+      .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
+      .on_click((_e, cx) => this.remote(action, cx))
       .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13).flex_none())
-      .child(div().child(label));
+      .child(div().child(this.syncing === action ? REMOTE[action].running : label));
     return h_flex().flex_none().gap(2).items_center()
       .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind))))
       .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead))))
       .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
-      .when(Boolean(sync?.upstream && !sync.isMain), (e) => e.child(button("pull-request", "pull-request", "PR")));
+      .when(Boolean(sync?.upstream && !sync.isMain), (e) => e.child(button("pr", "pull-request", "PR")));
   }
 
   render(cx) {
@@ -527,7 +583,7 @@ export default class Changes extends View {
           .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(String(this.commits.length)))
           .child(div().text_size(11).text_color(t.dim).child("this session"))
           .child(div().flex_1())
-          // Pull, Push and PR show only when there is something to do; shown only for now.
+          // Pull, Push and PR show only when there is something to do.
           .child(this.syncButtons(t))
           // Will open the branch graph; shown only for now.
           .child(div().id("git-graph").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
