@@ -324,6 +324,6 @@ export default class Tasks extends View {
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
       .child(box("current", "Tasks", current ? current.name || current.goal || "New session" : "", currentItems, summary))
       .child(box("pending", "To do", "", pendingItems, null, d?.pending?.length ?? 0))
-      .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), sessionItems));
+      .child(box("sessions", "Sessions", "", sessionItems, null, d?.sessions?.length ?? 0));
   }
 }
