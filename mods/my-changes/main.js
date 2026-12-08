@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, Popover } from "gpui-base";
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
+import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -175,8 +176,8 @@ const REMOTE = {
 
 export default class Changes extends View {
   init(_props, cx) {
-    // The files whose box is ticked. Every box starts unticked, new files too.
-    this.included = new Set(); this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
+    // The ticked files and picked hunks are shared (hunks.js), so the diff window ticks the same boxes.
+    this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
     // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
     this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
@@ -245,7 +246,7 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null; this.sync = null;
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
       this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
       this.loading = false;
     }
@@ -306,7 +307,7 @@ export default class Changes extends View {
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
         this.branch = branch; this.sync = sync; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
-        this.included = new Set([...this.included].filter((path) => files.some((f) => f.path === path)));
+        keepPicks(root, new Set(files.map((f) => f.path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
       } catch (e) { if (this.current(context)) this.error = String(e); }
@@ -379,14 +380,16 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  // Commit takes the ticked files, or every change when none is ticked. Amend rewrites the last
-  // commit with the message and the ticked files (none: the message only). The ticked files are the
-  // stage: everything else leaves the index first, so nothing staged elsewhere slips in.
+  // Commit takes the ticked files and the picked hunks, or every change when nothing is picked. Amend
+  // rewrites the last commit with the message and the picks (none: the message only). The picks are
+  // the stage: everything else leaves the index first, so nothing staged elsewhere slips in.
   commit(cx) {
     if (!this.canCommit() || this.context?.key !== key()) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
     const amend = this.amend && this.canAmend(), hasCommit = this.lastMessage != null;
-    const paths = this.files.filter((f) => this.included.has(f.path)).map((f) => f.path);
+    const picks = picksOf(root);
+    const paths = this.files.filter((f) => picks[f.path] === true).map((f) => f.path);
+    const parts = this.files.filter((f) => pickState(picks[f.path]) === "some").map((f) => [f.path, picks[f.path]]);
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       const git = async (args) => {
@@ -394,7 +397,7 @@ export default class Changes extends View {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
       };
       try {
-        if (paths.length || amend) { if (hasCommit) await git(["reset", "-q"]); }
+        if (paths.length || parts.length || amend) { if (hasCommit) await git(["reset", "-q"]); }
         else await git(["add", "-A"]);
         // A command line holds about 32,000 characters on Windows: add the paths in batches.
         for (let i = 0, size = 0, batch = []; i <= paths.length; i++) {
@@ -404,8 +407,11 @@ export default class Changes extends View {
           }
           if (i < paths.length) { batch.push(paths[i]); size += paths[i].length + 3; }
         }
+        for (const [path, keys] of parts) {
+          if (await applyHunks(root, path, keys) < keys.length) throw new Error(`${path} changed after its hunks were picked: pick them again`);
+        }
         await git(["commit", ...(amend ? ["--amend"] : []), "-m", message]);
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; this.included = new Set(); }
+        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; setPicks(root, {}); }
       } catch (e) { if (this.current(context)) this.note = `${amend ? "Amend" : "Commit"} failed: ${e.message ?? e}`; }
       finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
     });
@@ -425,14 +431,22 @@ export default class Changes extends View {
   // the diff to a tab. One window: opening another file replaces it, where it was.
   openDiff(f) {
     openOverlay({
-      kind: "window", key: "my-diff", mod: "my-diff", width: 0.7, height: 0.75,
-      props: { root: this.root, on: this.on, path: f.path, status: f.status, fresh: Boolean(f.fresh), binary: Boolean(f.binary), hasHead: Boolean(this.hasHead) },
+      // No size: the diff sets its own, which its grip changes.
+      kind: "window", key: "my-diff", mod: "my-diff",
+      props: {
+        root: this.root, on: this.on, hasHead: Boolean(this.hasHead), branch: this.branch, path: f.path,
+        // The panel's files in its order, for the window's previous and next file.
+        files: this.files.map((g) => ({ path: g.path, status: g.status, fresh: Boolean(g.fresh), binary: Boolean(g.binary) })),
+      },
     });
   }
 
+  // A ticked file unticks. An unticked file, or one with some hunks picked, ticks whole.
   toggleFile(path, cx) {
-    if (this.included.has(path)) this.included.delete(path);
-    else this.included.add(path);
+    const picks = { ...picksOf(this.root) };
+    if (picks[path] === true) delete picks[path];
+    else picks[path] = true;
+    setPicks(this.root, picks);
     cx.notify();
   }
 
@@ -443,7 +457,7 @@ export default class Changes extends View {
     if (!old || old.repo === path) { cx.notify(); return; }
     old.watch?.pending?.cancel();
     this.context = { key: old.key, on: old.on, dirtyAt: 0, repos: old.repos, repo: path };
-    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.included = new Set(); this.branch = null; this.sync = null;
+    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
     this.error = null; this.note = null; this.limited = false; this.loading = false;
     this.refresh(cx, true);
     cx.notify();
@@ -489,13 +503,15 @@ export default class Changes extends View {
 
   // Tick or untick every file of a folder: untick them all when all are ticked, else tick them all.
   toggleFolder(paths, cx) {
-    const all = paths.every((path) => this.included.has(path));
-    for (const path of paths) all ? this.included.delete(path) : this.included.add(path);
+    const picks = { ...picksOf(this.root) }, all = paths.every((path) => picks[path] === true);
+    for (const path of paths) all ? delete picks[path] : picks[path] = true;
+    setPicks(this.root, picks);
     cx.notify();
   }
 
   toggleAll(cx) {
-    this.included = this.included.size === this.files.length ? new Set() : new Set(this.files.map((f) => f.path));
+    const picks = picksOf(this.root), all = this.files.every((f) => picks[f.path] === true);
+    setPicks(this.root, all ? {} : Object.fromEntries(this.files.map((f) => [f.path, true])));
     cx.notify();
   }
 
@@ -525,7 +541,11 @@ export default class Changes extends View {
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = this.canCommit(), canAmend = this.canAmend(), amend = this.amend && canAmend;
     const bare = props()?.bare === true;
-    const ticked = this.files.filter((f) => this.included.has(f.path)).length;
+    const picks = picksOf(this.root), state = (paths) => {
+      const whole = paths.filter((path) => picks[path] === true).length;
+      return whole === paths.length ? true : whole === 0 && !paths.some((path) => pickState(picks[path])) ? false : "some";
+    };
+    const ticked = this.files.filter((f) => pickState(picks[f.path])).length;
     // The changed files by folder, folders in path order; files at the root sit under the repository's name.
     const byFolder = new Map();
     for (const f of this.files) {
@@ -554,21 +574,21 @@ export default class Changes extends View {
             .child(div().min_w(0).truncate().child(this.branch ?? "Changes"))))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
-        .when(this.files.length > 0, (e) => e.child(this.checkbox("check-all", ticked === this.files.length ? true : ticked === 0 ? false : "some", (cx) => this.toggleAll(cx), t))))
+        .when(this.files.length > 0, (e) => e.child(this.checkbox("check-all", state(this.files.map((f) => f.path)), (cx) => this.toggleAll(cx), t))))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(folders.flatMap(([folder, files]) => {
-        const paths = files.map((f) => f.path), on = paths.filter((path) => this.included.has(path)).length;
+        const paths = files.map((f) => f.path);
         const head = h_flex().id(`folder-${folder}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7)
           .child(svg("mods/my-changes/icons/folder.svg").size(14).flex_none().text_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(folder || rootName))
-          .child(this.checkbox(`check-folder-${folder}`, on === paths.length ? true : on === 0 ? false : "some", (cx) => this.toggleFolder(paths, cx), t));
+          .child(this.checkbox(`check-folder-${folder}`, state(paths), (cx) => this.toggleFolder(paths, cx), t));
         return [head, ...files.map((f) => h_flex().id(`change-${f.path}`).h(28).flex_none().pl(28).pr(8).gap(8).items_center().rounded(7)
           .hover((st) => st.bg(t.hover)).on_click((e) => { if (e.click_count === 2) this.openDiff(f); })
           .child(svg("mods/my-changes/icons/file.svg").size(14).flex_none().text_color(KIND[f.status](t)))
           .child(div().flex_1().min_w(0).truncate().when(f.status === "D", (e) => e.text_color(t.dim).line_through()).child(f.path.split("/").pop()))
           .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)))
-          .child(this.checkbox(`check-${f.path}`, this.included.has(f.path), (cx) => this.toggleFile(f.path, cx), t)))];
+          .child(this.checkbox(`check-${f.path}`, pickState(picks[f.path]), (cx) => this.toggleFile(f.path, cx), t)))];
       })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))

@@ -3,3 +3,7 @@
 - Look at a side panel (Tasks, Files, Changes) with `python scripts/shot.py <panel> <out.png> [--right 560]`.
   Never switch the panel by hand with `layout.select`: the person keeps their own panel open in each
   space (my-tabs records it in `data/my-tabs/store.json`), and the script puts that one back.
+- A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
+  the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
+- A virtual list's rows can't hold `on_click` or other handlers: the row function throws and the list
+  draws nothing, with no error in `herdr-app status`. Use the list's `on_item_click`.
