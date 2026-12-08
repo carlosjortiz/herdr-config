@@ -318,7 +318,7 @@ export default class Tasks extends View {
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
       .when(Boolean(this.error), (e) => e.child(div().px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.ansi1).text_size(11).text_color(t.ansi1).child(this.error)))
       .child(box("current", "Tasks", current ? current.name || current.goal || "New session" : "", currentItems, summary))
-      .child(box("pending", "Pending in " + (d?.scope?.name ?? "…"), "", pendingItems))
+      .child(box("pending", "To do", "", pendingItems))
       .child(box("sessions", "Sessions", String(d?.sessions?.length ?? 0), sessionItems));
   }
 }
