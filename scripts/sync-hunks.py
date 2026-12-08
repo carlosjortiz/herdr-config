@@ -9,8 +9,11 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 source = root / "mods" / "my-changes" / "hunks.js"
 copy = root / "mods" / "my-diff" / "hunks.js"
-banner = b"// Generated from mods/my-changes/hunks.js by scripts/sync-hunks.py: edit that file.\n"
-wanted = banner + source.read_bytes()
+text = source.read_bytes()
+# Git may check the files out with CRLF: the banner ends its line the way the source does.
+newline = b"\r\n" if b"\r\n" in text else b"\n"
+banner = b"// Generated from mods/my-changes/hunks.js by scripts/sync-hunks.py: edit that file." + newline
+wanted = banner + text
 
 if "--check" in sys.argv:
     same = copy.exists() and copy.read_bytes() == wanted
