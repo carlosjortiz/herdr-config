@@ -313,13 +313,13 @@ export default class Changes extends View {
         if (this.context === context) this.loading = false;
         cx.notify();
       }
-      const root = this.root, on = this.on, branch = this.branch;
-      if (!this.current(context) || !root || !this.sync || Date.now() - (fetchedAt.get(root) ?? 0) < FETCH_EVERY) return;
-      fetchedAt.set(root, Date.now());
-      const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: root, on, timeout: 60000 }).catch(() => null);
-      if (fetched?.code !== 0 || !this.current(context) || this.root !== root) return;
-      const sync = await branchSync(root, on, branch).catch(() => null);
-      if (sync && this.current(context) && this.root === root) { this.sync = sync; cx.notify(); }
+      const repo = this.root, machine = this.on, onBranch = this.branch;
+      if (!this.current(context) || !repo || !this.sync || Date.now() - (fetchedAt.get(repo) ?? 0) < FETCH_EVERY) return;
+      fetchedAt.set(repo, Date.now());
+      const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: repo, on: machine, timeout: 60000 }).catch(() => null);
+      if (fetched?.code !== 0 || !this.current(context) || this.root !== repo) return;
+      const fresh = await branchSync(repo, machine, onBranch).catch(() => null);
+      if (fresh && this.current(context) && this.root === repo) { this.sync = fresh; cx.notify(); }
     });
   }
 
