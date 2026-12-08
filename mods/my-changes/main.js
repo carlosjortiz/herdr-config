@@ -164,12 +164,13 @@ async function branchSync(root, on, branch) {
 const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??= new Map();
 const FETCH_EVERY = 5 * 60 * 1000;
 
-// The remote actions of the commits header: the label while one runs, and the name in an error.
+// The remote actions of the commits header: how the icon moves while one runs (the arrow goes the
+// way the commits travel; the PR icon, with no way to go, pulses), and the name in an error.
 const REMOTE = {
-  pull: { running: "Pulling…", name: "Pull" },
-  push: { running: "Pushing…", name: "Push" },
-  publish: { running: "Publishing…", name: "Publish" },
-  pr: { running: "Opening…", name: "PR" },
+  pull: { motion: ["top", { from: -2, to: 2, period: 700 }], name: "Pull" },
+  push: { motion: ["top", { from: 2, to: -2, period: 700 }], name: "Push" },
+  publish: { motion: ["top", { from: 2, to: -2, period: 700 }], name: "Publish" },
+  pr: { motion: ["opacity", { from: 0.3, to: 1, period: 900 }], name: "PR" },
 };
 
 export default class Changes extends View {
@@ -498,8 +499,10 @@ export default class Changes extends View {
       .text_size(11.5).text_color(this.syncing === action ? t.foreground : t.muted)
       .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => this.remote(action, cx))
-      .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13).flex_none())
-      .child(div().child(this.syncing === action ? REMOTE[action].running : label));
+      .child(div().relative().flex_none()
+        .when(this.syncing === action, (e) => e.loop(...REMOTE[action].motion))
+        .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13)))
+      .child(div().child(label));
     return h_flex().flex_none().gap(2).items_center()
       .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind))))
       .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead))))
