@@ -159,8 +159,7 @@ export default class Changes extends View {
       this.message = this.input.value();
       if (hadMessage !== Boolean(this.message.trim())) cx.notify();
     });
-    // Enter only breaks the line. Ctrl+Enter commits. Ctrl+Shift+Enter is kept for Commit & Push,
-    // which is only shown for now.
+    // Enter only breaks the line. Ctrl+Enter commits. Ctrl+Shift+Enter does nothing.
     this.input.on("submit", (e, cx) => { if (e.secondary && !e.shift) this.commit(cx); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
@@ -438,7 +437,7 @@ export default class Changes extends View {
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       // The commit area, as in Zed: a lighter band under the line, with the message on several lines,
-      // then Amend and the buttons. Only Commit acts for now: Amend and Commit & Push are shown only.
+      // then Amend and the Commit button. Amend is shown only for now.
       .child(v_flex().flex_none().border_t(1).border_color(t.border).bg(t.raised).when(!bare, (e) => e.rounded_b(9))
         .child(div().id("commit-message").px(6).pt(6).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)))
@@ -447,9 +446,6 @@ export default class Changes extends View {
             .child(this.checkbox("amend-box", this.amend, (cx) => { this.amend = !this.amend; cx.notify(); }, t))
             .child(div().text_size(12).text_color(t.muted).child("Amend")))
           .child(div().flex_1())
-          .child(div().id("commit-push").h(28).px(10).flex().items_center().rounded(7).border_1().border_color(t.border).text_size(12)
-            .text_color(enabled ? t.foreground : t.dim).when(enabled, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover)))
-            .child(this.amend ? "Amend & Push" : "Commit & Push"))
           .child(div().id("commit").h(28).px(12).flex().items_center().rounded(7).bg(enabled ? t.solid : t.background).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
             .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
             .child(this.busy ? "Committing…" : this.amend ? "Amend" : "Commit")))))
