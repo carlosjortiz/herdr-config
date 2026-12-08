@@ -16,8 +16,9 @@ const MAX_LINES = 20000;
 const icon = (name) => `mods/my-diff/icons/${name}.svg`;
 // The gutter's revert arrows and hunk box, in px.
 const TOOL = 22, BOX = 20;
-// The wave and the stripes are drawn once, this wide, and cut to each side; stripes repeat every HATCH px.
-const WAVE = 2400, HATCH = 8;
+// The wave and the stripes are tiles laid side by side across each side (one drawing as wide as the
+// whole side is not drawn from its left edge). Stripes repeat every HATCH px.
+const WAVE = 480, STRIPES = 512, HATCH = 8;
 // Lines an expand arrow shows each time.
 const EXPAND = 10;
 
@@ -503,12 +504,14 @@ export default class Diff extends View {
         .child(div().flex_1().min_w(0).h_full().overflow_hidden().child(this.lineText(row.text, runs, c?.hit))));
   }
 
-  // Hidden lines leave a blank band, as in Zed; the gutter runs through it. A click shows them all.
+  // Enough tiles of this width to cross a side.
+  tiles(width) { return Array.from({ length: Math.ceil((this.halfWidth || 2000) / width) + 1 }, (_, k) => k); }
+
   // Hidden lines: a wavy line across each side, as JetBrains draws them, and how many in the
-  // gutter. The wave is one long drawing, cut to the side's width. A click shows them all.
+  // gutter. A click shows them all.
   foldRow(row, t, size) {
     const wave = () => h_flex().flex_1().min_w(0).h_full().items_center().overflow_hidden().px(8)
-      .child(svg(icon("wave")).w(WAVE).h(8).flex_none());
+      .children(this.tiles(WAVE).map(() => svg(icon("wave")).w(WAVE).h(8).flex_none()));
     const gutter = h_flex().w(this.gutterLayout(size).width).h_full().flex_none().justify_center().items_center()
       .bg(t.surface).border_r(1).border_color(t.border).when(prefs().view === "split", (e) => e.border_l(1))
       .text_size(11).child(`${row.count} lines`);
@@ -522,8 +525,8 @@ export default class Diff extends View {
   // Zed draws them. Each row shifts the drawing by its place, so the stripes run on from row to row.
   hatch(index, t, size) {
     const shift = (index * rowHeight(size)) % HATCH;
-    return div().size_full().overflow_hidden().text_color(t.border)
-      .child(svg(icon("hatch")).w(WAVE + 64).h(64).flex_none().ml(-shift));
+    return h_flex().size_full().overflow_hidden().text_color(t.border).child(div().w(0).flex_none().ml(-shift))
+      .children(this.tiles(STRIPES).map(() => svg(icon("hatch")).w(STRIPES).h(64).flex_none()));
   }
 
   // A tick box: ticked, unticked, or "some" (a dash) when only some hunks are picked.
