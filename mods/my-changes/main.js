@@ -541,17 +541,19 @@ export default class Changes extends View {
   // not the main one once it is on the remote.
   syncButtons(t) {
     const sync = this.sync, idle = !this.syncing && !this.busy;
-    const button = (action, icon, label) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
+    const button = (action, icon, label, color) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
       .text_size(11.5).text_color(this.syncing === action ? t.foreground : t.muted)
       .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => this.remote(action, cx))
       .child(div().relative().flex_none()
         .when(this.syncing === action, (e) => e.loop(...REMOTE[action].motion))
-        .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13)))
+        .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13).when(Boolean(color), (e) => e.text_color(color))))
       .child(div().child(label));
+    // The arrows take the colors of the Changes button in the tab bar (my-tabs): pull is red when it would
+    // conflict, push is red while a pull must come first.
     return h_flex().flex_none().gap(2).items_center()
-      .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind))))
-      .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead))))
+      .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), sync.conflict ? t.ansi1 : t.ansi2)))
+      .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), sync.behind ? t.ansi1 : t.ansi2)))
       .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
       .when(Boolean(sync?.upstream && !sync.isMain), (e) => e.child(button("pr", "pull-request", "PR")));
   }
