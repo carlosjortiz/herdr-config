@@ -1,5 +1,5 @@
-// The Files panel's dialogs: new file, new folder and delete (a rename happens in the panel's row).
-// Opened by my-menu with props { action, file, folder, on, sep, name }: `folder` is where a new item goes.
+// The Files panel's dialogs: new file and new folder, opened by my-menu with
+// props { action, folder, on, sep }, and delete, opened by my-files with props { action, files, on, name }.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, props, closeOverlay, theme, window } from "herdr";
@@ -7,7 +7,7 @@ import { exec, props, closeOverlay, theme, window } from "herdr";
 const localWindows = (on) => !on && window()?.platform === "windows";
 
 // Each action as a PowerShell script for this Windows computer and a sh script elsewhere. Both get
-// the path as $a ($1).
+// the path as $a ($1); delete gets every path ($a an array, sh's arguments).
 const TAKEN_PS = "if (Test-Path -LiteralPath $a) { [Console]::Error.Write('That name is taken.'); exit 2 }";
 const TAKEN_SH = 'if [ -e "$1" ] || [ -L "$1" ]; then echo "That name is taken." >&2; exit 2; fi';
 const SCRIPTS = {
@@ -21,18 +21,18 @@ const SCRIPTS = {
   },
   // On this computer the item goes to the Recycle Bin.
   delete: {
-    ps: "Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath $a -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($a, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($a, 'OnlyErrorDialogs', 'SendToRecycleBin') }",
-    sh: 'rm -rf -- "$1"',
+    ps: "Add-Type -AssemblyName Microsoft.VisualBasic; foreach ($f in @($a)) { if (Test-Path -LiteralPath $f -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($f, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f, 'OnlyErrorDialogs', 'SendToRecycleBin') } }",
+    sh: 'rm -rf -- "$@"',
   },
 };
 
 async function act(action, a, on) {
   const script = SCRIPTS[action];
   // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-  const quote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
+  const quote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`, paths = [a].flat();
   const r = localWindows(on)
-    ? await exec("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; & { param($a) ${script.ps} } ${quote(a)}`], { timeout: 600000 })
-    : await exec("sh", ["-c", script.sh, action, a], { on, timeout: 600000 });
+    ? await exec("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop'; & { param($a) ${script.ps} } ${paths.map(quote).join(",")}`], { timeout: 600000 })
+    : await exec("sh", ["-c", script.sh, action, ...paths], { on, timeout: 600000 });
   if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/)[0] || "It didn't work.");
 }
 
@@ -57,7 +57,7 @@ export default class FileOps extends View {
   submit(cx) {
     const p = props() ?? {};
     if (this.busy) return;
-    let a = p.file;
+    let a = p.files;
     if (p.action !== "delete") {
       const name = this.input.value().trim();
       if (!name) return;
@@ -93,7 +93,7 @@ export default class FileOps extends View {
       })
       .w_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(del ? `Delete ${p.name}?` : TITLES[p.action] ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child(del ? (p.files?.length > 1 ? `Delete ${p.files.length} items?` : `Delete ${p.name}?`) : TITLES[p.action] ?? ""))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(del
         ? div().pt(12).text_size(12.5).text_color(t.muted).child(localWindows(p.on) ? "It goes to the Recycle Bin." : "This can't be undone.")

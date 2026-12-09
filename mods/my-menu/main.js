@@ -7,61 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, window, notify } from "herdr";
-
-// Copied files. On this Windows computer they go through the system clipboard, so Explorer and other
-// apps paste them too. On a remote machine they go through shared state, for Paste on that machine.
-const COPIED = "my-menu.files";
-const localWindows = (on) => !on && window()?.platform === "windows";
-// Each pasted item gets a free name: "a - copy.txt", then "a - copy (2).txt".
-const PASTE_PS = `
-$ErrorActionPreference = 'Stop'
-$items = @(Get-Clipboard -Format FileDropList | Where-Object { $_ })
-if (-not $items.Count) { [Console]::Error.Write('The clipboard holds no files.'); exit 2 }
-$sep = [IO.Path]::DirectorySeparatorChar
-$inside = [IO.Path]::GetFullPath($p).TrimEnd($sep) + $sep
-foreach ($item in $items) {
-  $src = $item.FullName
-  $name = Split-Path -Leaf $src
-  $dir = Test-Path -LiteralPath $src -PathType Container
-  if ($dir -and $inside.StartsWith($src.TrimEnd($sep) + $sep, [StringComparison]::OrdinalIgnoreCase)) { [Console]::Error.Write("Cannot paste the folder $name inside itself."); exit 3 }
-  $base = $name
-  $ext = ''
-  if (-not $dir -and [IO.Path]::GetFileNameWithoutExtension($name)) { $base = [IO.Path]::GetFileNameWithoutExtension($name); $ext = [IO.Path]::GetExtension($name) }
-  $target = Join-Path $p $name
-  $i = 1
-  while (Test-Path -LiteralPath $target) { $target = Join-Path $p ($base + ' - copy' + $(if ($i -gt 1) { " ($i)" }) + $ext); $i++ }
-  Copy-Item -LiteralPath $src -Destination $target -Recurse -Force -ErrorAction Stop
-}`;
-const PASTE_SH = 'dest=$1; shift; for src; do name=${src##*/}; case "$dest/" in "$src"/*) echo "Cannot paste the folder $name inside itself." >&2; exit 3;; esac; base=$name; ext=; if [ ! -d "$src" ]; then case $name in ?*.*) base=${name%.*}; ext=.${name##*.};; esac; fi; t=$dest/$name; i=1; while [ -e "$t" ] || [ -L "$t" ]; do if [ $i = 1 ]; then t="$dest/$base - copy$ext"; else t="$dest/$base - copy ($i)$ext"; fi; i=$((i+1)); done; cp -R -- "$src" "$t" || exit 1; done';
-
-async function powershell(script, arg) {
-  // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-  const quoted = `'${arg.replace(/['‘’‚‛]/g, "$&$&")}'`;
-  const r = await exec("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) ${script} } ${quoted}`], { timeout: 600000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "PowerShell failed");
-}
-
-async function copyFile({ file, on }) {
-  if (localWindows(on)) return powershell("Set-Clipboard -LiteralPath $p", file);
-  setShared(COPIED, { on, paths: [file] });
-}
-
-async function pasteFiles({ folder, on }) {
-  if (localWindows(on)) return powershell(PASTE_PS, folder);
-  const copied = shared(COPIED);
-  if (!copied?.paths?.length || copied.on !== on) throw new Error("No files were copied on this machine.");
-  const r = await exec("sh", ["-c", PASTE_SH, "paste", folder, ...copied.paths], { on, timeout: 600000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot paste");
-}
-
-// The Files panel's actions that run here, and the title of the note when one fails.
-const FILE_ACTIONS = {
-  "file.copy": { run: copyFile, fails: "Cannot copy" },
-  "file.paste": { run: pasteFiles, fails: "Cannot paste" },
-  "file.reveal": { run: ({ file }) => powershell(`Start-Process explorer.exe -ArgumentList ('/select,"' + $p + '"')`, file), fails: "Cannot show the file" },
-  "file.system": { run: ({ file }) => powershell("Invoke-Item -LiteralPath $p", file), fails: "Cannot open the file" },
-};
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -171,10 +117,17 @@ function items(p, git) {
   }
 }
 
-const FILE_DIALOG_ICONS = {
+// The Files panel's items: its my-files.* commands, and its dialogs by their action.
+const FILE_ICONS = {
+  "my-files.copy": "mods/my-menu/copy.svg",
+  "my-files.paste": "mods/my-menu/clipboard-paste.svg",
+  "my-files.reveal": "mods/workspace-chrome/folder.svg",
+  "my-files.system": "mods/workspace-chrome/monitor.svg",
+  "my-files.delete": "mods/my-menu/trash.svg",
+  "my-files.refresh": "mods/my-menu/refresh.svg",
+  "my-files.collapse": "mods/my-diff/icons/fold.svg",
   "new-file": "mods/workspace-chrome/file-text.svg",
   "new-folder": "mods/workspace-chrome/folder-plus.svg",
-  delete: "mods/my-menu/trash.svg",
 };
 
 // Kept in step with TYPE_ICONS in my-spaces (a mod can't import another's code).
@@ -183,17 +136,12 @@ const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book
 const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []);
 
 function menuIcon(command, args) {
-  if (command === "file.copy") return "mods/my-menu/copy.svg";
-  if (command === "file.paste") return "mods/my-menu/clipboard-paste.svg";
+  if (FILE_ICONS[command]) return FILE_ICONS[command];
+  if (command === "file.dialog") return FILE_ICONS[args.action];
   if (command === "clipboard.text") return "mods/my-menu/link.svg";
-  if (command === "file.dialog") return FILE_DIALOG_ICONS[args.action];
-  if (command === "file.reveal") return "mods/workspace-chrome/folder.svg";
-  if (command === "file.system") return "mods/workspace-chrome/monitor.svg";
   if (command === "file.diff") return "mods/workspace-chrome/git-compare.svg";
   if (command === "tab.new" && args?.folder) return "mods/workspace-chrome/terminal.svg";
   if (command === "pane.split" && args?.direction === "down") return "mods/workspace-chrome/panel-bottom.svg";
-  if (command === "my-files.refresh") return "mods/my-menu/refresh.svg";
-  if (command === "my-files.collapse") return "mods/my-diff/icons/fold.svg";
   if (command === "workspace.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "workspace.delete") return "mods/workspace-chrome/x.svg";
   if (command.startsWith("space.workspace")) return "mods/workspace-chrome/layers.svg";
@@ -205,11 +153,13 @@ function menuIcon(command, args) {
   return `mods/workspace-chrome/${name}.svg`;
 }
 
-// The key bound to a command, for the hint on the right.
+// The key bound to a command, for the hint on the right. A mod's command `<mod>.x` may be bound in
+// that mod's own section.
 function shortcut(name, args) {
   // `pane.split:right` binds pane.split with { direction: "right" }.
   const value = args && Object.values(args)[0];
-  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  const sections = ["global", `mod:${name.split(".")[0]}`];
+  const k = keys().find((b) => sections.includes(b.section) && (b.action === name || b.action === `${name}:${value}`));
   return k ? k.keys : "";
 }
 
@@ -231,27 +181,11 @@ export default class Menu extends View {
 
   choose(i, cx) {
     const it = items(props(), this.git)[i];
-    if (!it || this.busy) return;
-    const overlay = props()?.overlay;
-    const action = FILE_ACTIONS[it[1]];
-    if (action) {
-      // The menu stays open until the action ends: its tasks end when it closes.
-      this.busy = true;
-      cx.spawn(async () => {
-        try {
-          await action.run(it[2]);
-        } catch (e) {
-          notify({ title: action.fails, body: e?.message ?? String(e), level: "error" });
-        } finally {
-          closeOverlay(overlay);
-        }
-      });
-      return;
-    }
+    if (!it) return;
     if (it[1] === "clipboard.text") cx.write_to_clipboard(it[2].text);
-    closeOverlay(overlay);
+    closeOverlay(props()?.overlay);
     if (it[1] === "clipboard.text") return;
-    if (it[1] === "file.dialog") openOverlay({ mod: "my-file-ops", kind: "dialog", width: 440, height: it[2].action === "delete" ? 150 : 210, props: it[2] });
+    if (it[1] === "file.dialog") openOverlay({ mod: "my-file-ops", kind: "dialog", width: 440, height: 210, props: it[2] });
     // No size: the diff sets its own. One window: another file replaces it, where it was.
     else if (it[1] === "file.diff") openOverlay({ kind: "window", key: "my-diff", mod: "my-diff", props: it[2] });
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
