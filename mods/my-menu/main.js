@@ -188,7 +188,7 @@ export default class Menu extends View {
     if (it[1] === "file.dialog") openOverlay({ mod: "my-file-ops", kind: "dialog", width: 440, height: 210, props: it[2] });
     // No size: the diff sets its own. One window: another file replaces it, where it was.
     else if (it[1] === "file.diff") openOverlay({ kind: "window", key: "my-diff", mod: "my-diff", props: it[2] });
-    else if (it[1] === "worktree") openOverlay({ mod: "my-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "new" ? { width: 480, height: 330 } : { width: 440, height: 260 }), props: it[2] });
+    else if (it[1] === "worktree") openOverlay({ mod: "my-worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : it[2].action === "new" ? { width: 560 } : { width: 440, height: 260 }), props: it[2] });
     // The folder dialog picks where the new space opens, then makes it.
     else if (it[1] === "space.new.permanent" || it[1] === "space.new.temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: it[1].split(".").pop() } });
     else if (it[1] === "space.workspaces") openOverlay({ mod: "my-menu", kind: "popup", width: 220, height: 260, props: { tab: "space-workspace", target: { id: it[2].id } } });

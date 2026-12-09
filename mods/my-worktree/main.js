@@ -1,16 +1,17 @@
 // Worktree dialog: { space, action: "new" | "open" | "remove" } or
 // { folder, machine } for a repo without a space; optional { branch, tab, argv, place }.
 // New worktree picks where the checkout goes (see paths.js): Default is the
-// repo's .worktrees/, Global is Herdr's worktrees.directory, Custom opens the
-// subspace folder picker, which hands the folder back in shared PICK.
+// repo's .worktrees/, Global is Herdr's worktrees.directory, Custom shows the
+// folder browser (folders.js, synced from the subspace dialog) under the choices.
+// That dialog is opened without a height, so it grows to fit the browser.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile, shared, setShared } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile } from "herdr";
 import { slug, folderFor, GLOBAL_DEFAULT } from "./paths.js";
+import { FolderBrowser, asDir } from "./folders.js";
 
-const PICK = "worktree.folder";
-const PLACES = [["repo", "Default", "The repo's .worktrees folder"], ["global", "Global", "Herdr's worktrees.directory"], ["custom", "Custom…", "Pick a folder"]];
+const PLACES = [["repo", "Default", "The repo's .worktrees folder"], ["global", "Global", "Herdr's worktrees.directory"], ["custom", "Custom", "A folder you pick"]];
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all = panes()) {
@@ -126,6 +127,7 @@ async function repoOf(folder, on) {
 
 export default class Worktree extends View {
   init(_props, cx) {
+    this.cx = cx;
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
     this.opening = props()?.action === "open";
@@ -149,8 +151,8 @@ export default class Worktree extends View {
     // props.place: "repo" | "global" | a folder (Custom, already picked).
     const asked = props()?.place ?? "repo";
     this.place = asked === "repo" || asked === "global" ? asked : "custom";
+    this.browser = this.place === "custom" ? new FolderBrowser(cx, { mod: "my-worktree", start: asked, onChange: () => { this.error = ""; } }) : null;
     this.ignored = true; // .worktrees/ is in the repo's ignore rules
-    setShared(PICK, this.place === "custom" ? asked : null);
     cx.spawn(async (cx) => {
       try {
         if (this.on) {
@@ -212,14 +214,16 @@ export default class Worktree extends View {
 
   // The folder that gets the branch's folder, for the chosen place.
   target() {
-    return folderFor(this.place, { root: this.repo.root, name: this.repo.name, global: this.global, custom: shared(PICK), userHome: this.userHome });
+    return folderFor(this.place, { root: this.repo.root, name: this.repo.name, global: this.global, custom: this.browser?.target(), userHome: this.userHome });
   }
 
+  // The browser lists this computer's folders: Custom is only offered for local spaces.
   choose(place) {
     this.place = place;
     this.error = "";
-    // The picker lists this computer's folders, like the subspace dialog it is.
-    if (place === "custom" && !this.on) openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { pick: PICK, start: shared(PICK) ?? this.repo.root } });
+    if (place !== "custom") return this.input.focus();
+    this.browser ??= new FolderBrowser(this.cx, { mod: "my-worktree", start: this.repo.root, onChange: () => { this.error = ""; } });
+    this.browser.focus();
   }
 
   async create() {
@@ -296,6 +300,12 @@ export default class Worktree extends View {
       return cx.notify();
     }
     if (e.key === "enter" && props()?.action === "remove") return this.go(cx);
+    // In the folder field Enter completes (as in the subspace dialog); Ctrl+Enter creates anywhere.
+    if (e.key === "enter" && e.modifiers?.control) this.go(cx);
+    else if (!(this.place === "custom" && this.browser?.focused && this.browser.key(e))) return;
+    this.error = "";
+    cx.stop_propagation();
+    cx.notify();
   }
 
   renderOpen(t) {
@@ -376,8 +386,9 @@ export default class Worktree extends View {
       .when(this.place === id, (el) => el.bg(t.selected))
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .tooltip(tip)
-      .on_click((_e, cx) => { this.choose(id); this.input.focus(); cx.notify(); })
+      .on_click((_e, cx) => { this.choose(id); cx.notify(); })
       .child(label);
+    const b = this.place === "custom" ? this.browser : null;
     return v_flex().gap(6)
       .child(h_flex().gap(6).items_center().text_size(12)
         .child(div().w(44).text_color(t.dim).child("Folder"))
@@ -385,6 +396,11 @@ export default class Worktree extends View {
       .child(h_flex().gap(6).items_center().text_size(11.5)
         .child(svg("mods/workspace-chrome/folder.svg").size(12).flex_none().text_color(t.dim))
         .child(div().flex_1().min_w(0).truncate().text_color(problem ? t.blocked : t.muted).child(problem || path)))
+      .when(Boolean(b), (el) => el.child(v_flex().gap(8).pt(2)
+        .child(b.field(t))
+        .child(b.starts(t, [[this.repo.name, asDir(this.repo.root)], ["~", asDir(home())]]))
+        .child(b.crumbs(t))
+        .child(b.rows(t, { height: 224 }))))
       .when(this.place === "repo" && !this.ignored, (el) => el.child(div().text_size(11.5).text_color(t.blocked)
         .child(".worktrees/ isn't in this repo's .gitignore: its checkout will show it as untracked.")));
   }
@@ -411,7 +427,8 @@ export default class Worktree extends View {
       .id("worktree")
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
-      .size_full()
+      .when(remove, (el) => el.size_full())
+      .when(!remove, (el) => el.w_full())
       .p(16)
       .gap(10)
       .bg(t.popover)
@@ -434,7 +451,7 @@ export default class Worktree extends View {
         ).child(this.places(t)),
       )
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
-      .child(div().flex_1())
+      .when(remove, (el) => el.child(div().flex_1()))
       .child(
         h_flex()
           .justify_end()
@@ -442,7 +459,8 @@ export default class Worktree extends View {
           .text_color(t.dim)
           .gap(6)
           .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel" : "↵ create · esc cancel"),
+          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel"
+            : this.browser?.focused && this.place === "custom" ? "↑↓ choose · tab/↵ open folder · ctrl+↵ create · esc cancel" : "↵ create · esc cancel"),
       );
   }
 }
