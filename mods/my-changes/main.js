@@ -582,7 +582,7 @@ export default class Changes extends View {
   fitBranch(part, cx) {
     this.fit = { row: 0, repo: 0, ...this.fit, ...part };
     const repo = (this.context?.repos?.length ?? 0) > 1 ? this.fit.repo : 0;
-    const max = Math.floor(this.fit.row * 0.7 - repo);
+    const max = Math.floor(this.fit.row * 0.55 - repo);
     if (max === this.branchMax) return;
     this.branchMax = max;
     cx.notify();
@@ -691,7 +691,7 @@ export default class Changes extends View {
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
         // With repositories inside, the repository (its picker) / the branch; with none, the branch alone.
-        // A long branch name is cut so the two take at most 70% of the row. A Popover isn't an element
+        // A long branch name is cut so the two take at most 55% of the row. A Popover isn't an element
         // that shrinks, so the row and the repository part are measured and the branch gets the rest.
         .on_size_change((size, cx) => this.fitBranch({ row: size.width / (settings().zoom || 1) - 28 }, cx))
         .child(h_flex().min_w(0).gap(4).items_center()
