@@ -562,15 +562,15 @@ export default class Spaces extends View {
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
-  // branch goes when the name already says it (a worktree is named after its branch),
-  // and master/main go: nearly every space is on one.
+  // Only what's unusual, after the name: "spike \u21912 \u21931". The branch goes when the
+  // name already says it (a worktree is named after its branch), and master/main go:
+  // nearly every space is on one. A space renamed away from its repo's folder keeps
+  // its branch, master/main included, since the name no longer says where it is.
   gitTail(g, tree, name, t) {
     const raw = g.branch ?? "detached";
     const same = (a) => a.toLowerCase() === name.toLowerCase();
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+    const renamed = !tree && !same(g.name);
+    const where = same(raw) || (!renamed && (raw === "master" || raw === "main")) ? "" : raw;
     return h_flex()
       .flex_1()
       .min_w(0)
