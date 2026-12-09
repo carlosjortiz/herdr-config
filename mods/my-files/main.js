@@ -180,18 +180,19 @@ export default class Files extends View {
     else if (c === "clear") this.selected = new Set();
   }
 
-  // A click picks one row, Ctrl adds or removes one, Shift picks the rows from the last click.
+  // As in Explorer: a click picks one row and Ctrl adds or removes one. Shift picks the rows from
+  // the last click, and Ctrl+Shift adds them to the rows already picked. Shift keeps the last click.
   select(path, modifiers) {
-    if (modifiers.control || modifiers.platform) {
-      if (this.selected.has(path)) this.selected.delete(path); else this.selected.add(path);
-    } else if (modifiers.shift && this.anchor) {
-      const at = this.visible.findIndex(r => r.path === this.anchor), to = this.visible.findIndex(r => r.path === path);
-      if (at >= 0 && to >= 0) {
-        this.selected = new Set(this.visible.slice(Math.min(at, to), Math.max(at, to) + 1).map(r => r.path));
-        return;
-      }
-      this.selected = new Set([path]);
-    } else this.selected = new Set([path]);
+    const add = modifiers.control || modifiers.platform;
+    const at = modifiers.shift ? this.visible.findIndex(r => r.path === this.anchor) : -1, to = this.visible.findIndex(r => r.path === path);
+    if (at >= 0 && to >= 0) {
+      const range = this.visible.slice(Math.min(at, to), Math.max(at, to) + 1).map(r => r.path);
+      this.selected = new Set(add ? [...this.selected, ...range] : range);
+      return;
+    }
+    if (add && this.selected.has(path)) this.selected.delete(path);
+    else if (add) this.selected.add(path);
+    else this.selected = new Set([path]);
     this.anchor = path;
   }
 
