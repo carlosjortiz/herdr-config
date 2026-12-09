@@ -112,13 +112,18 @@ export default class Tasks extends View {
 
   // Resume a closed Claude session through the user's `claude` launcher (programs.json's `run`, which
   // loads the plugins and the hooks that feed this board): in a pane beside the one you look at
-  // (`here`), or in a new tab of this space.
+  // (`here`), or in a new tab of this space. The new tab opens at once on session-loader, which shows
+  // the session loading and gives the tab to it once Claude is up.
   async resume(session, cwd, here = false) {
-    const known = await knownAgents().catch(() => []);
-    const argv = [...(known.find((a) => a.key === "claude")?.run ?? ["claude"]), "--resume", session.id];
+    const args = ["--resume", session.id];
     const name = (session.name ?? "session").slice(0, 40);
-    if (here) run("terminal.open", { argv, folder: cwd, place: "right", name });
-    else run("tab.new", { name, folder: cwd, argv });
+    if (!here) {
+      run("tab.new", { name, mod: "session-loader", props: { agent: "claude", args, folder: cwd, name } });
+      return;
+    }
+    const known = await knownAgents().catch(() => []);
+    const argv = [...(known.find((a) => a.key === "claude")?.run ?? ["claude"]), ...args];
+    run("terminal.open", { argv, folder: cwd, place: "right", name });
   }
 
   render(cx) {
