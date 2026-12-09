@@ -55,6 +55,14 @@ async function pasteFiles({ folder, on }) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot paste");
 }
 
+// The Files panel's actions that run here, and the title of the note when one fails.
+const FILE_ACTIONS = {
+  "file.copy": { run: copyFile, fails: "Cannot copy" },
+  "file.paste": { run: pasteFiles, fails: "Cannot paste" },
+  "file.reveal": { run: ({ file }) => powershell(`Start-Process explorer.exe -ArgumentList ('/select,"' + $p + '"')`, file), fails: "Cannot show the file" },
+  "file.system": { run: ({ file }) => powershell("Invoke-Item -LiteralPath $p", file), fails: "Cannot open the file" },
+};
+
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
@@ -124,17 +132,9 @@ function items(p, git) {
         ["Close", "space.close", { id: tg.id }],
       ];
     }
-    // A row of the Files panel; the panel's root has no `rel`. Paste on a file pastes beside it.
-    case "file": {
-      const text = (label, value) => [label, "clipboard.text", { text: value }];
-      return [
-        ...(tg.rel ? [["Copy", "file.copy", tg]] : []),
-        ["Paste", "file.paste", tg],
-        text("Copy path", tg.file),
-        ...(tg.rel ? [text("Copy relative path", tg.rel)] : []),
-        ...(tg.rel && !tg.dir ? [text("Copy name", tg.file.split(/[\\/]/).pop())] : []),
-      ];
-    }
+    // Items the opener made (the Files panel's menu); a fourth element true draws a line above.
+    case "list":
+      return p.items ?? [];
     case "space-new":
       return [
         ["Permanent space", "space.new.permanent", {}],
@@ -171,6 +171,13 @@ function items(p, git) {
   }
 }
 
+const FILE_DIALOG_ICONS = {
+  "new-file": "mods/workspace-chrome/file-text.svg",
+  "new-folder": "mods/workspace-chrome/folder-plus.svg",
+  rename: "mods/workspace-chrome/square-pen.svg",
+  delete: "mods/my-menu/trash.svg",
+};
+
 // Kept in step with TYPE_ICONS in my-spaces (a mod can't import another's code).
 const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
 // Workspaces: drawn and switched by my-spaces, edited by the workspace dialog.
@@ -180,6 +187,14 @@ function menuIcon(command, args) {
   if (command === "file.copy") return "mods/my-menu/copy.svg";
   if (command === "file.paste") return "mods/my-menu/clipboard-paste.svg";
   if (command === "clipboard.text") return "mods/my-menu/link.svg";
+  if (command === "file.dialog") return FILE_DIALOG_ICONS[args.action];
+  if (command === "file.reveal") return "mods/workspace-chrome/folder.svg";
+  if (command === "file.system") return "mods/workspace-chrome/monitor.svg";
+  if (command === "file.diff") return "mods/workspace-chrome/git-compare.svg";
+  if (command === "tab.new" && args?.folder) return "mods/workspace-chrome/terminal.svg";
+  if (command === "pane.split" && args?.direction === "down") return "mods/workspace-chrome/panel-bottom.svg";
+  if (command === "my-files.refresh") return "mods/my-menu/refresh.svg";
+  if (command === "my-files.collapse") return "mods/my-diff/icons/fold.svg";
   if (command === "workspace.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "workspace.delete") return "mods/workspace-chrome/x.svg";
   if (command.startsWith("space.workspace")) return "mods/workspace-chrome/layers.svg";
@@ -219,14 +234,15 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it || this.busy) return;
     const overlay = props()?.overlay;
-    if (it[1] === "file.copy" || it[1] === "file.paste") {
-      // The menu stays open until the files are copied: its tasks end when it closes.
+    const action = FILE_ACTIONS[it[1]];
+    if (action) {
+      // The menu stays open until the action ends: its tasks end when it closes.
       this.busy = true;
       cx.spawn(async () => {
         try {
-          await (it[1] === "file.copy" ? copyFile : pasteFiles)(it[2]);
+          await action.run(it[2]);
         } catch (e) {
-          notify({ title: it[1] === "file.copy" ? "Cannot copy" : "Cannot paste", body: e?.message ?? String(e), level: "error" });
+          notify({ title: action.fails, body: e?.message ?? String(e), level: "error" });
         } finally {
           closeOverlay(overlay);
         }
@@ -236,7 +252,10 @@ export default class Menu extends View {
     if (it[1] === "clipboard.text") cx.write_to_clipboard(it[2].text);
     closeOverlay(overlay);
     if (it[1] === "clipboard.text") return;
-    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    if (it[1] === "file.dialog") openOverlay({ mod: "my-file-ops", kind: "dialog", width: 440, height: it[2].action === "delete" ? 150 : 210, props: it[2] });
+    // No size: the diff sets its own. One window: another file replaces it, where it was.
+    else if (it[1] === "file.diff") openOverlay({ kind: "window", key: "my-diff", mod: "my-diff", props: it[2] });
+    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     // The folder dialog picks where the new space opens, then makes it.
     else if (it[1] === "space.new.permanent" || it[1] === "space.new.temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: it[1].split(".").pop() } });
     else if (it[1] === "space.workspaces") openOverlay({ mod: "my-menu", kind: "popup", width: 220, height: 260, props: { tab: "space-workspace", target: { id: it[2].id } } });
@@ -281,7 +300,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && ((it[1] === "clipboard.text" && list[i - 1][1] !== "clipboard.text") || it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[3] === true || it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)

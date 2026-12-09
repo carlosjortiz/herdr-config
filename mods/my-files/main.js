@@ -2,7 +2,7 @@
 // take their change's color, as in the Changes panel.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay, nextCommand, checking } from "herdr";
 import { OPEN, MOVED, previewId, shownIn, openCommand } from "./open-file.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -69,6 +69,8 @@ const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`
 // Git gives `D:/repo`, a pane `d:\repo`: compare paths with forward slashes, and on Windows in any case.
 const pathKey = (path) => { const p = path.replace(/\\/g, "/"); return window()?.platform === "windows" ? p.toLowerCase() : p; };
 const PER_FOLDER = 500, TOTAL = 5000;
+// my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
+const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
 // The color of each kind of change, as in the Changes panel: new green, modified yellow, deleted
 // red, a merge conflict purple.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, U: (t) => t.ansi5 };
@@ -120,6 +122,16 @@ export default class Files extends View {
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.folderMarks = {};
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
+    if (checking()) return;
+    // Refresh and Collapse all, from the menu of the panel's empty area.
+    cx.spawn(async cx => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "refresh" && this.context) { this.context.catchUp = true; this.refresh(cx); }
+        else if (c === "collapse") { this.folders.clear(); for (const path of [...this.entries.keys()]) if (path) this.entries.delete(path); }
+        cx.notify();
+      }
+    });
   }
 
   refreshIfDue(cx) {
@@ -177,7 +189,7 @@ export default class Files extends View {
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.folderMarks = {}; this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.folderMarks = {}; this.gitRoot = null; this.error = null; this.limited = false;
       this.loading = false;
     }
     const context = this.context;
@@ -231,7 +243,7 @@ export default class Files extends View {
         }
         if (!this.current(context)) return;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
-        this.marks = marks; this.folderMarks = gitRoot ? folderMarks(marks, pathKey(gitRoot)) : {}; this.error = null;
+        this.marks = marks; this.gitRoot = gitRoot; this.folderMarks = gitRoot ? folderMarks(marks, pathKey(gitRoot)) : {}; this.error = null;
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -261,13 +273,32 @@ export default class Files extends View {
     });
   }
 
-  // my-menu's "file" menu for `path`, relative to the root ("" is the root). Paths use the
-  // system's separator, because they go to the clipboard and to the system's file tools.
+  // The right-click menu for `path`, relative to the root ("" is the root), shown by my-menu. Paths
+  // the menu hands on use the system's separator: they go to the clipboard and the system's tools.
   menu(path, dir) {
-    const fix = (p) => !this.on && window()?.platform === "windows" ? p.replace(/\//g, "\\") : p;
-    const file = fix(path ? under(this.root, path) : this.root);
-    const folder = dir ? file : file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")));
-    openOverlay({ mod: "my-menu", kind: "popup", width: 220, props: { tab: "file", target: { file, rel: fix(path), dir, folder, on: this.on ?? null } } });
+    const on = this.on ?? null, local = !on && window()?.platform === "windows", top = !path;
+    const sep = local ? "\\" : "/", fix = (p) => local ? p.replace(/\//g, sep) : p;
+    const raw = top ? this.root : under(this.root, path), file = fix(raw), name = file.split(/[\\/]/).pop();
+    const parent = file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")));
+    const target = { file, parent, folder: dir ? file : parent, dir, on, sep, name };
+    const dialog = (label, action) => [label, "file.dialog", { ...target, action }];
+    const text = (label, value) => [label, "clipboard.text", { text: value }];
+    // A changed file's diff, by its path in the repository.
+    const unix = raw.replace(/\\/g, "/"), repo = this.gitRoot?.replace(/\/+$/, "");
+    const changed = !dir && repo && this.marks[pathKey(raw)] && pathKey(unix).startsWith(pathKey(repo) + "/");
+    const groups = [
+      dir
+        ? [dialog("New file…", "new-file"), dialog("New folder…", "new-folder"), ["Open terminal here", "tab.new", { folder: file }]]
+        : [["Open to the right", ...openCommand({ file: raw, on, mode: "split-right" })], ["Open below", ...openCommand({ file: raw, on, mode: "split-down" })],
+          ...(changed ? [["Open diff", "file.diff", { root: repo, on, path: unix.slice(repo.length + 1) }]] : [])],
+      [...(top ? [] : [["Copy", "file.copy", target]]), ["Paste", "file.paste", target]],
+      [text("Copy path", file), ...(top ? [] : [text("Copy relative path", fix(path))]), ...(top || dir ? [] : [text("Copy name", name)])],
+      local ? [["Reveal in Explorer", "file.reveal", target], ...(dir ? [] : [["Open with system app", "file.system", target]])] : [],
+      top ? [["Refresh", "my-files.refresh", {}], ["Collapse all", "my-files.collapse", {}]] : [dialog("Rename…", "rename"), dialog("Delete…", "delete")],
+    ].filter(g => g.length);
+    // The first item of each group after the first draws a line above it.
+    const items = groups.flatMap((g, at) => g.map((it, i) => at && !i ? [...it, true] : it));
+    openOverlay({ mod: "my-menu", kind: "popup", width: 230, height: MENU_PAD + items.length * MENU_ROW + (groups.length - 1) * MENU_LINE, props: { tab: "list", items } });
   }
 
   toggle(path, cx) {
@@ -298,7 +329,8 @@ export default class Files extends View {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), at = pathKey(under(this.root, path));
       const mark = entry.dir ? this.folderMarks[at] : this.marks[at], color = mark ? KIND[mark](t) : null;
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(path, cx))
+        // A folder opens and shuts on a click; a file opens on a double-click, as in Changes.
+        .on_click((e, cx) => { if (entry.dir) this.toggle(path, cx); else if (e.click_count === 2) this.open(path, cx); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu(path, entry.dir); })
         .child(entry.dir ? svg(`mods/my-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/my-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(color ?? t.muted))
