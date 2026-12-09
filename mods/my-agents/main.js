@@ -1,8 +1,9 @@
-// Agents in grouped or priority views; parents take their most urgent sub-agent's place.
+// Agents or shells (the switch at the bottom) in grouped or priority views; parents take
+// their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, hc, checking, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -57,8 +58,24 @@ const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
 ];
-const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
-const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
+// A shell's state uses the agents' words, so both lists draw and sort alike; only the section names differ.
+const VIEWS = [
+  { id: "agents", label: "Agents", icon: "bot", sections: { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" } },
+  { id: "shells", label: "Shells", icon: "terminal", sections: { 4: "Waiting", 3: "Done", 2: "Running", 1: "Idle" } },
+];
+const viewOf = () => VIEWS.find((v) => v.id === shared("agents.view")) ?? VIEWS[0];
+const sortOf = (view) => SORTS.find((s) => s.id === shared(`${view}.sort`)) ?? SORTS[0];
+
+// Windows reports no child process under a shell, so its screen tells: a prompt on the last
+// line is idle, a question waits for you, anything else runs.
+const PROMPT = /^(❯|λ|PS [^>]*>|[$%#])(\s|$)/;
+const ASKS = /\(y\/n\)|\[y\/n\]|\(yes\/no\)|(password|passphrase)[^:]*:\s*$|press any key|press enter|^\?\s|\?\s*(\([^)]*\)|\[[^\]]*\])?\s*:?\s*$/i;
+function screenState(text) {
+  const last = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
+  if (PROMPT.test(last)) return "idle";
+  return ASKS.test(last) ? "blocked" : "working";
+}
+const folderName = (path) => (path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path || "";
 
 // A space's type icon, published by the my-spaces sidebar in shared "space.types";
 // a subspace without a type still gets the layers icon, so two spaces with the same
@@ -94,7 +111,53 @@ export default class Agents extends View {
     this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    // Each shell's screen state, and the ones that finished while you looked elsewhere.
+    this.screens = new Map();
+    this.finished = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await this.readScreens();
+        cx.notify();
+        await cx.sleep(viewOf().id === "shells" ? 3000 : 10000);
+      }
+    });
+  }
+
+  async readScreens() {
+    const shells = panes().filter((p) => p.terminal && !p.program?.agent && !p.status);
+    const states = await Promise.all(shells.map(async (p) => {
+      // A full-screen program (nvim, lazygit) sits open: idle, not running.
+      if (p.scroll === null) return [p.terminal, "idle"];
+      const r = await hc(["read", p.terminal, "--json"]).catch(() => null);
+      if (r?.code !== 0) return [p.terminal, this.screens.get(p.terminal) ?? "idle"];
+      try { return [p.terminal, screenState(JSON.parse(r.stdout).text)]; } catch { return [p.terminal, "idle"]; }
+    }));
+    const looking = focused()?.terminal;
+    for (const [address, s] of states) {
+      if (this.screens.get(address) === "working" && s === "idle" && address !== looking) this.finished.add(address);
+      if (s !== "idle") this.finished.delete(address);
+    }
+    this.screens = new Map(states);
+  }
+
+  // Shell panes in the agents' shape: a finished command reads done until you look at it.
+  shells() {
+    const tabs = new Map(spaces().flatMap((sp) => sp.tabs.map((tab) => [tab.id, { tab, sp }])));
+    const pinned = new Set(terminals().filter((t) => t.labels?.["herdr.pinned"]).map((t) => t.address));
+    const looking = focused()?.terminal;
+    if (looking) this.finished.delete(looking);
+    return panes().filter((p) => p.terminal && !p.program?.agent && !p.status && tabs.has(p.tab)).map((p) => {
+      const { tab, sp } = tabs.get(p.tab);
+      const s = this.screens.get(p.terminal) ?? "idle";
+      return {
+        address: p.terminal, pane: p.pane, space: sp.id, space_name: sp.name, tab: p.tab,
+        status: s === "idle" && this.finished.has(p.terminal) ? "done" : s,
+        program: p.program, title: p.title, fallback: folderName(p.cwd), seq: 0,
+        pinned: pinned.has(p.terminal), focused: p.terminal === looking,
+      };
+    });
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -143,13 +206,14 @@ export default class Agents extends View {
   }
 
   sortMenu(t) {
-    const on = sortOf().id;
+    const view = props().sortMenu;
+    const on = sortOf(view).id;
     return v_flex()
       .w_full()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child(`Sort ${view}`))
       .children(SORTS.map((s) => h_flex()
         .id(`sort-${s.id}`)
         .h(31)
@@ -160,12 +224,30 @@ export default class Agents extends View {
         .text_color(t.foreground)
         .hover((el) => el.bg(t.hover))
         .on_click(() => {
-          setShared("agents.sort", s.id);
+          setShared(`${view}.sort`, s.id);
           closeOverlay(props().overlay);
         })
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().child(s.label))
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+  }
+
+  // Agents or shells, drawn like the workspace bar in my-spaces.
+  switcher(t, view, collapsed) {
+    const cells = VIEWS.map((v) => h_flex()
+      .id(`view-${v.id}`)
+      .size(30)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(8)
+      .cursor_pointer()
+      .when(v.id === view.id, (el) => el.bg(t.selected))
+      .when(v.id !== view.id, (el) => el.opacity(0.55).hover((s) => s.bg(t.hover).opacity(1)))
+      .tooltip(v.label)
+      .on_click(() => setShared("agents.view", v.id))
+      .child(svg(`mods/workspace/icons/${v.icon}.svg`).size(15).text_color(t.foreground)));
+    return (collapsed ? v_flex() : h_flex()).flex_none().items_center().justify_center().gap(4).py(8).children(cells);
   }
 
   peek(addr) {
@@ -225,8 +307,10 @@ export default class Agents extends View {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
-    const sort = sortOf();
-    let list = agents();
+    const view = viewOf();
+    const isAgents = view.id === "agents";
+    const sort = sortOf(view.id);
+    let list = isAgents ? agents() : this.shells();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
@@ -246,7 +330,7 @@ export default class Agents extends View {
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
+    if (isAgents) setAgentOrder(list.map((a) => a.address));
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -290,7 +374,7 @@ export default class Agents extends View {
     const labels = new Map(list.map(a => {
       const tab = tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
-      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
+      return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many || !isAgents ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
@@ -341,7 +425,7 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.fallback || a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -383,7 +467,7 @@ export default class Agents extends View {
       const r = rankOf(a) || RANK.idle;
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", icon: byPriority ? null : spaceIcon(a.space), status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+      else groups.push({ id, label: byPriority ? view.sections[r] : a.space_name || "", icon: byPriority ? null : spaceIcon(a.space), status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
@@ -435,23 +519,24 @@ export default class Agents extends View {
             .flex_none()
             .items_center()
             .justify_between()
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
+            .child(div().text_size(11.5).font_medium().text_color(t.dim).child(view.label))
             .child(
               div()
                 .id("ag-sort")
                 .text_size(11)
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "my-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                .tooltip(`Sort agents: ${sort.label}`)
+                .on_click(() => openOverlay({ mod: "my-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: view.id } }))
+                .tooltip(`Sort ${view.id}: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
             ),
         ),
       )
       .when(list.length === 0 && !collapsed, (el) =>
-        el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
+        el.child(div().px(12).text_size(12).text_color(t.dim).child(isAgents ? "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not." : "No shells open.")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
+      .child(this.switcher(t, view, collapsed))
       .when(collapsed, (el) =>
         el.child(
           h_flex()
