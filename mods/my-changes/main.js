@@ -149,15 +149,27 @@ const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 // Where the branch stands against its remote, from what git already knows (no fetch): the commits
 // to push (ahead) and to pull (behind), whether it has an upstream, and whether it is the main branch.
-async function branchSync(root, on, branch) {
+// With commits to pull, also whether the pull would conflict: an uncommitted file (in dirty, the
+// repo-relative paths) that the remote also changed, or, when both sides have commits, a merge that
+// conflicts (git merge-tree exits 1, and touches neither the work tree nor the index).
+async function branchSync(root, on, branch, dirty = []) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
   const main = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
   const name = main.code === 0 ? main.stdout.trim().replace(/^origin\//, "") : null;
   const isMain = name ? branch === name : branch === "main" || branch === "master";
   const counts = await git(["rev-list", "--left-right", "--count", "HEAD...@{u}"]);
-  if (counts.code !== 0) return { upstream: false, ahead: 0, behind: 0, isMain };
+  if (counts.code !== 0) return { upstream: false, ahead: 0, behind: 0, conflict: false, isMain };
   const [ahead, behind] = counts.stdout.trim().split(/\s+/).map(Number);
-  return { upstream: true, ahead, behind, isMain };
+  let conflict = false;
+  if (behind > 0 && dirty.length > 0) {
+    const theirs = await git(["diff", "--name-only", "HEAD...@{u}"]);
+    const changed = new Set(theirs.code === 0 ? theirs.stdout.split("\n").filter(Boolean) : []);
+    conflict = dirty.some((path) => changed.has(path));
+  }
+  if (!conflict && behind > 0 && ahead > 0) {
+    conflict = (await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", "@{u}"])).code === 1;
+  }
+  return { upstream: true, ahead, behind, conflict, isMain };
 }
 
 // When each repository last fetched, so the pull count learns about new commits on the remote.
@@ -203,7 +215,7 @@ export default class Changes extends View {
   shareTotals(files) {
     const totals = files ? {
       files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0),
-      ahead: this.sync?.ahead ?? 0, behind: this.sync?.behind ?? 0,
+      ahead: this.sync?.ahead ?? 0, behind: this.sync?.behind ?? 0, conflict: Boolean(this.sync?.conflict),
     } : null;
     if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
   }
@@ -311,7 +323,7 @@ export default class Changes extends View {
         if (request.urgent && request.after > started) context.catchUp = true;
         const { files, limited, hasHead } = await changedFiles(root, on, status.stdout);
         const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
-        const sync = head.code === 0 ? await branchSync(root, on, branch).catch(() => null) : null;
+        const sync = head.code === 0 ? await branchSync(root, on, branch, files.map((f) => f.path)).catch(() => null) : null;
         const last = await exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on });
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
@@ -329,7 +341,7 @@ export default class Changes extends View {
       fetchedAt.set(repo, Date.now());
       const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: repo, on: machine, timeout: 60000 }).catch(() => null);
       if (fetched?.code !== 0 || !this.current(context) || this.root !== repo) return;
-      const fresh = await branchSync(repo, machine, onBranch).catch(() => null);
+      const fresh = await branchSync(repo, machine, onBranch, this.files.map((f) => f.path)).catch(() => null);
       if (fresh && this.current(context) && this.root === repo) { this.sync = fresh; this.shareTotals(this.files); cx.notify(); }
     });
   }

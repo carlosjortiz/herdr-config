@@ -152,15 +152,16 @@ export default class Tabs extends View {
     const enabled = ["tasks", ...(shared("workspace.panels") ?? ["files", "changes"])];
     this.syncPanel(space, panel, body, enabled);
     // After its label, the Changes button shows what waits in the repository you look at (my-changes
-    // shares it): ± for uncommitted changes, ↑ for commits to push, ↓ to pull, ⇅ for both.
+    // shares it): ± for uncommitted changes, ↓ for commits to pull (red when the pull would conflict),
+    // then ↑ for commits to push (red while a pull must come first).
+    // Each icon is a list of layers drawn on top of each other, so ± can have a green + and a red −.
     const totals = shared("changes.totals");
-    const remote = totals?.ahead && totals?.behind ? ["mods/my-tabs/push-pull.svg", t.ansi3]
-      : totals?.behind ? ["mods/my-changes/icons/pull.svg", t.ansi3]
-      : totals?.ahead ? ["mods/my-changes/icons/push.svg", t.ansi2] : null;
     const changesStatus = [
-      ...(totals?.files ? [["mods/my-tabs/plus-minus.svg", t.accent]] : []),
-      ...(remote ? [remote] : []),
-    ].map(([icon, color]) => svg(icon).size(12).flex_none().text_color(color));
+      ...(totals?.files ? [[["mods/my-tabs/plus.svg", t.ansi2], ["mods/my-tabs/minus.svg", t.ansi1]]] : []),
+      ...(totals?.behind ? [[["mods/my-changes/icons/pull.svg", totals.conflict ? t.ansi1 : t.ansi2]]] : []),
+      ...(totals?.ahead ? [[["mods/my-changes/icons/push.svg", totals.behind ? t.ansi1 : t.ansi2]]] : []),
+    ].map(layers => div().relative().size(12).flex_none()
+      .children(layers.map(([icon, color]) => svg(icon).absolute().size(12).text_color(color))));
     const panelButton = (id, label, icon, status = []) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
