@@ -590,6 +590,8 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    // A worktree goes by its branch: its folder can be named anything.
+    const name = kind === "worktree" && g?.branch && g.branch !== "(detached)" ? g.branch : w.name;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -637,10 +639,10 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
             .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
+          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(name))
           // Made as "Temporary space" (my-menu): no anchor tab, closes with its last tab.
           .when(Boolean((shared("space.temporary") ?? {})[w.id]), el => el.child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none().text_color(t.dim).tooltip("Temporary: closes with its last tab")))
-          .child(g ? this.gitTail(g, kind === "worktree", w.name, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, kind === "worktree", name, t) : div().flex_1()),
       );
   }
 
