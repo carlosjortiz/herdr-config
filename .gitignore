@@ -2,6 +2,8 @@
 # Herdr also keeps its own files here: shipped mods and layouts it rewrites on every start, state,
 # icons, the socket. Git tracks only what the person owns, listed below. Everything else is ignored.
 /*
+# git worktrees of this repo (`git worktree add .worktrees/<name>`).
+/.worktrees/
 !/.gitignore
 !/README.md
 !/link.ps1
