@@ -9,7 +9,8 @@
 // exists (else the highlighted one) as a subspace of `parent`: a folder that
 // already has a space moves that space under `parent`, any other gets a new
 // space. Subspaces are kept in shared "subspaces" ({ child: parent }), which
-// the my-spaces sidebar draws.
+// the my-spaces sidebar draws. props { pick: key, start? } only picks a folder:
+// Ctrl+Enter puts it in shared `key` and closes (my-worktree's Custom folder).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -60,9 +61,10 @@ export default class Subspace extends View {
     this.error = "";
     this.busy = false;
     this.kind = props()?.space ?? null; // null: add a subspace
-    this.roots = this.kind ? workspaceRoots() : [];
+    this.pick = props()?.pick ?? null; // a shared key: only pick a folder
+    this.roots = this.kind || this.pick ? workspaceRoots() : [];
     const parent = this.parent();
-    const start = parent ? place(parent, panes()) : this.roots[0] ?? home();
+    const start = props()?.start ?? (parent ? place(parent, panes()) : this.roots[0] ?? home());
     this.text = start ? `${start.replace(/\//g, "\\").replace(/\\+$/, "")}\\` : "";
     this.input = InputState.new({ value: this.text, placeholder: "D:\\folder\\" });
     this.input.on("change", (_e, cx) => this.changed(cx));
@@ -88,7 +90,7 @@ export default class Subspace extends View {
   // The "Start at" chips: [label, folder].
   starts() {
     const named = this.roots.map((r) => [r.replace(/\\+$/, "").split("\\").pop() || r, r]);
-    return this.kind === "temporary" ? [["~", asDir(home())], ...named] : this.kind === "permanent" ? named : [];
+    return this.kind === "temporary" || this.pick ? [["~", asDir(home())], ...named] : this.kind === "permanent" ? named : [];
   }
 
   changed(cx) {
@@ -169,6 +171,12 @@ export default class Subspace extends View {
   }
 
   choose(cx) {
+    if (this.pick) {
+      const folder = this.target();
+      if (!folder) return this.fail("Pick an existing folder.", cx);
+      setShared(this.pick, folder.replace(/\\+$/, "") || folder);
+      return this.close();
+    }
     if (this.kind) return this.create(cx);
     if (this.busy) return;
     const parent = this.parent();
@@ -292,9 +300,9 @@ export default class Subspace extends View {
       .bg(t.popover)
       .text_size(13)
       .child(h_flex().gap(8).items_center()
-        .child(svg(`mods/workspace-chrome/${this.kind === "temporary" ? "clock" : this.kind ? "plus" : "layers"}.svg`).size(14).flex_none().text_color(t.muted))
+        .child(svg(`mods/workspace-chrome/${this.pick ? "folder" : this.kind === "temporary" ? "clock" : this.kind ? "plus" : "layers"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground)
-          .child(this.kind ? `New ${this.kind} space` : `Add subspace to ${parent?.name ?? "\u2026"}`))
+          .child(this.pick ? "Pick a folder" : this.kind ? `New ${this.kind} space` : `Add subspace to ${parent?.name ?? "\u2026"}`))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(listing?.entries ? `${rows.length} folders` : "")))
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().min_w(0)
@@ -305,7 +313,7 @@ export default class Subspace extends View {
           .when(this.busy || outside, (el) => el.opacity(0.6))
           .when(!this.busy && !outside, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
           .on_click((_e, cx) => this.choose(cx))
-          .child(this.busy ? "…" : this.kind ? "Create" : "Add")))
+          .child(this.busy ? "…" : this.pick ? "Choose" : this.kind ? "Create" : "Add")))
       .when(starts.length > 0, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5)
         .child(div().text_color(t.dim).child("Start at"))
         .children(starts.map(([label, path], i) => h_flex().id(`start-${i}`).h(22).px(8).items_center().rounded(5)
@@ -333,6 +341,6 @@ export default class Subspace extends View {
       .when(Boolean(this.error || outside), (el) => el.child(div().text_size(12).text_color(t.blocked)
         .child(this.error || `Outside the workspace. A permanent space opens inside ${this.roots.join(" or ")}.`)))
       .child(h_flex().justify_end().text_size(11).text_color(t.dim)
-        .child(`\u2191\u2193 choose \u00b7 tab/\u21b5 open folder \u00b7 ctrl+\u21b5 ${this.kind ? "create" : "add"} \u00b7 esc close`));
+        .child(`\u2191\u2193 choose \u00b7 tab/\u21b5 open folder \u00b7 ctrl+\u21b5 ${this.pick ? "choose" : this.kind ? "create" : "add"} \u00b7 esc close`));
   }
 }
