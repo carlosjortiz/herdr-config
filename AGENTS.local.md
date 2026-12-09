@@ -9,5 +9,7 @@
   copies it into `mods/my-worktree/`.
 - A virtual list's rows can't hold `on_click` or other handlers: the row function throws and the list
   draws nothing, with no error in `herdr-app status`. Use the list's `on_item_click`.
-- Give `tab.new` and `pane.split` a `folder` with forward slashes (`D:/third-party`). The same path with
-  backslashes failed with "The directory name is invalid. (os error 267)" and opened no tab.
+- `herdr-app do <command> '<json>'` drops one level of backslash escapes before it parses the JSON.
+  `"D:\\third-party"` then reads as `D:\t...` with `\t` a tab: "The directory name is invalid.
+  (os error 267)", no tab opens. `"D:\\personal"` fails with "invalid escape". Write Windows paths
+  with forward slashes (`D:/third-party`) or use the flag form (`--folder 'D:\third-party'`).
