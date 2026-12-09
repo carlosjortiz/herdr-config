@@ -2,7 +2,7 @@
 // take their change's color, as in the Changes panel.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay } from "herdr";
 import { OPEN, MOVED, previewId, shownIn, openCommand } from "./open-file.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -261,6 +261,15 @@ export default class Files extends View {
     });
   }
 
+  // my-menu's "file" menu for `path`, relative to the root ("" is the root). Paths use the
+  // system's separator, because they go to the clipboard and to the system's file tools.
+  menu(path, dir) {
+    const fix = (p) => !this.on && window()?.platform === "windows" ? p.replace(/\//g, "\\") : p;
+    const file = fix(path ? under(this.root, path) : this.root);
+    const folder = dir ? file : file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")));
+    openOverlay({ mod: "my-menu", kind: "popup", width: 220, props: { tab: "file", target: { file, rel: fix(path), dir, folder, on: this.on ?? null } } });
+  }
+
   toggle(path, cx) {
     if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
@@ -290,6 +299,7 @@ export default class Files extends View {
       const mark = entry.dir ? this.folderMarks[at] : this.marks[at], color = mark ? KIND[mark](t) : null;
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(path, cx))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu(path, entry.dir); })
         .child(entry.dir ? svg(`mods/my-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/my-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(color ?? t.muted))
         .child(div().flex_1().min_w(0).truncate().when(Boolean(color), el => el.text_color(color)).child(entry.name))
@@ -311,7 +321,9 @@ export default class Files extends View {
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? "")))
-      .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
+      .child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6)
+        .on_mouse_down("right", () => { if (this.root) this.menu("", true); })
+        .children(this.rows("", 0, [], t))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total"))));
   }

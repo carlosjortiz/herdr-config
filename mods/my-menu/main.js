@@ -7,7 +7,53 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, window, notify } from "herdr";
+
+// Copied files. On this Windows computer they go through the system clipboard, so Explorer and other
+// apps paste them too. On a remote machine they go through shared state, for Paste on that machine.
+const COPIED = "my-menu.files";
+const localWindows = (on) => !on && window()?.platform === "windows";
+// Each pasted item gets a free name: "a - copy.txt", then "a - copy (2).txt".
+const PASTE_PS = `
+$ErrorActionPreference = 'Stop'
+$items = @(Get-Clipboard -Format FileDropList | Where-Object { $_ })
+if (-not $items.Count) { [Console]::Error.Write('The clipboard holds no files.'); exit 2 }
+$sep = [IO.Path]::DirectorySeparatorChar
+$inside = [IO.Path]::GetFullPath($p).TrimEnd($sep) + $sep
+foreach ($item in $items) {
+  $src = $item.FullName
+  $name = Split-Path -Leaf $src
+  $dir = Test-Path -LiteralPath $src -PathType Container
+  if ($dir -and $inside.StartsWith($src.TrimEnd($sep) + $sep, [StringComparison]::OrdinalIgnoreCase)) { [Console]::Error.Write("Cannot paste the folder $name inside itself."); exit 3 }
+  $base = $name
+  $ext = ''
+  if (-not $dir -and [IO.Path]::GetFileNameWithoutExtension($name)) { $base = [IO.Path]::GetFileNameWithoutExtension($name); $ext = [IO.Path]::GetExtension($name) }
+  $target = Join-Path $p $name
+  $i = 1
+  while (Test-Path -LiteralPath $target) { $target = Join-Path $p ($base + ' - copy' + $(if ($i -gt 1) { " ($i)" }) + $ext); $i++ }
+  Copy-Item -LiteralPath $src -Destination $target -Recurse -Force -ErrorAction Stop
+}`;
+const PASTE_SH = 'dest=$1; shift; for src; do name=${src##*/}; case "$dest/" in "$src"/*) echo "Cannot paste the folder $name inside itself." >&2; exit 3;; esac; base=$name; ext=; if [ ! -d "$src" ]; then case $name in ?*.*) base=${name%.*}; ext=.${name##*.};; esac; fi; t=$dest/$name; i=1; while [ -e "$t" ] || [ -L "$t" ]; do if [ $i = 1 ]; then t="$dest/$base - copy$ext"; else t="$dest/$base - copy ($i)$ext"; fi; i=$((i+1)); done; cp -R -- "$src" "$t" || exit 1; done';
+
+async function powershell(script, arg) {
+  // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
+  const quoted = `'${arg.replace(/['‘’‚‛]/g, "$&$&")}'`;
+  const r = await exec("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) ${script} } ${quoted}`], { timeout: 600000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "PowerShell failed");
+}
+
+async function copyFile({ file, on }) {
+  if (localWindows(on)) return powershell("Set-Clipboard -LiteralPath $p", file);
+  setShared(COPIED, { on, paths: [file] });
+}
+
+async function pasteFiles({ folder, on }) {
+  if (localWindows(on)) return powershell(PASTE_PS, folder);
+  const copied = shared(COPIED);
+  if (!copied?.paths?.length || copied.on !== on) throw new Error("No files were copied on this machine.");
+  const r = await exec("sh", ["-c", PASTE_SH, "paste", folder, ...copied.paths], { on, timeout: 600000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot paste");
+}
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -78,6 +124,17 @@ function items(p, git) {
         ["Close", "space.close", { id: tg.id }],
       ];
     }
+    // A row of the Files panel; the panel's root has no `rel`. Paste on a file pastes beside it.
+    case "file": {
+      const text = (label, value) => [label, "clipboard.text", { text: value }];
+      return [
+        ...(tg.rel ? [["Copy", "file.copy", tg]] : []),
+        ["Paste", "file.paste", tg],
+        text("Copy path", tg.file),
+        ...(tg.rel ? [text("Copy relative path", tg.rel)] : []),
+        ...(tg.rel && !tg.dir ? [text("Copy name", tg.file.split(/[\\/]/).pop())] : []),
+      ];
+    }
     case "space-new":
       return [
         ["Permanent space", "space.new.permanent", {}],
@@ -120,6 +177,9 @@ const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book
 const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []);
 
 function menuIcon(command, args) {
+  if (command === "file.copy") return "mods/my-menu/copy.svg";
+  if (command === "file.paste") return "mods/my-menu/clipboard-paste.svg";
+  if (command === "clipboard.text") return "mods/my-menu/link.svg";
   if (command === "workspace.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "workspace.delete") return "mods/workspace-chrome/x.svg";
   if (command.startsWith("space.workspace")) return "mods/workspace-chrome/layers.svg";
@@ -157,8 +217,25 @@ export default class Menu extends View {
 
   choose(i, cx) {
     const it = items(props(), this.git)[i];
-    if (!it) return;
-    closeOverlay(props()?.overlay);
+    if (!it || this.busy) return;
+    const overlay = props()?.overlay;
+    if (it[1] === "file.copy" || it[1] === "file.paste") {
+      // The menu stays open until the files are copied: its tasks end when it closes.
+      this.busy = true;
+      cx.spawn(async () => {
+        try {
+          await (it[1] === "file.copy" ? copyFile : pasteFiles)(it[2]);
+        } catch (e) {
+          notify({ title: it[1] === "file.copy" ? "Cannot copy" : "Cannot paste", body: e?.message ?? String(e), level: "error" });
+        } finally {
+          closeOverlay(overlay);
+        }
+      });
+      return;
+    }
+    if (it[1] === "clipboard.text") cx.write_to_clipboard(it[2].text);
+    closeOverlay(overlay);
+    if (it[1] === "clipboard.text") return;
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     // The folder dialog picks where the new space opens, then makes it.
     else if (it[1] === "space.new.permanent" || it[1] === "space.new.temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: it[1].split(".").pop() } });
@@ -204,7 +281,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && ((it[1] === "clipboard.text" && list[i - 1][1] !== "clipboard.text") || it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
