@@ -32,6 +32,8 @@ const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+// A worktree's branch icon takes its agents' state in the agents list's colors; idle stays gray.
+const treeColor = (status, t) => (status === "working" || status === "blocked" || status === "done" ? t[status] : null) ?? t.dim;
 // A repo's linked worktrees, from `git worktree list --porcelain` (the main checkout comes first).
 const worktrees = (out) => out.replace(/\r/g, "").split(/\n\n+/).slice(1).map((block) => block.split("\n"))
   .filter((lines) => !lines.some((l) => l === "bare" || l.startsWith("prunable")))
@@ -656,7 +658,7 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(t.dim)))
+          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(kind === "worktree" ? treeColor(w.status, t) : t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
             .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
