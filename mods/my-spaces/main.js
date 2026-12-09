@@ -6,7 +6,7 @@
 // switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
 
 function find(node, id) {
@@ -114,6 +114,8 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    this.scroll = ScrollHandle.new();
+    this.revealed = null; // the active space last scrolled into view
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, top, linked }, null: not a repo
     this.trees = {}; // repo -> its linked worktrees [{ path, branch }], open in a space or not
     this.checked = {}; // where() -> when it was last looked at
@@ -509,7 +511,14 @@ export default class Spaces extends View {
       const ws = workspaceList().find((w) => w.id === activeWorkspace());
       return [div().px(collapsed ? 0 : 8).py(6).text_size(12).text_color(t.dim).when(!collapsed, (el) => el.child(`No spaces in ${ws?.name ?? "this workspace"} yet.`))];
     }
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    // Where the active space's row lands among the list's children, so render can scroll to it.
+    const activeIn = (list) => list.findIndex((r) => !r.ghost && r.w.active);
+    if (!remote.length) {
+      this.activeAt = activeIn(rows);
+      return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    }
+    this.activeAt = -1;
+    let before = 0;
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -562,7 +571,11 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      return [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const list = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      const at = folded ? -1 : activeIn(mine);
+      if (at >= 0) this.activeAt = before + 1 + guidance.length + at;
+      before += list.length;
+      return list;
     });
   }
 
@@ -695,6 +708,13 @@ export default class Spaces extends View {
     // empty or partial for a moment (start, update restart, a layout loading),
     // and pruning then wiped every relation. Space ids aren't reused, so an
     // entry for a closed space is just ignored.
+    const items = this.grouped(t, collapsed);
+    // Switching spaces scrolls the list just enough to show the active one.
+    const key = `${sp.find((p) => p.active)?.id}|${collapsed}`;
+    if (this.activeAt >= 0 && key !== this.revealed) {
+      this.revealed = key;
+      this.scroll.scroll_to_item(this.activeAt);
+    }
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
@@ -704,7 +724,8 @@ export default class Spaces extends View {
           .child(svg("mods/workspace-chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(this.grouped(t, collapsed)))
+        .track_scroll(this.scroll)
+        .children(items))
       .child(this.workspaceBar(t, collapsed));
   }
 }
