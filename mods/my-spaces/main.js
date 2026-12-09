@@ -32,6 +32,11 @@ const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+// A repo's linked worktrees, from `git worktree list --porcelain` (the main checkout comes first).
+const worktrees = (out) => out.replace(/\r/g, "").split(/\n\n+/).slice(1).map((block) => block.split("\n"))
+  .filter((lines) => !lines.some((l) => l === "bare" || l.startsWith("prunable")))
+  .map((lines) => ({ path: lines.find((l) => l.startsWith("worktree "))?.slice(9), branch: lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null }))
+  .filter((w) => w.path);
 // Space types. Each one's icon replaces a top-level space's avatar letter and a
 // subspace's layers icon; the agents list (my-agents) shows it too, read from
 // shared "space.types" ({ id: type }), which this sidebar publishes. A type set
@@ -105,7 +110,8 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.git = {}; // where() -> { name, branch, ahead, behind, repo, top, linked }, null: not a repo
+    this.trees = {}; // repo -> its linked worktrees [{ path, branch }], open in a space or not
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
@@ -271,16 +277,18 @@ export default class Spaces extends View {
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await Promise.all([
+      const [branch, counts, trees] = await Promise.all([
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
         exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
+        exec("git", ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"], { cwd, on }),
       ]);
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       // A devspace is marked by the config the create-devspace skill seeds at its top.
       const devspace = (await readTextFile(`${top}/.claude/devspace.config.json`, { on }).catch(() => null)) !== null;
-      const info = { name, devspace, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, devspace, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
+      if (trees.code === 0) this.trees[info.repo] = worktrees(trees.stdout);
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
@@ -444,38 +452,48 @@ export default class Spaces extends View {
       const at = ws ?? own(r);
       out.push({ ...r, depth, tree, kind: tree ? r.via : null, ws: at });
       const mine = kids.get(r) ?? [];
-      mine.forEach((k, n) => walk(k, depth + 1, n === mine.length - 1 ? "└─" : "├─", at));
+      const closed = r.g && firstMain.get(r.g.repo) === r ? this.closedTrees(r.g.repo, list) : [];
+      const last = mine.length + closed.length - 1;
+      mine.forEach((k, n) => walk(k, depth + 1, n === last ? "└─" : "├─", at));
+      closed.forEach((c, n) => out.push({ ghost: c, w: { id: `worktree:${c.path}`, machine: r.w.machine ?? null }, depth: depth + 1, tree: mine.length + n === last ? "└─" : "├─", kind: "worktree", ws: at }));
     };
     for (const r of list) if (!r.parent) walk(r, 0, null, null);
     for (const r of list) walk(r, 0, null, null); // parents that point at each other
     if (Object.keys(fresh).length) setShared("space.workspace", { ...assigned, ...fresh });
-    this.spaceWorkspace = Object.fromEntries(out.map((r) => [r.w.id, r.ws]));
+    const real = out.filter((r) => !r.ghost);
+    this.spaceWorkspace = Object.fromEntries(real.map((r) => [r.w.id, r.ws]));
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
-    const target = out.map(r => r.w.id);
+    const target = real.map(r => r.w.id);
     const key = JSON.stringify([order, target, machines()]);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
     } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
       const moved = new Set();
       this.ordering = { key, at: Date.now(), machines: [] };
-      for (let i = 0; i < out.length; i++) {
-        const from = order.indexOf(out[i].w.id);
+      for (let i = 0; i < real.length; i++) {
+        const from = order.indexOf(real[i].w.id);
         if (from === i) continue;
-        run("space.move", { id: out[i].w.id, index: i + 1 });
-        moved.add(out[i].w.machine ?? null);
+        run("space.move", { id: real[i].w.id, index: i + 1 });
+        moved.add(real[i].w.machine ?? null);
         order.splice(i, 0, order.splice(from, 1)[0]);
       }
       this.ordering.machines = [...moved];
     }
-    return out.filter(r => this.shown.has(r.w.id) && (!activeWs || r.ws === activeWs));
+    return out.filter(r => (r.ghost || this.shown.has(r.w.id)) && (!activeWs || r.ws === activeWs));
+  }
+
+  // A repo's worktrees that no space shows: no linked space of the repo is at their top.
+  closedTrees(repo, list) {
+    const open = new Set(list.filter((r) => r.g?.linked && r.g.repo === repo).map((r) => normPath(r.g.top)));
+    return (this.trees[repo] ?? []).filter((w) => !open.has(normPath(w.path)));
   }
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+    const rows = this.ordered().filter((r) => !collapsed || !r.ghost);
+    const draw = (r) => (r.ghost ? this.closedRow(r, t) : collapsed ? this.compact(r, t) : this.row(r, t));
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -624,6 +642,16 @@ export default class Spaces extends View {
           .when(Boolean((shared("space.temporary") ?? {})[w.id]), el => el.child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none().text_color(t.dim).tooltip("Temporary: closes with its last tab")))
           .child(g ? this.gitTail(g, kind === "worktree", w.name, t) : div().flex_1()),
       );
+  }
+
+  // A worktree with no space, dimmed under its repo: click opens a space there.
+  closedRow({ ghost, w, tree, depth }, t) {
+    return h_flex().id(`space-${w.id}`).px(8).h(rowHeight({ tree })).flex_none().gap(9).items_center().rounded(8)
+      .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.muted))
+      .tooltip(`${ghost.path} · no space open: click to open one`)
+      .on_click(() => run("space.new", { folder: ghost.path, machine: w.machine ?? "" }))
+      .child(h_flex().pl(22 * depth).child(svg("mods/workspace-chrome/branch.svg").size(13)))
+      .child(div().flex_1().min_w(0).truncate().child(ghost.branch ?? base(ghost.path)));
   }
 
   compact({ w, i }, t) {
