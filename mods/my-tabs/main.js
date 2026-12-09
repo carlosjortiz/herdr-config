@@ -43,6 +43,8 @@ export default class Tabs extends View {
         const c = await nextCommand();
         if (c === "close_tab") closeActiveTab();
         else if (c === "close_pane") closeFocusedPane();
+        // The folder dialog the my-spaces + menu opens, for a new permanent or temporary space.
+        else if (c === "new_space_permanent" || c === "new_space_temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: c.split("_").pop() } });
       }
     });
   }
