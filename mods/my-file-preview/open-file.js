@@ -4,6 +4,8 @@
 // Shared keys. OPEN: "<on>:<file>" -> the pane the opener made for it. MOVED:
 // "<on>:<file>" -> what that preview shows now, once it followed a link.
 export const OPEN = "my-file-preview.open", MOVED = "my-file-preview.moved";
+// INFO: "<on>:<file>" (the file it opened with) -> { bytes, dirty } of what the preview shows.
+export const INFO = "my-file-preview.info";
 export const previewId = (file, on) => `${on ?? ""}:${file}`;
 
 /** The pane already showing `file`, or null. `open`, `moved`: the shared maps; `alive`: pane ids that exist. */

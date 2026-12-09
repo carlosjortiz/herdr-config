@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, v_virtual_list, Scrollbar } from "gpui-base";
 import { theme, settings } from "herdr";
 import { flatten, containers, toggleDeep } from "../json-tree.js";
-import { readText, codeState, codeView } from "./text.js";
+import { readFull, codeState, codeView, carryEditor } from "./text.js";
 import { rawToggle, iconButton, wrapButton } from "./controls.js";
 
 const ROW = 24;
@@ -17,11 +17,11 @@ const refresh = (state) => { state.rows = flatten(state.value, state.expanded); 
 export default {
   id: "json",
   async load(file, env, previous) {
-    const text = await readText(file, env.on);
+    const { text, disk } = await readFull(file, env.on), source = env.on ? null : { file, disk };
     let value, error = null;
     try { value = JSON.parse(text); } catch (e) { error = String(e?.message ?? e); }
-    const raw = Boolean(error) || (previous?.raw ?? false);
-    const state = { text, value, error, raw, editor: raw ? codeState(text, "json") : null, all: error ? new Set() : containers(value),
+    const raw = Boolean(error) || (previous?.raw ?? true);
+    const state = { text, value, error, raw, source, editor: carryEditor(previous, text, disk) ?? (raw ? codeState(text, "json", source) : null), all: error ? new Set() : containers(value),
       expanded: previous?.expanded ?? (error ? new Set() : containers(value, 1)), alt: false, id: `my-file-preview-json-${++views}` };
     if (!error) refresh(state);
     return state;

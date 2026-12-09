@@ -11,7 +11,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { theme, notify } from "herdr";
 import { resolveLink } from "../links.js";
-import { readText, codeState, codeView } from "./text.js";
+import { readFull, codeState, codeView, carryEditor } from "./text.js";
 import { rawToggle, iconButton, wrapButton } from "./controls.js";
 import { splitBlocks, imageNote } from "../markdown-blocks.js";
 import { stageImage, fetchImage, STAGE_COUNT } from "../media.js";
@@ -52,7 +52,7 @@ function loadWeb(state, cx) {
 export default {
   id: "markdown",
   async load(file, env, previous) {
-    const text = await readText(file, env.on), blocks = splitBlocks(text);
+    const { text, disk } = await readFull(file, env.on), blocks = splitBlocks(text), source = env.on ? null : { file, disk };
     // A web picture already fetched comes back as it was, not downloaded again on every save.
     const fetched = new Map((previous?.blocks ?? []).filter((b) => b.image?.url && b.image.picture).map((b) => [b.image.url, b.image.picture]));
     let staged = 0;
@@ -64,8 +64,8 @@ export default {
       else if (to.file && !env.on) block.image.picture = await stageImage(to.file).catch((e) => { block.image.failed = String(e?.message ?? e); return null; });
       else if (to.error) block.image.failed = to.error;
     }
-    const raw = previous?.raw ?? false;
-    const state = { text, blocks, raw, editor: raw ? codeState(text, "markdown") : null, from: null,
+    const raw = previous?.raw ?? true;
+    const state = { text, blocks, raw, source, editor: carryEditor(previous, text, disk) ?? (raw ? codeState(text, "markdown", source) : null), from: null,
       contents: previous?.contents ?? false, web: "ask", allowed: previous?.allowed ?? new Set(), id: `my-file-preview-md-${++views}` };
     const anchor = previous?.from ?? env.anchor;
     if (anchor && state.blocks.some((b) => b.heading?.slug === anchor)) state.from = anchor;

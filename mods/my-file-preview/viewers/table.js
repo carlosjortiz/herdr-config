@@ -5,7 +5,7 @@ import { v_flex, h_flex, v_virtual_list, Scrollbar } from "gpui-base";
 import { theme, settings } from "herdr";
 import { extension } from "../kinds.js";
 import { delimiterOf, parseDelimited, columnWidths } from "../delimited.js";
-import { readLongText, codeState, codeView } from "./text.js";
+import { readLongText, codeState, codeView, carryEditor } from "./text.js";
 import { rawToggle, wrapButton } from "./controls.js";
 
 const ROW = 26, NUMBER = 52, LIMIT = 100000;
@@ -14,11 +14,11 @@ let views = 0;
 export default {
   id: "table",
   async load(file, env, previous) {
-    const { text, cut } = await readLongText(file, env.on);
+    const { text, cut, disk } = await readLongText(file, env.on), source = cut || env.on ? null : { file, disk };
     const { rows, truncated } = parseDelimited(text, delimiterOf(extension(file), text), LIMIT + 1);
-    const raw = previous?.raw ?? false;
+    const raw = previous?.raw ?? true;
     return { text, header: rows[0] ?? [], body: rows.slice(1), truncated: truncated || cut, widths: columnWidths(rows),
-      raw, editor: raw ? codeState(text, "text") : null, id: `my-file-preview-table-${++views}` };
+      raw, source, editor: carryEditor(previous, text, disk) ?? (raw ? codeState(text, "text", source) : null), id: `my-file-preview-table-${++views}` };
   },
 
   toolbar: (state) => h_flex().gap(8).items_center().text_size(12).text_color(theme().dim)

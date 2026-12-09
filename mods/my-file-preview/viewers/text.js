@@ -1,12 +1,15 @@
 // Reading a file as text and showing it as code: shared by the code and Markdown viewers.
+// An editor made with a source is editable: Ctrl+S writes it back (save), and a reload
+// keeps the same editor (carryEditor) so the cursor and scroll stay where they were.
 import { Editor, EditorState } from "gpui-base";
-import { readTextFile, exec, theme, settings, window } from "herdr";
+import { readTextFile, writeTextFile, exec, theme, settings, window } from "herdr";
 import { GONE, withoutBom, readFailure, tooLong, wholeLines } from "../text-file.js";
 import { programs } from "../programs.js";
 import { systemOf } from "../system.js";
 
 const LIMIT = 400000;
 const HEAD = 4 * 1024 * 1024; // more than LIMIT characters in any encoding; readTextFile stops at 1 MiB
+const BOM = String.fromCharCode(0xfeff);
 
 function checked(text) {
   if (text === null) throw new Error(GONE);
@@ -14,21 +17,29 @@ function checked(text) {
   return withoutBom(text);
 }
 
+const failure = (e) => { throw new Error(readFailure(String(e?.message ?? e))); };
+
 export async function readText(file, on) {
-  return checked(await readTextFile(file, { on }).catch((e) => { throw new Error(readFailure(String(e?.message ?? e))); }));
+  return checked(await readTextFile(file, { on }).catch(failure));
 }
 
-/** For a view that can cut: a file over Herdr's read limit comes back as its head. Resolves { text, cut }. */
+/** The text and the file's exact content (`disk`), which a save must still find there. */
+export async function readFull(file, on) {
+  const disk = await readTextFile(file, { on }).catch(failure);
+  return { text: checked(disk), disk };
+}
+
+/** For a view that can cut: a file over Herdr's read limit comes back as its head. Resolves { text, cut, disk }. */
 export async function readLongText(file, on) {
   let long = false;
-  const text = await readTextFile(file, { on }).catch((e) => {
+  const disk = await readTextFile(file, { on }).catch((e) => {
     if (tooLong(String(e?.message ?? e))) { long = true; return null; }
-    throw new Error(readFailure(String(e?.message ?? e)));
+    failure(e);
   });
-  if (!long) return { text: checked(text), cut: false };
+  if (!long) return { text: checked(disk), cut: false, disk };
   const r = await exec(...programs(systemOf(window()?.platform, on, settings()?.wsl)).head(file, HEAD), { on });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot read this file");
-  return { text: checked(wholeLines(r.stdout)), cut: true };
+  return { text: checked(wholeLines(r.stdout)), cut: true, disk: null };
 }
 
 // Whether long lines wrap: the person's last choice, kept across restarts, for
@@ -37,14 +48,73 @@ const WRAP = "my-file-preview.wrap", wrapped = new WeakMap();
 const wrapping = () => localStorage.getItem(WRAP) === "true";
 export const wraps = (editor) => wrapped.get(editor) ?? false;
 
-export function codeState(text, language) {
-  const t = theme(), wrap = wrapping();
-  const editor = EditorState.new({ language, readonly: true, soft_wrap: wrap,
-    value: text.length > LIMIT ? text.slice(0, LIMIT) + "\n… (file truncated)" : text,
+// The file behind an editable editor:
+//   file      where it saves
+//   disk      the file's content as last read or written: a save must still find it there
+//   text      what the editor held then, so an edit that returns to it is clean again
+//   bom, crlf how the file is written, kept on save
+//   dirty     edits not saved yet
+//   external  the file's new content when it changed on disk under unsaved edits
+const docs = new WeakMap();
+export const docOf = (editor) => (editor && docs.get(editor)) || null;
+
+function track(doc, editor, disk) {
+  Object.assign(doc, { disk, bom: disk.startsWith(BOM), crlf: disk.includes("\r\n"), text: editor.value(), dirty: false, external: null });
+}
+
+/** `source`: { file, disk } for an editable editor; none, or a text cut at LIMIT, is read-only. */
+export function codeState(text, language, source = null) {
+  const t = theme(), wrap = wrapping(), cut = text.length > LIMIT, editable = Boolean(source?.disk != null) && !cut;
+  const editor = EditorState.new({ language, readonly: !editable, soft_wrap: wrap,
+    value: cut ? text.slice(0, LIMIT) + "\n… (file truncated)" : text,
     font_family: settings().font_family, font_size: settings().font_size ?? 13,
     syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
   wrapped.set(editor, wrap);
+  if (editable) {
+    const doc = { file: source.file };
+    track(doc, editor, source.disk);
+    docs.set(editor, doc);
+    editor.on("change", (_e, cx) => {
+      const dirty = editor.value() !== doc.text;
+      if (dirty !== doc.dirty) { doc.dirty = dirty; cx.notify(); }
+    });
+  }
   return editor;
+}
+
+/**
+ * The editor of `previous` for the state a reload makes, or null when it had none that edits.
+ * Clean, it takes the file's new text; with unsaved edits it keeps them and records the new
+ * content as `external`. The preview hands it from `previous` to the new state.
+ */
+export function carryEditor(previous, text, disk) {
+  const editor = previous?.editor, doc = docOf(editor);
+  if (!doc || disk == null) return null;
+  if (disk === doc.disk) doc.external = null;
+  else if (doc.dirty) doc.external = disk;
+  else { editor.set_value(text); track(doc, editor, disk); }
+  return editor;
+}
+
+/** Writes the editor back. `over`: replace what changed on disk (doc.external) instead of refusing. */
+export async function save(editor, over = false) {
+  const doc = docOf(editor);
+  if (!doc) return;
+  const value = editor.value();
+  const body = doc.crlf ? value.replace(/\r?\n/g, "\r\n") : value;
+  const content = (doc.bom ? BOM : "") + body;
+  await writeTextFile(doc.file, content, over && doc.external != null ? doc.external : doc.disk)
+    .catch((e) => { throw new Error(/stale|changed|match/i.test(String(e?.message ?? e)) ? "The file changed on disk since it was opened" : String(e?.message ?? e)); });
+  Object.assign(doc, { disk: content, text: value, dirty: editor.value() !== value, external: null });
+}
+
+/** Drops unsaved edits for the file's content on disk now. */
+export function revert(editor) {
+  const doc = docOf(editor);
+  if (!doc) return;
+  const disk = doc.external ?? doc.disk;
+  editor.set_value(withoutBom(disk));
+  track(doc, editor, disk);
 }
 
 /** Wrap on or off from now on, state.editor included, keeping its text and selection. */
