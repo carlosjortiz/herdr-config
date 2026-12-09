@@ -3,7 +3,7 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, knownAgents, panes, run, spaces, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, hc, home, panes, run, spaces, theme, watchFolder } from "herdr";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
@@ -48,7 +48,6 @@ export default class Tasks extends View {
     this.error = null;
     this.open = new Set();
     this.confirm = null;
-    this.choose = null;
     this.filter = null;
     // Groups the user folded or opened by hand; the others follow the default (only the newest open).
     this.groupOpen = new Map();
@@ -111,19 +110,13 @@ export default class Tasks extends View {
   }
 
   // Resume a closed Claude session through the user's `claude` launcher (programs.json's `run`, which
-  // loads the plugins and the hooks that feed this board): in a pane beside the one you look at
-  // (`here`), or in a new tab of this space. The new tab opens at once on session-loader, which shows
-  // the session loading and gives the tab to it once Claude is up.
-  async resume(session, cwd, here = false) {
+  // loads the plugins and the hooks that feed this board), always in a new tab of this space. The tab
+  // opens at once on session-loader, which shows the session loading and gives the tab to it once
+  // Claude is up.
+  resume(session, cwd) {
     const args = ["--resume", session.id];
     const name = (session.name ?? "session").slice(0, 40);
-    if (!here) {
-      run("tab.new", { name, mod: "session-loader", props: { agent: "claude", args, folder: cwd, name } });
-      return;
-    }
-    const known = await knownAgents().catch(() => []);
-    const argv = [...(known.find((a) => a.key === "claude")?.run ?? ["claude"]), ...args];
-    run("terminal.open", { argv, folder: cwd, place: "right", name });
+    run("tab.new", { name, mod: "session-loader", props: { agent: "claude", args, folder: cwd, name } });
   }
 
   render(cx) {
@@ -276,8 +269,6 @@ export default class Tasks extends View {
 
     // ---- Sessions here: this session is a green filled diamond, other open ones blue, closed ones an outline.
     const sessionItems = [];
-    const tab = focused()?.tab;
-    const onAnchor = Boolean(tab) && panes().some((p) => p.tab === tab && p.mod === "space-anchor");
     for (const s of d?.sessions ?? []) {
       const key = "s:" + s.id, open = this.open.has(key);
       const isSelf = s.id === current?.sessionId;
@@ -289,17 +280,10 @@ export default class Tasks extends View {
         below.push(h_flex().gap(6)
           .child(button("really-" + s.id, "Delete for good", (cx) => { this.confirm = null; this.board(["session-delete", s.id, "--cwd", where.cwd], cx); }, true))
           .child(button("keep-" + s.id, "Keep it", (cx) => { this.confirm = null; cx.notify(); })));
-      } else if (!s.running && this.choose === s.id) {
-        // Resume asks where: in this tab (a pane beside the one you look at) or in a new tab.
-        // The space's anchor tab holds only its anchor, so there it offers only a new tab.
-        below.push(h_flex().gap(6)
-          .when(!onAnchor, (e) => e.child(button("here-" + s.id, "In this tab", (cx) => { this.choose = null; this.resume(s, where.cwd, true); cx.notify(); })))
-          .child(button("tab-" + s.id, "In a new tab", (cx) => { this.choose = null; this.resume(s, where.cwd, false); cx.notify(); }))
-          .child(button("back-" + s.id, "Cancel", (cx) => { this.choose = null; cx.notify(); })));
       } else if (!s.running) {
         below.push(h_flex().gap(6)
-          .child(button("resume-" + s.id, "Resume", (cx) => { this.choose = s.id; this.confirm = null; cx.notify(); }))
-          .child(button("delete-" + s.id, "Delete", (cx) => { this.confirm = s.id; this.choose = null; cx.notify(); }, true)));
+          .child(button("resume-" + s.id, "Resume", () => this.resume(s, where.cwd)))
+          .child(button("delete-" + s.id, "Delete", (cx) => { this.confirm = s.id; cx.notify(); }, true)));
       }
       sessionItems.push(group(key, [
         mark,
