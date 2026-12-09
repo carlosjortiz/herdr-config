@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, Popover } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
 import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
 
@@ -196,6 +196,11 @@ export default class Changes extends View {
     // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
     this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
     this.amend = false;
+    // The branch picker's search: typing filters the branches, Enter picks the highlighted row.
+    this.branching = false; this.branches = null; this.branchQuery = ""; this.branchAt = 0;
+    this.branchInput = InputState.new({ placeholder: "Find or create a branch" });
+    this.branchInput.on("change", (_e, cx) => { this.branchQuery = this.branchInput.value(); this.branchAt = 0; cx.notify(); });
+    this.branchInput.on("submit", (_e, cx) => this.switchBranch(this.branchRows()[this.branchAt], cx));
     this.input.on("change", (_e, cx) => {
       const hadMessage = Boolean(this.message.trim());
       this.message = this.input.value();
@@ -522,6 +527,93 @@ export default class Changes extends View {
         .children(repos.map(row)));
   }
 
+  // The branches to switch to, newest commit first: the local ones, then the remote ones with no
+  // local branch of that name. Read each time the branch picker opens.
+  loadBranches(cx) {
+    const root = this.root, on = this.on;
+    if (!root) return;
+    this.branches = null;
+    cx.spawn(async (cx) => {
+      const r = await exec("git", [...READ, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"], { cwd: root, on });
+      if (this.root !== root) return;
+      const refs = r.code === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
+      const local = refs.filter((ref) => ref.startsWith("refs/heads/")).map((ref) => ({ name: ref.slice(11) }));
+      const names = new Set(local.map((b) => b.name));
+      const remote = refs.filter((ref) => ref.startsWith("refs/remotes/") && !ref.endsWith("/HEAD")).flatMap((ref) => {
+        const [remote, ...rest] = ref.slice(13).split("/"), name = rest.join("/");
+        if (names.has(name)) return [];
+        names.add(name);
+        return [{ name, remote }];
+      });
+      this.branches = [...local, ...remote];
+      cx.notify();
+    });
+  }
+
+  // The rows the branch picker shows for what is typed: matching branches, then a row that creates
+  // the typed name when no branch has it exactly.
+  branchRows() {
+    const query = this.branchQuery.trim(), q = query.toLowerCase();
+    const rows = (this.branches ?? []).filter((b) => b.name.toLowerCase().includes(q)).map((b) => ({ ...b, create: false }));
+    if (query && !rows.some((b) => b.name === query)) rows.push({ name: query, create: true });
+    return rows;
+  }
+
+  // Switch to a branch (a remote one gets a local branch that tracks it), or create one from HEAD.
+  // Uncommitted changes come along; git refuses when they would be overwritten, and says why.
+  switchBranch(row, cx) {
+    if (!row || !this.root || this.busy || this.syncing) return;
+    const root = this.root, on = this.on, context = this.context;
+    this.branching = false; this.busy = true; this.note = null;
+    const args = row.create ? ["switch", "-c", row.name] : row.remote ? ["switch", "-c", row.name, "--track", `${row.remote}/${row.name}`] : ["switch", row.name];
+    cx.spawn(async (cx) => {
+      const r = await exec("git", args, { cwd: root, on, timeout: 60000 });
+      if (r.code !== 0 && this.current(context)) {
+        const lines = (r.stderr || r.stdout).trim().split(/\r?\n/);
+        this.note = `Switch failed: ${lines.filter((l) => /^(fatal|error):/.test(l)).pop() ?? lines.pop()}`;
+      }
+      this.busy = false;
+      this.refresh(cx, true);
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  // The branch's name: a press opens a search over the branches, which switches to the one picked
+  // or creates the typed one. ↑/↓ move, Enter picks.
+  branchPicker(t) {
+    const label = h_flex().min_w(0).gap(4).items_center().text_color(t.muted)
+      .when(Boolean(this.branch), (e) => e.child(svg("mods/my-changes/icons/git-branch.svg").size(13).flex_none()))
+      .child(div().min_w(0).truncate().child(this.branch ?? "Changes"));
+    if (!this.root) return label;
+    const rows = this.branchRows(), at = Math.min(this.branchAt, rows.length - 1);
+    const row = (b, i) => h_flex().id("branch-" + (b.create ? "+" : "") + b.name).h(28).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .when(i === at, (e) => e.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.switchBranch(b, cx))
+      .child(svg(b.create ? "mods/workspace-chrome/plus.svg" : "mods/my-changes/icons/git-branch.svg").size(13).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(b.create ? `Create branch "${b.name}"` : b.name))
+      .when(Boolean(b.remote), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(b.remote)))
+      .child(div().w(14).flex_none().when(!b.create && b.name === this.branch, (e) => e.child(svg("mods/my-changes/icons/check.svg").size(13).text_color(t.accent))));
+    return Popover.new("branch-picker").open(Boolean(this.branching))
+      .on_open_change((open, cx) => {
+        this.branching = open;
+        if (open) { this.branchQuery = ""; this.branchAt = 0; this.branchInput.set_value(""); this.loadBranches(cx); this.branchInput.focus(); }
+        cx.notify();
+      })
+      .trigger(h_flex().id("branch-trigger").min_w(0).h(26).px(3).items_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+        .child(label))
+      .content(v_flex().id("branch-list").w(300).mt(4).p(4).gap(4).rounded(8).bg(t.background).border_1().border_color(t.border).text_color(t.foreground)
+        .on_key_down((e, cx) => {
+          const step = e.key === "down" ? 1 : e.key === "up" ? -1 : 0;
+          if (!step || !rows.length) return;
+          this.branchAt = (at + step + rows.length) % rows.length;
+          cx.stop_propagation(); cx.notify();
+        })
+        .child(Input.new(this.branchInput).h(30).px(8).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background).text_size(12.5))
+        .child(v_flex().id("branch-rows").max_h(320).overflow_y_scroll().gap(1)
+          .children(rows.map(row))
+          .when(!rows.length, (e) => e.child(div().px(8).py(6).text_size(11.5).text_color(t.dim).child(this.branches ? "No branches" : "Loading branches…")))));
+  }
+
   // Tick or untick every file of a folder: untick them all when all are ticked, else tick them all.
   toggleFolder(paths, cx) {
     const picks = { ...picksOf(this.root) }, all = paths.every((path) => picks[path] === true);
@@ -592,9 +684,7 @@ export default class Changes extends View {
         // With repositories inside, the repository (its picker) / the branch; with none, the branch alone.
         .child(h_flex().min_w(0).gap(4).items_center()
           .when((this.context?.repos?.length ?? 0) > 1, (e) => e.child(this.repoPicker(t)).child(div().flex_none().text_color(t.dim).child("/")))
-          .child(h_flex().min_w(0).gap(4).items_center().text_color(t.muted)
-            .when(Boolean(this.branch), (e) => e.child(svg("mods/my-changes/icons/git-branch.svg").size(13).flex_none()))
-            .child(div().min_w(0).truncate().child(this.branch ?? "Changes"))))
+          .child(this.branchPicker(t)))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
         .when(this.files.length > 0, (e) => e.child(this.checkbox("check-all", state(this.files.map((f) => f.path)), (cx) => this.toggleAll(cx), t))))
