@@ -236,8 +236,8 @@ export default class Agents extends View {
   }
 
   // Agents or shells, drawn like the workspace bar in my-spaces.
-  switcher(t, view, collapsed) {
-    const cells = VIEWS.map((v) => h_flex()
+  switcher(t, view, collapsed, waiting) {
+    const cells = VIEWS.map((v) => div().relative().child(h_flex()
       .id(`view-${v.id}`)
       .size(30)
       .flex_none()
@@ -249,7 +249,8 @@ export default class Agents extends View {
       .when(v.id !== view.id, (el) => el.opacity(0.55).hover((s) => s.bg(t.hover).opacity(1)))
       .tooltip(v.label)
       .on_click(() => setShared("agents.view", v.id))
-      .child(svg(`mods/workspace/icons/${v.icon}.svg`).size(15).text_color(t.foreground)));
+      .child(svg(`mods/workspace/icons/${v.icon}.svg`).size(15).text_color(t.foreground)))
+      .when(waiting && v.id !== view.id, (el) => el.child(div().absolute().top(3).right(3).size(7).rounded_full().bg(t.done))));
     return (collapsed ? v_flex() : h_flex()).flex_none().items_center().justify_center().gap(4).py(8).children(cells);
   }
 
@@ -337,6 +338,8 @@ export default class Agents extends View {
     const sort = sortOf(view.id);
     const all = terminals();
     let list = this.applyFlags(isAgents ? agents() : this.shells(), all);
+    // The view you aren't looking at gets a dot when something there waits for you.
+    const waiting = this.applyFlags(isAgents ? this.shells() : agents(), all).some((a) => a.status === "done" || a.status === "blocked");
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.migratePins(all);
     const shown = focused()?.agent;
@@ -581,7 +584,7 @@ export default class Agents extends View {
         el.child(div().px(12).text_size(12).text_color(t.dim).child(isAgents ? "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not." : "No shells open.")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
-      .child(this.switcher(t, view, collapsed))
+      .child(this.switcher(t, view, collapsed, waiting))
       .when(collapsed, (el) =>
         el.child(
           h_flex()
