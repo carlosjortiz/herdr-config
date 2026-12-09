@@ -27,6 +27,7 @@
 !/mods/my-changes/
 !/mods/my-diff/
 !/mods/my-files/
+!/mods/my-file-preview/
 !/mods/my-agents/
 !/mods/my-menu/
 !/mods/my-pane/
@@ -38,4 +39,4 @@
 !/mods/workspace/
 
 # Herdr writes these type files into every mod.
-/mods/*/gpui-kit.d.ts
+/mods/**/gpui-kit.d.ts
