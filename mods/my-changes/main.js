@@ -579,6 +579,15 @@ export default class Changes extends View {
     cx.notify();
   }
 
+  fitBranch(part, cx) {
+    this.fit = { row: 0, repo: 0, ...this.fit, ...part };
+    const repo = (this.context?.repos?.length ?? 0) > 1 ? this.fit.repo : 0;
+    const max = Math.floor(this.fit.row * 0.7 - repo);
+    if (max === this.branchMax) return;
+    this.branchMax = max;
+    cx.notify();
+  }
+
   // The branch's name: a press opens a search over the branches, which switches to the one picked
   // or creates the typed one. ↑/↓ move, Enter picks.
   branchPicker(t) {
@@ -599,7 +608,7 @@ export default class Changes extends View {
         if (open) { this.branchQuery = ""; this.branchAt = 0; this.branchInput.set_value(""); this.loadBranches(cx); this.branchInput.focus(); }
         cx.notify();
       })
-      .trigger(h_flex().id("branch-trigger").min_w(0).h(26).px(3).items_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+      .trigger(h_flex().id("branch-trigger").min_w(0).when(this.branchMax > 0, (e) => e.max_w(this.branchMax)).h(26).px(3).items_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
         .child(label))
       .content(v_flex().id("branch-list").w(300).mt(4).p(4).gap(4).rounded(8).bg(t.background).border_1().border_color(t.border).text_color(t.foreground)
         .on_key_down((e, cx) => {
@@ -678,12 +687,17 @@ export default class Changes extends View {
         if (e.key === "escape" && this.typing) { this.typing = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); }
       })
       .child(card(6)
-      .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
+      .child(h_flex().id("changes-head").h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
         // With repositories inside, the repository (its picker) / the branch; with none, the branch alone.
+        // A long branch name is cut so the two take at most 70% of the row. A Popover isn't an element
+        // that shrinks, so the row and the repository part are measured and the branch gets the rest.
+        .on_size_change((size, cx) => this.fitBranch({ row: size.width / (settings().zoom || 1) - 28 }, cx))
         .child(h_flex().min_w(0).gap(4).items_center()
-          .when((this.context?.repos?.length ?? 0) > 1, (e) => e.child(this.repoPicker(t)).child(div().flex_none().text_color(t.dim).child("/")))
+          .when((this.context?.repos?.length ?? 0) > 1, (e) => e.child(h_flex().id("repo-part").flex_none().gap(4).items_center()
+            .on_size_change((size, cx) => this.fitBranch({ repo: size.width / (settings().zoom || 1) + 4 }, cx))
+            .child(this.repoPicker(t)).child(div().flex_none().text_color(t.dim).child("/"))))
           .child(this.branchPicker(t)))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
