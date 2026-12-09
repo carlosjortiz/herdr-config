@@ -162,8 +162,8 @@ export default class Subspace extends View {
     const folder = this.target();
     if (!folder) return this.fail("Pick an existing folder.", cx);
     if (!this.allowed(folder)) return this.fail(`A permanent space opens inside ${this.roots.join(" or ")}.`, cx);
-    // space.new reports no id: my-tabs marks whichever space appears next as temporary.
-    if (this.kind === "temporary") setShared("space.temporary.pending", { before: spaces().map((s) => s.id), at: Date.now() });
+    // space.new reports no id: my-tabs takes whichever space appears next as this kind.
+    setShared("space.new.pending", { kind: this.kind, before: spaces().map((s) => s.id), at: Date.now() });
     run("space.new", { folder: folder.replace(/\\+$/, "") || folder });
     this.close();
   }

@@ -6,11 +6,12 @@ import { spaces, panes, machines, focused, run, notify, shared, setShared } from
 
 export const ANCHOR = "space-anchor";
 
-// Spaces made from my-menu's "Temporary space" get no anchor, so they close with
-// their last tab. my-menu can't learn the new id (space.new reports none): it leaves
-// the ids that existed before in PENDING, and the next new space found here is it.
+// The subspace dialog can't learn a new space's id (space.new reports none): it leaves
+// { kind, before } in PENDING, and the next space found here that isn't in before is it.
+// A "temporary" space gets no anchor, so it closes with its last tab. A "permanent" one
+// opens with the anchor only: the shell space.new always makes closes once the anchor is in.
 export const TEMPORARY = "space.temporary";
-const PENDING = "space.temporary.pending";
+const PENDING = "space.new.pending";
 const PENDING_MS = 15000;
 
 export function isTemporary(id) {
@@ -30,11 +31,12 @@ export class AnchorKeeper {
     this.creates = {};
     this.moves = {};
     this.marked = new Set();
+    this.bare = new Set();
   }
 
-  // False while a temporary space is still on its way: anchoring must wait, or the
-  // new space would get an anchor before it is known to be temporary.
-  claimTemporary(now) {
+  // False while a new space is still on its way: anchoring must wait, or the new
+  // space would get an anchor before its kind is known.
+  claimNew(now) {
     const pending = shared(PENDING);
     if (!pending) return true;
     if (now - pending.at > PENDING_MS) {
@@ -44,15 +46,18 @@ export class AnchorKeeper {
     const before = new Set(pending.before ?? []);
     const made = spaces().find((s) => !before.has(s.id));
     if (!made) return false;
-    setShared(TEMPORARY, { ...(shared(TEMPORARY) ?? {}), [made.id]: true });
     setShared(PENDING, null);
-    this.marked.add(made.id);
+    if (pending.kind === "permanent") this.bare.add(made.id);
+    else if (pending.kind === "temporary") {
+      setShared(TEMPORARY, { ...(shared(TEMPORARY) ?? {}), [made.id]: true });
+      this.marked.add(made.id);
+    }
     return true;
   }
 
   ensure() {
     const now = Date.now();
-    if (!this.claimTemporary(now)) return;
+    if (!this.claimNew(now)) return;
     // Before a machine's layout loads its spaces read as tab-less: never act on that.
     const ready = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? null));
     const anchored = anchorTabs();
@@ -61,6 +66,7 @@ export class AnchorKeeper {
       const anchor = s.tabs.find((c) => anchored.has(c.id));
       if (anchor) {
         delete this.creates[s.id];
+        if (this.bare.delete(s.id)) for (const c of s.tabs) if (c.id !== anchor.id) run("tab.close", { id: c.id });
         if (anchor.index !== 1 && now - (this.moves[s.id] ?? 0) >= RETRY_MS) {
           this.moves[s.id] = now;
           run("tab.move", { id: anchor.id, index: 1 });
