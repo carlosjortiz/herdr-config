@@ -112,6 +112,8 @@ export default class Agents extends View {
     this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    // Idle ones you marked to come back to: they read as done until they work again or you clear them.
+    this.flagged = new Set(JSON.parse(localStorage.getItem("flagged") ?? "[]"));
     // Each shell's screen state, and the ones that finished while you looked elsewhere.
     this.screens = new Map();
     this.finished = new Set();
@@ -294,6 +296,28 @@ export default class Agents extends View {
   }
 
   // compact: a ! for blocked where a header already says "Needs you".
+  flag(address, on) {
+    on ? this.flagged.add(address) : this.flagged.delete(address);
+    localStorage.setItem("flagged", JSON.stringify([...this.flagged]));
+  }
+
+  // A mark stays until the agent or shell works again (you answered it) or its terminal is gone.
+  applyFlags(list, all) {
+    const live = new Set(all.map((x) => x.address));
+    for (const a of list) if (this.flagged.has(a.address) && (a.status === "working" || a.status === "blocked")) this.flag(a.address, false);
+    if (all.length) for (const k of [...this.flagged]) if (!live.has(k)) this.flag(k, false);
+    return list.map((a) => this.flagged.has(a.address) ? { ...a, status: "done", flagged: true } : a);
+  }
+
+  // Clicking an idle ring marks it to attend later (a done dot); clicking a mark clears it.
+  markable(t, a, el) {
+    if (a.status !== "idle" && !a.flagged) return el;
+    return div().id(`mark-${a.address}`).flex_none().p(2).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip(a.flagged ? "Clear the mark" : "Mark to attend later")
+      .on_click((_e, cx) => { cx.stop_propagation(); this.flag(a.address, !a.flagged); cx.notify(); })
+      .child(el);
+  }
+
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
@@ -311,9 +335,9 @@ export default class Agents extends View {
     const view = viewOf();
     const isAgents = view.id === "agents";
     const sort = sortOf(view.id);
-    let list = isAgents ? agents() : this.shells();
-    this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
+    let list = this.applyFlags(isAgents ? agents() : this.shells(), all);
+    this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -404,7 +428,7 @@ export default class Agents extends View {
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
-          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
+          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.markable(t, a, this.status(t, a, true))));
       }
       const when = this.since(a);
       // Most shells sit idle all day: dimming them would grey out the whole list.
@@ -478,7 +502,7 @@ export default class Agents extends View {
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin).when(!anchored.has(a.tab), el => el.child(close)))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-        .child(this.status(t, a, byPriority && !isPinned));
+        .child(this.markable(t, a, this.status(t, a, byPriority && !isPinned)));
     };
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
