@@ -45,7 +45,9 @@ function title(tab, l) {
   // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
   const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
+  // An unnamed tab reads as its program ("pwsh"), as the tab bar shows it.
+  const base = tab.named || l?.program?.agent ? tab.name : prog ?? tab.name;
+  return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
@@ -75,7 +77,6 @@ function screenState(text) {
   if (PROMPT.test(last)) return "idle";
   return ASKS.test(last) ? "blocked" : "working";
 }
-const folderName = (path) => (path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path || "";
 
 // A space's type icon, published by the my-spaces sidebar in shared "space.types";
 // a subspace without a type still gets the layers icon, so two spaces with the same
@@ -154,7 +155,7 @@ export default class Agents extends View {
       return {
         address: p.terminal, pane: p.pane, space: sp.id, space_name: sp.name, tab: p.tab,
         status: s === "idle" && this.finished.has(p.terminal) ? "done" : s,
-        program: p.program, title: p.title, fallback: folderName(p.cwd), seq: 0,
+        program: p.program, title: p.title, seq: 0,
         pinned: pinned.has(p.terminal), focused: p.terminal === looking,
       };
     });
@@ -445,7 +446,7 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.fallback || a.program?.name || label(a) : label(a));
+      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
