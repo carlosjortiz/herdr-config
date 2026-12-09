@@ -9,3 +9,5 @@
   copies it into `mods/my-worktree/`.
 - A virtual list's rows can't hold `on_click` or other handlers: the row function throws and the list
   draws nothing, with no error in `herdr-app status`. Use the list's `on_item_click`.
+- Give `tab.new` and `pane.split` a `folder` with forward slashes (`D:/third-party`). The same path with
+  backslashes failed with "The directory name is invalid. (os error 267)" and opened no tab.
