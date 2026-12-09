@@ -174,7 +174,6 @@ function items(p, git) {
 const FILE_DIALOG_ICONS = {
   "new-file": "mods/workspace-chrome/file-text.svg",
   "new-folder": "mods/workspace-chrome/folder-plus.svg",
-  rename: "mods/workspace-chrome/square-pen.svg",
   delete: "mods/my-menu/trash.svg",
 };
 

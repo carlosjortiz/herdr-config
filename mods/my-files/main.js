@@ -1,8 +1,8 @@
 // A lazy file browser for the focused pane's folder. Changed files, and the folders holding them,
 // take their change's color, as in the Changes panel.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay, nextCommand, checking } from "herdr";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay, nextCommand, checking, notify } from "herdr";
 import { OPEN, MOVED, previewId, shownIn, openCommand } from "./open-file.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -71,6 +71,21 @@ const pathKey = (path) => { const p = path.replace(/\\/g, "/"); return window()?
 const PER_FOLDER = 500, TOTAL = 5000;
 // my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
 const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
+// The row a menu was opened on, and by which copy of the panel: every shown copy gets the menu's
+// my-files.rename, and only that one renames.
+const MENU = "my-files.menu";
+
+// A rename refuses a name that is taken. PowerShell on this Windows computer, sh elsewhere.
+const RENAME_PS = "if ((Test-Path -LiteralPath $b) -and $a -ne $b) { [Console]::Error.Write('That name is taken.'); exit 2 }; Move-Item -LiteralPath $a -Destination $b";
+const RENAME_SH = 'if [ -e "$2" ] || [ -L "$2" ]; then echo "That name is taken." >&2; exit 2; fi; mv -- "$1" "$2"';
+async function rename(from, to, on) {
+  // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
+  const quote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
+  const r = !on && window()?.platform === "windows"
+    ? await exec("powershell", ["-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'; & { param($a, $b) ${RENAME_PS} } ${quote(from)} ${quote(to)}`])
+    : await exec("sh", ["-c", RENAME_SH, "rename", from, to], { on });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split(/\r?\n/)[0] || "Cannot rename");
+}
 // The color of each kind of change, as in the Changes panel: new green, modified yellow, deleted
 // red, a merge conflict purple.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, U: (t) => t.ansi5 };
@@ -119,6 +134,7 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     this.saved = new Map();
+    this.copy = Math.random().toString(36).slice(2);
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.folderMarks = {};
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
@@ -128,6 +144,7 @@ export default class Files extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "refresh" && this.context) { this.context.catchUp = true; this.refresh(cx); }
+        else if (c === "rename" && shared(MENU)?.copy === this.copy) this.startRename(shared(MENU).path, shared(MENU).dir, cx);
         else if (c === "collapse") { this.folders.clear(); for (const path of [...this.entries.keys()]) if (path) this.entries.delete(path); }
         cx.notify();
       }
@@ -190,6 +207,7 @@ export default class Files extends View {
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.folderMarks = {}; this.gitRoot = null; this.error = null; this.limited = false;
+      this.selected = null; this.editing = null;
       this.loading = false;
     }
     const context = this.context;
@@ -280,7 +298,7 @@ export default class Files extends View {
     const sep = local ? "\\" : "/", fix = (p) => local ? p.replace(/\//g, sep) : p;
     const raw = top ? this.root : under(this.root, path), file = fix(raw), name = file.split(/[\\/]/).pop();
     const parent = file.slice(0, Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")));
-    const target = { file, parent, folder: dir ? file : parent, dir, on, sep, name };
+    const target = { file, folder: dir ? file : parent, on, sep, name };
     const dialog = (label, action) => [label, "file.dialog", { ...target, action }];
     const text = (label, value) => [label, "clipboard.text", { text: value }];
     // A changed file's diff, by its path in the repository.
@@ -294,11 +312,54 @@ export default class Files extends View {
       [...(top ? [] : [["Copy", "file.copy", target]]), ["Paste", "file.paste", target]],
       [text("Copy path", file), ...(top ? [] : [text("Copy relative path", fix(path))]), ...(top || dir ? [] : [text("Copy name", name)])],
       local ? [["Reveal in Explorer", "file.reveal", target], ...(dir ? [] : [["Open with system app", "file.system", target]])] : [],
-      top ? [["Refresh", "my-files.refresh", {}], ["Collapse all", "my-files.collapse", {}]] : [dialog("Rename…", "rename"), dialog("Delete…", "delete")],
+      top ? [["Refresh", "my-files.refresh", {}], ["Collapse all", "my-files.collapse", {}]] : [["Rename", "my-files.rename", {}], dialog("Delete…", "delete")],
     ].filter(g => g.length);
     // The first item of each group after the first draws a line above it.
     const items = groups.flatMap((g, at) => g.map((it, i) => at && !i ? [...it, true] : it));
+    setShared(MENU, { copy: this.copy, path, dir });
     openOverlay({ mod: "my-menu", kind: "popup", width: 230, height: MENU_PAD + items.length * MENU_ROW + (groups.length - 1) * MENU_LINE, props: { tab: "list", items } });
+  }
+
+  // The row's name becomes a text field: Enter renames, Esc or a click on another row cancels.
+  startRename(path, dir, cx) {
+    const name = path.split("/").pop(), input = InputState.new({ value: name });
+    // The name without its extension is selected, as in Explorer.
+    const dot = dir ? -1 : name.lastIndexOf(".");
+    input.set_selected_range({ start: 0, end: dot > 0 ? dot : name.length });
+    input.on("submit", (_e, cx) => this.finishRename(cx));
+    this.editing = { path, input };
+    input.focus();
+    // The closing menu can take the focus back.
+    cx.spawn(async cx => { await cx.sleep(150); if (this.editing?.input === input) input.focus(); });
+  }
+
+  finishRename(cx) {
+    const edit = this.editing;
+    if (!edit || edit.busy) return;
+    const { path } = edit, old = path.split("/").pop(), name = edit.input.value().trim();
+    if (!name || name === old) { this.editing = null; cx.notify(); return; }
+    const local = !this.on && window()?.platform === "windows", fix = (p) => local ? p.replace(/\//g, "\\") : p;
+    const renamed = path.slice(0, path.length - old.length) + name, context = this.context;
+    edit.busy = true;
+    cx.spawn(async cx => {
+      try {
+        await rename(fix(under(this.root, path)), fix(under(this.root, renamed)), this.on ?? null);
+        if (this.context !== context) return;
+        if (this.selected === path) this.selected = renamed;
+        // Open folders inside a renamed folder stay open under its new name.
+        for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
+          this.folders.delete(folder);
+          this.entries.delete(folder);
+          this.folders.add(renamed + folder.slice(path.length));
+        }
+        if (this.editing === edit) this.editing = null;
+        context.catchUp = true;
+        this.refresh(cx);
+      } catch (e) {
+        edit.busy = false;
+        notify({ title: "Cannot rename", body: e?.message ?? String(e), level: "error" });
+      } finally { cx.notify(); }
+    });
   }
 
   toggle(path, cx) {
@@ -328,13 +389,27 @@ export default class Files extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), at = pathKey(under(this.root, path));
       const mark = entry.dir ? this.folderMarks[at] : this.marks[at], color = mark ? KIND[mark](t) : null;
+      const editing = this.editing?.path === path;
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        // A folder opens and shuts on a click; a file opens on a double-click, as in Changes.
-        .on_click((e, cx) => { if (entry.dir) this.toggle(path, cx); else if (e.click_count === 2) this.open(path, cx); })
+        .when(this.selected === path, el => el.bg(t.selected))
+        // A folder opens and shuts on a click. A click selects a file and a double-click opens it, as in Changes.
+        .on_click((e, cx) => {
+          if (editing) return;
+          if (this.editing) this.editing = null;
+          if (entry.dir) return this.toggle(path, cx);
+          this.selected = path;
+          if (e.click_count === 2) this.open(path, cx);
+          cx.notify();
+        })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu(path, entry.dir); })
         .child(entry.dir ? svg(`mods/my-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/my-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(color ?? t.muted))
-        .child(div().flex_1().min_w(0).truncate().when(Boolean(color), el => el.text_color(color)).child(entry.name))
+        .child(editing
+          ? div().flex_1().min_w(0)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_key_down((e, cx) => { if (e.key === "escape") { this.editing = null; cx.stop_propagation(); cx.notify(); } })
+            .child(Input.new(this.editing.input).h(24).px(5).rounded(5).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground))
+          : div().flex_1().min_w(0).truncate().when(Boolean(color), el => el.text_color(color)).child(entry.name))
         .when(Boolean(mark) && !entry.dir, el => el.child(div().text_size(11).text_color(color).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
