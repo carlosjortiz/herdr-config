@@ -8,7 +8,7 @@ export const ANCHOR = "space-anchor";
 
 // The subspace dialog can't learn a new space's id (space.new reports none): it leaves
 // { kind, before } in PENDING, and the next space found here that isn't in before is it.
-// A "temporary" space gets no anchor, so it closes with its last tab. A "permanent" one
+// A "temporary" space gets no anchor, so it closes with its last tab. Every other new space
 // opens with the anchor only: the shell space.new always makes closes once the anchor is in.
 export const TEMPORARY = "space.temporary";
 const PENDING = "space.new.pending";
@@ -32,6 +32,28 @@ export class AnchorKeeper {
     this.moves = {};
     this.marked = new Set();
     this.bare = new Set();
+    // Spaces already there when their machine's layout loaded, or seen since: any other is new.
+    this.known = new Set();
+    this.loaded = new Set();
+  }
+
+  // A space made since its machine loaded, still on the one shell tab space.new gives it
+  // and with no anchor yet, gets the anchor alone. A tab that runs a program or a mod
+  // (space.new {argv} or {tab}) stays.
+  claimFresh(ready) {
+    for (const m of ready) {
+      if (this.loaded.has(m)) continue;
+      this.loaded.add(m);
+      for (const s of spaces()) if ((s.machine ?? null) === m) this.known.add(s.id);
+    }
+    const anchored = anchorTabs();
+    for (const s of spaces()) {
+      if (this.known.has(s.id) || !ready.has(s.machine ?? null)) continue;
+      this.known.add(s.id);
+      const shellOnly = s.tabs.length === 1 && !anchored.has(s.tabs[0].id)
+        && panes().filter((p) => p.tab === s.tabs[0].id).every((p) => p.terminal && p.program?.shell);
+      if (shellOnly) this.bare.add(s.id);
+    }
   }
 
   // False while a new space is still on its way: anchoring must wait, or the new
@@ -60,6 +82,7 @@ export class AnchorKeeper {
     if (!this.claimNew(now)) return;
     // Before a machine's layout loads its spaces read as tab-less: never act on that.
     const ready = new Set(machines().filter((m) => m.layout === "ready").map((m) => m.name ?? null));
+    this.claimFresh(ready);
     const anchored = anchorTabs();
     for (const s of spaces()) {
       if (!ready.has(s.machine ?? null) || this.marked.has(s.id) || isTemporary(s.id)) continue;
