@@ -205,11 +205,11 @@ export default class Tasks extends View {
     if (!current) currentItems.push(div().p(8).child(line(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim)));
     else if (!current.tasks.length) currentItems.push(div().p(8).child(line("No tasks yet. The agent adds them when it starts a task with several steps.", t.dim)));
     else {
-      const groups = (current.groups?.length ? current.groups : [{ id: "G1", goal: current.goal }]).slice().reverse();
+      const groups = (current.groups?.length ? current.groups : [{ id: "TA", goal: current.goal }]).slice().reverse();
       const newest = groups[0]?.id;
       let shown = 0;
       for (const g of groups) {
-        const mine = current.tasks.filter((x) => (x.group ?? "G1") === g.id);
+        const mine = current.tasks.filter((x) => (x.group ?? "TA") === g.id);
         const matches = this.filter ? mine.filter((x) => FILTER[this.filter].includes(x.status)) : mine;
         if (this.filter && !matches.length) continue;
         shown += 1;
@@ -220,6 +220,7 @@ export default class Tasks extends View {
         currentItems.push(h_flex().id("grp-" + g.id).min_h(28).px(7).gap(6).items_center().rounded(7).cursor_pointer()
           .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { this.groupOpen.set(g.id, !isOpen); cx.notify(); })
           .child(div().w(16).flex_none().flex().justify_center().child(svg(ICONS + (isOpen ? "chevron-down" : "chevron-right") + ".svg").size(12).text_color(t.dim)))
+          .child(div().flex_none().text_size(10.5).font_semibold().text_color(t.dim).child(g.id))
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(g.goal || "Tasks"))
           .when(waiting > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "wait.svg").size(10).text_color(t.ansi3)).child(div().text_size(10.5).text_color(t.dim).child(String(waiting)))))
           .when(failed > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "cross.svg").size(10).text_color(t.ansi1)).child(div().text_size(10.5).text_color(t.dim).child(String(failed)))))
@@ -240,7 +241,7 @@ export default class Tasks extends View {
       below.push(h_flex().pt(2).gap(6).flex_wrap()
         .when(Boolean(current && where.terminal), (e) => e.child(button("work-" + item.id, "Work on it here", (cx) =>
           this.board(["take", item.id, "--session", current.sessionId], cx, async (r) => {
-            const task = /took \S+ as (T\d+)/.exec(r.stdout)?.[1];
+            const task = /took \S+ as (T[A-Z]+\d+)/.exec(r.stdout)?.[1];
             if (task) await hc(["send", "--if", "idle", where.terminal, "Work on task " + task + " of the board: " + item.title]);
           }))))
         .child(button("origin-" + item.id, "Open its session", () =>
