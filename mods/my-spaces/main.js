@@ -511,13 +511,20 @@ export default class Spaces extends View {
       const ws = workspaceList().find((w) => w.id === activeWorkspace());
       return [div().px(collapsed ? 0 : 8).py(6).text_size(12).text_color(t.dim).when(!collapsed, (el) => el.child(`No spaces in ${ws?.name ?? "this workspace"} yet.`))];
     }
-    // Where the active space's row lands among the list's children, so render can scroll to it.
-    const activeIn = (list) => list.findIndex((r) => !r.ghost && r.w.active);
+    // Where the active space's row and its top-level space land among the list's children,
+    // so render can scroll to them.
+    const activeIn = (list, from = 0) => {
+      const active = list.findIndex((r) => !r.ghost && r.w.active);
+      if (active < 0) return null;
+      let root = active;
+      while (root > 0 && list[root].depth > 0) root--;
+      return { root: from + root, active: from + active };
+    };
     if (!remote.length) {
       this.activeAt = activeIn(rows);
       return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
     }
-    this.activeAt = -1;
+    this.activeAt = null;
     let before = 0;
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -572,8 +579,8 @@ export default class Spaces extends View {
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
       const list = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
-      const at = folded ? -1 : activeIn(mine);
-      if (at >= 0) this.activeAt = before + 1 + guidance.length + at;
+      const at = folded ? null : activeIn(mine, before + 1 + guidance.length);
+      if (at) this.activeAt = at;
       before += list.length;
       return list;
     });
@@ -689,7 +696,7 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -709,11 +716,18 @@ export default class Spaces extends View {
     // and pruning then wiped every relation. Space ids aren't reused, so an
     // entry for a closed space is just ignored.
     const items = this.grouped(t, collapsed);
-    // Switching spaces scrolls the list just enough to show the active one.
+    // Switching spaces puts the active one's top-level space first in view, or as near as
+    // the active row allows. A scroll request shows an item with the least movement, so it
+    // goes to the end first: coming back up, the top-level row lands at the top. One request
+    // runs per frame, hence the steps.
     const key = `${sp.find((p) => p.active)?.id}|${collapsed}`;
-    if (this.activeAt >= 0 && key !== this.revealed) {
+    if (this.activeAt && key !== this.revealed) {
       this.revealed = key;
-      this.scroll.scroll_to_item(this.activeAt);
+      this.revealSteps = [items.length - 1, this.activeAt.root, this.activeAt.active];
+    }
+    if (this.revealSteps?.length) {
+      this.scroll.scroll_to_item(this.revealSteps.shift());
+      if (this.revealSteps.length) cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); });
     }
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
