@@ -197,10 +197,14 @@ export default class Changes extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  // The changes of the repository you look at, for the Changes button in the tab bar (my-tabs).
-  // Null outside a repository. Set only when they change, since setting re-renders every mod.
+  // The changes of the repository you look at, and its commits to push and to pull, for the Changes
+  // button in the tab bar (my-tabs). Null outside a repository. Set only when they change, since
+  // setting re-renders every mod.
   shareTotals(files) {
-    const totals = files ? { files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) } : null;
+    const totals = files ? {
+      files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0),
+      ahead: this.sync?.ahead ?? 0, behind: this.sync?.behind ?? 0,
+    } : null;
     if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
   }
 
@@ -326,7 +330,7 @@ export default class Changes extends View {
       const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: repo, on: machine, timeout: 60000 }).catch(() => null);
       if (fetched?.code !== 0 || !this.current(context) || this.root !== repo) return;
       const fresh = await branchSync(repo, machine, onBranch).catch(() => null);
-      if (fresh && this.current(context) && this.root === repo) { this.sync = fresh; cx.notify(); }
+      if (fresh && this.current(context) && this.root === repo) { this.sync = fresh; this.shareTotals(this.files); cx.notify(); }
     });
   }
 

@@ -151,10 +151,17 @@ export default class Tabs extends View {
     // Tasks (the agent task board) is always on, before the panels the welcome enables.
     const enabled = ["tasks", ...(shared("workspace.panels") ?? ["files", "changes"])];
     this.syncPanel(space, panel, body, enabled);
-    // The Changes button shows a dot on its icon while the repository you look at has uncommitted changes
-    // (my-changes shares them). The dot sits on the icon's top left corner, so the button keeps its size.
+    // After its label, the Changes button shows what waits in the repository you look at (my-changes
+    // shares it): ± for uncommitted changes, ↑ for commits to push, ↓ to pull, ⇅ for both.
     const totals = shared("changes.totals");
-    const panelButton = (id, label, icon, badge = false) => {
+    const remote = totals?.ahead && totals?.behind ? ["mods/my-tabs/push-pull.svg", t.ansi3]
+      : totals?.behind ? ["mods/my-changes/icons/pull.svg", t.ansi3]
+      : totals?.ahead ? ["mods/my-changes/icons/push.svg", t.ansi2] : null;
+    const changesStatus = [
+      ...(totals?.files ? [["mods/my-tabs/plus-minus.svg", t.accent]] : []),
+      ...(remote ? [remote] : []),
+    ].map(([icon, color]) => svg(icon).size(12).flex_none().text_color(color));
+    const panelButton = (id, label, icon, status = []) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
@@ -162,9 +169,9 @@ export default class Tabs extends View {
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(div().relative().size(14).flex_none().child(svg(icon).size(14))
-          .when(badge, el => el.child(div().absolute().top(-4).left(-5).size(7).rounded(4).border_1().border_color(on ? t.selected : t.chrome).bg(t.accent))))
-        .child(label);
+        }).child(svg(icon).size(14).flex_none())
+        .child(label)
+        .when(status.length > 0, el => el.child(h_flex().gap(1).items_center().children(status)));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
@@ -175,7 +182,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg"))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", Boolean(totals?.files))))
+      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
