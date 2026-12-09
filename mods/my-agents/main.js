@@ -312,7 +312,7 @@ export default class Agents extends View {
   // Clicking an idle ring marks it to attend later (a done dot); clicking a mark clears it.
   markable(t, a, el) {
     if (a.status !== "idle" && !a.flagged) return el;
-    return div().id(`mark-${a.address}`).flex_none().p(2).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+    return div().id(`mark-${a.address}`).size(17).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
       .tooltip(a.flagged ? "Clear the mark" : "Mark to attend later")
       .on_click((_e, cx) => { cx.stop_propagation(); this.flag(a.address, !a.flagged); cx.notify(); })
       .child(el);
