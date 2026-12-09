@@ -31,8 +31,10 @@ export default class SessionLoader extends View {
   step(cx) {
     const s = this.state;
     if (s.kind === "waiting") {
-      // tab.new focuses the new tab, so the focused loader pane is this copy's.
-      const own = panes().find((p) => p.mod === MOD && p.focused);
+      // tab.new focuses the new tab, so the focused loader pane is this copy's; when the person
+      // already left it, the only loader pane is.
+      const loaders = panes().filter((p) => p.mod === MOD);
+      const own = loaders.find((p) => p.focused) ?? (loaders.length === 1 ? loaders[0] : null);
       if (!own) return;
       this.state = { kind: "starting", pane: own.pane, tab: own.tab };
       cx.spawn(async (cx) => this.start(cx));
@@ -92,7 +94,7 @@ export default class SessionLoader extends View {
     const stage = s.kind === "loading" ? "Loading the session…" : "Starting " + (p.agent === "claude" || !p.agent ? "Claude" : p.agent) + "…";
     return v_flex().id("session-loader").size_full().items_center().justify_center().gap(14).bg(t.background).text_color(t.foreground)
       .child(failed
-        ? div().text_size(28).text_color(t.ansi1).child("×")
+        ? svg("mods/session-loader/error.svg").size(48).text_color(t.ansi1)
         : svg("mods/workspace-chrome/spinner.svg").size(28).text_color(t.accent).spin(900))
       .child(v_flex().items_center().gap(4).max_w(480).px(20)
         .child(div().text_size(15).font_semibold().truncate().child(p.name || "Session"))
