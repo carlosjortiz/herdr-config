@@ -49,7 +49,7 @@ function title(tab, l) {
   const base = tab.named || l?.program?.agent ? tab.name : prog ?? tab.name;
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const RANK = { blocked: 5, done: 4, later: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 const kidStatus = (k, listed) => {
@@ -62,8 +62,8 @@ const SORTS = [
 ];
 // A shell's state uses the agents' words, so both lists draw and sort alike; only the section names differ.
 const VIEWS = [
-  { id: "agents", label: "Agents", icon: "bot", sections: { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" } },
-  { id: "shells", label: "Shells", icon: "terminal", sections: { 4: "Waiting", 3: "Done", 2: "Running", 1: "Idle" } },
+  { id: "agents", label: "Agents", icon: "bot", sections: { 5: "Needs you", 4: "Done", 3: "Later", 2: "Working", 1: "Idle" } },
+  { id: "shells", label: "Shells", icon: "terminal", sections: { 5: "Waiting", 4: "Done", 3: "Later", 2: "Running", 1: "Idle" } },
 ];
 const viewOf = () => VIEWS.find((v) => v.id === shared("agents.view")) ?? VIEWS[0];
 const sortOf = (view) => SORTS.find((s) => s.id === shared(`${view}.sort`)) ?? SORTS[0];
@@ -87,7 +87,7 @@ function spaceIcon(id) {
   if (TYPE_ICONS[type]) return `mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`;
   return (shared("subspaces") ?? {})[id] ? "mods/workspace-chrome/layers.svg" : null;
 }
-const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+const SECTION_STATUS = { 5: "blocked", 4: "done", 3: "later", 2: "working" };
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -112,7 +112,7 @@ export default class Agents extends View {
     this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    // Idle ones you marked to come back to: they read as done until they work again or you clear them.
+    // Idle or done ones you marked to review later: they sit in Later until they work again or you clear them.
     this.flagged = new Set(JSON.parse(localStorage.getItem("flagged") ?? "[]"));
     // Each shell's screen state, and the ones that finished while you looked elsewhere.
     this.screens = new Map();
@@ -307,14 +307,14 @@ export default class Agents extends View {
     const live = new Set(all.map((x) => x.address));
     for (const a of list) if (this.flagged.has(a.address) && (a.status === "working" || a.status === "blocked")) this.flag(a.address, false);
     if (all.length) for (const k of [...this.flagged]) if (!live.has(k)) this.flag(k, false);
-    return list.map((a) => this.flagged.has(a.address) ? { ...a, status: "done", flagged: true } : a);
+    return list.map((a) => this.flagged.has(a.address) ? { ...a, status: "later", flagged: true } : a);
   }
 
-  // Clicking an idle ring marks it to attend later (a done dot); clicking a mark clears it.
+  // Clicking an idle ring or a done dot moves it to Later (a clock); clicking the clock clears it.
   markable(t, a, el) {
-    if (a.status !== "idle" && !a.flagged) return el;
+    if (a.status !== "idle" && a.status !== "done" && !a.flagged) return el;
     return div().id(`mark-${a.address}`).size(17).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
-      .tooltip(a.flagged ? "Clear the mark" : "Mark to attend later")
+      .tooltip(a.flagged ? "Clear review later" : "Review later")
       .on_click((_e, cx) => { cx.stop_propagation(); this.flag(a.address, !a.flagged); cx.notify(); })
       .child(el);
   }
@@ -324,6 +324,7 @@ export default class Agents extends View {
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+    if (a.status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(t.muted);
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
