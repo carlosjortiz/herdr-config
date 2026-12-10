@@ -244,7 +244,8 @@ export default class Anchor extends View {
       : a.status === "blocked" ? svg("mods/tasks/icons/wait.svg").size(12).flex_none().text_color(t.blocked)
       : a.status === "done" ? svg("mods/tasks/icons/check.svg").size(12).flex_none().text_color(t.done) : null;
     const task = e?.task;
-    const work = task ? `${task.id} ${task.title}` : e?.goal || (e ? "No tasks yet" : "No board");
+    // A request with no plan yet has no goal: what the agent is doing stands in for it.
+    const work = task ? `${task.id} ${task.title}` : e?.goal || e?.activity || (e ? "No tasks yet" : "No board");
     return v_flex().id(`anchor-card-${a.address}`).p(9).gap(5).rounded(8).border(1).border_color(t.border).bg(t.raised)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: a.address }))
       .child(h_flex().gap(7).items_center().min_w(0)
