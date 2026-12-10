@@ -3,6 +3,9 @@
 - Look at a side panel (Tasks, Files, Changes) with `python scripts/shot.py <panel> <out.png> [--right 560]`.
   Never switch the panel by hand with `layout.select`: the person keeps their own panel open in each
   space (my-tabs records it in `data/my-tabs/store.json`), and the script puts that one back.
+- Before a live test that moves focus (`space.select`, `pane.focus`), note the focused pane from a
+  `herdr-app shot` or `focused()` and put focus back on that exact pane afterwards, not on a space you
+  assume: the person may be working in another workspace while you test.
 - A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
   the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
