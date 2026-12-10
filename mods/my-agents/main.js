@@ -88,6 +88,8 @@ function spaceIcon(id) {
   return (shared("subspaces") ?? {})[id] ? "mods/workspace-chrome/layers.svg" : null;
 }
 const SECTION_STATUS = { 5: "blocked", 4: "done", 3: "later", 2: "working" };
+// Later takes the green of the Tasks panel's To do items: both are work put off on purpose.
+const tone = (t, status) => (status === "later" ? t.ansi10 || t.ansi2 : t[status]);
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -324,7 +326,7 @@ export default class Agents extends View {
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
-    if (a.status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(t.muted);
+    if (a.status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(tone(t, "later"));
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
@@ -540,7 +542,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .when(Boolean(g.icon), (el) => el.child(svg(g.icon).size(11).flex_none().text_color(t.dim)))
-        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
+        .child(div().truncate().text_color(tone(t, g.status) ?? t.dim).child(g.label))
         .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
