@@ -1,14 +1,15 @@
 // A space's anchor tab: a mod pane, so a program exiting, a lost core terminal or a
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
-// close it. Below, a kanban of the agents open in the space's place (the folder and what is inside it,
-// as the Tasks panel's To do box counts it), each in the column `board agents` gives from its tasks.
-// Above it, the folder's closed sessions to resume: the five most recent, or the five that best match a
-// search. Props: { space }.
+// close it. On top, the space (its name and where it lives) beside a tile per thing to open in a new
+// tab: a shell and each installed agent, each with a letter key. Below, the agents open in the space's
+// place (the folder and what is inside it, as the Tasks panel's To do box counts it) in four lanes by
+// what they need from you, and beside them the folder's closed sessions to resume: the five most
+// recent, or the five that best match a search (F). Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+import { spaces, panes, agents, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
@@ -18,9 +19,18 @@ const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const RECENT = 5;
 // board lists Claude Code sessions only, and they resume with it.
 const SESSION_AGENT = "claude";
-// The kanban's columns, in order, by the stage `board agents` gives each agent.
-const COLUMNS = [["backlog", "Backlog"], ["todo", "To do"], ["progress", "In progress"], ["review", "In review"], ["done", "Done"]];
+// The agent lanes, in order: key, title, theme color, what the lane says when empty.
+const LANES = [
+  ["needs", "Needs you", "blocked", "Nothing waits on you"],
+  ["working", "Working", "working", "Nothing running"],
+  ["queued", "Queued", "muted", "No queued agents"],
+  ["done", "Done", "done", "Nothing done yet"],
+];
+// The lane of each stage `board agents` gives; a review waits on you.
+const STAGE_LANE = { backlog: "queued", todo: "queued", progress: "working", review: "needs", done: "done" };
 const KANBAN_EVERY = 4000;
+// The search's key, never a launcher's.
+const SEARCH_KEY = "f";
 
 // One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
 const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
@@ -102,9 +112,34 @@ async function checkout(folder, on) {
   };
 }
 
-function agentIcon(a, color) {
+function agentIcon(a, color, size = 14) {
   if (!a.icon) return null;
-  return a.tint ? svg(a.icon).size(14).flex_none().text_color(color) : image(a.icon).size(14).flex_none();
+  return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
+}
+
+// An agent waiting on you (it, its board or its task says blocked) needs you whatever its stage.
+function laneOf({ agent, entry, stage }) {
+  const blocked = agent.status === "blocked" || entry?.blocked > 0 || entry?.task?.status === "blocked";
+  return blocked ? "needs" : STAGE_LANE[stage] ?? "queued";
+}
+
+// Each launcher's key, in order: the first letter of its name that no earlier one took, else none.
+function letters(names) {
+  const taken = new Set([SEARCH_KEY]);
+  return names.map((name) => {
+    const key = [...fold(name)].find((ch) => ch >= "a" && ch <= "z" && !taken.has(ch)) ?? null;
+    if (key) taken.add(key);
+    return key;
+  });
+}
+
+function kbd(t, label) {
+  return h_flex().flex_none().h(18).min_w(18).px(5).items_center().justify_center().rounded(4).border(1)
+    .border_color(t.border).bg(t.background).text_size(10.5).font_medium().text_color(t.muted).child(label);
+}
+
+function heading(t, text) {
+  return div().flex_none().text_size(11).font_semibold().text_color(t.dim).child(text);
 }
 
 export default class Anchor extends View {
@@ -115,16 +150,25 @@ export default class Anchor extends View {
     this.query = "";
     this.sessionsFor = null;
     this.sessionsAt = 0;
+    // The letter keys work while this handle has the keyboard; the search box takes it while you type.
+    this.handle = cx.focus_handle();
+    this.typing = false;
+    this.paneFocused = false;
     if (checking()) return;
     this.input = InputState.new({ placeholder: "Search recent sessions…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
+    this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.refreshRepo(cx);
     cx.timer.every(3000, (cx) => {
       this.refreshRepo(cx);
       const s = this.space();
       if (s) this.refreshKanban(s, cx);
     });
+    // A hidden anchor doesn't render, so render can't see Herdr's focus leave its pane: notice it here,
+    // or coming back to the space would not hand the keys to the anchor again.
+    cx.timer.every(300, () => { if (focused()?.pane !== this.pane) this.paneFocused = false; });
     const space = this.space();
     const where = space?.machine ?? "";
     if (shared(KNOWN)?.[where]) return;
@@ -261,23 +305,33 @@ export default class Anchor extends View {
       .child(h_flex().gap(6).items_center().min_w(0).text_size(11)
         .when(Boolean(e?.total), (el) => el.child(div().flex_none().text_color(t.muted).child(`${e.done}/${e.total}`)))
         .child(div().flex_1().min_w(0).truncate()
-          .text_color(task?.status === "blocked" ? t.blocked : task ? t.foreground : t.dim).child(work)));
+          .text_color(task?.status === "blocked" ? t.blocked : task ? t.foreground : t.dim).child(work)))
+      .when(Boolean(e?.total), (el) => el.child(div().h(3).rounded(2).bg(t.border)
+        .child(div().h_full().rounded(2).bg(t.working).w(`${Math.round((100 * e.done) / e.total)}%`))));
   }
 
-  kanbanView(t, s) {
+  // The open agents in their lanes. A lane with none says so in one box, not an empty column.
+  lanes(t, s) {
+    if (s.machine) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Agents list on this computer only.");
     const cards = this.cards(s);
     const root = this.kanban?.scope?.node ?? norm(place(s));
-    const column = ([key, title]) => {
-      const mine = cards.filter((c) => c.stage === key);
-      return v_flex().id(`anchor-col-${key}`).flex_1().min_w(0).min_h(0).rounded(10).border(1).border_color(t.border).overflow_hidden()
-        .child(h_flex().h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
-          .child(div().flex_none().font_semibold().text_size(12).text_color(t.foreground).child(title))
+    const lane = ([key, title, color, empty]) => {
+      const mine = cards.filter((c) => laneOf(c) === key);
+      return v_flex().id(`anchor-lane-${key}`).flex_1().min_w(0).min_h(0).gap(10)
+        .child(h_flex().flex_none().gap(7).items_center()
+          .child(div().size(8).flex_none().rounded(4).bg(t[color]))
+          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(title))
           .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
-        .child(div().flex_1().min_h(0).relative()
-          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().p(6).gap(6).children(mine.map((c) => this.card(t, c, root))))
-          .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0()));
+        .child(mine.length
+          ? div().flex_1().min_h(0).relative()
+            .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((c) => this.card(t, c, root))))
+            .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
+          : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
+            .text_size(12).text_color(t.dim).child(empty));
     };
-    return h_flex().id("anchor-kanban").flex_1().min_h(0).w_full().px(14).gap(8).items_stretch().children(COLUMNS.map(column));
+    return v_flex().flex_1().min_w(0).min_h(0).gap(12)
+      .child(heading(t, `OPEN AGENTS · ${cards.length}`))
+      .child(h_flex().id("anchor-lanes").flex_1().min_h(0).gap(14).items_stretch().children(LANES.map(lane)));
   }
 
   // The five most recent closed sessions, or with a query the five best matches (newest first on a tie).
@@ -297,10 +351,9 @@ export default class Anchor extends View {
   }
 
   // A search box over the folder's closed sessions; Enter resumes the first row. The list keeps the
-  // height of five rows however many there are, so the cards keep their height.
-  // The box and the rows' space show at once, before board answers, so the card never changes shape.
-  recent(t, s) {
-    if (!this.input) return null;
+  // height of five rows however many there are, and shows at once, before board answers, so the rail
+  // never changes shape.
+  rail(t, s) {
     const loaded = !s.machine && this.closedFor === place(s);
     const now = Date.now();
     const rows = loaded ? this.shown() : [];
@@ -313,50 +366,129 @@ export default class Anchor extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
-    return v_flex().gap(1)
-      .child(h_flex().h(30).mb(4).px(8).gap(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.background)
+    return v_flex().id("anchor-resume").w(270).flex_none().pl(20).gap(10).border_l(1).border_color(t.border)
+      .child(h_flex().gap(8).items_center()
+        .child(heading(t, "RESUME")).child(div().flex_1())
+        .when(loaded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`))))
+      .when(Boolean(this.input), (el) => el.child(h_flex().h(32).px(8).gap(8).items_center().rounded(7).border(1)
+        .border_color(this.typing ? t.accent : t.input).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-      .child(v_flex().h(RECENT * 30 + (RECENT - 1)).gap(1).children(rows.map(row))
-        .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(empty))));
+        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+        .child(kbd(t, this.typing ? "Esc" : "F"))))
+      .child(v_flex().h(RECENT * 30 + (RECENT - 1)).flex_none().gap(1).children(rows.map(row))
+        .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(empty))))
+      .child(div().px(8).text_size(11).text_color(t.dim).child("Enter resumes the first"));
   }
 
-  // Workspace › parent spaces, above the name; parents are links to their space.
-  lineage(t, s) {
-    const parents = ancestors(s);
-    const root = parents[0] ?? s;
+  // Space, then its workspace › parent spaces; parents are links to their space.
+  lineage(t, s, parents, root) {
     const wsId = (shared("space.workspace") ?? {})[root.id]?.ws;
     const ws = (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).find((w) => w.id === wsId);
-    if (!ws && !parents.length) return null;
-    const sep = () => div().flex_none().text_color(t.dim).child("›");
+    const sep = (mark) => div().flex_none().text_color(t.dim).child(mark);
     const crumbs = [];
     if (ws) crumbs.push(h_flex().flex_none().gap(5).items_center().text_color(t.dim)
       .child(svg("mods/workspace-chrome/layers.svg").size(12)).child(ws.name));
     parents.forEach((p) => {
-      if (crumbs.length) crumbs.push(sep());
+      if (crumbs.length) crumbs.push(sep("›"));
       crumbs.push(div().id(`anchor-up-${p.id}`).flex_none().text_color(t.muted)
         .hover((st) => st.text_color(t.foreground)).on_click(() => run("space.select", { id: p.id })).child(p.name));
     });
-    return h_flex().gap(6).items_center().text_size(12).children(crumbs);
+    return h_flex().gap(6).items_center().min_w(0).text_size(12).text_color(t.dim)
+      .child(svg("mods/space-anchor/anchor.svg").size(12).flex_none())
+      .child(div().flex_none().font_semibold().child("Space"))
+      .when(crumbs.length > 0, (el) => el.child(sep("·")).children(crumbs));
   }
 
-  // Where the space is, a line each: the repo by name (outside a repo, the folder), the branch, and
-  // for a linked worktree its folder. Full paths are tooltips.
-  location(t, s) {
+  // A linked worktree's space belongs to its repo's main checkout, as the sidebar nests it: the first
+  // space of the same machine whose place is in the main checkout, not in a worktree kept inside it.
+  mainSpace(s) {
+    const repo = this.repoFor === this.repoKey(s) ? this.repo : null;
+    if (!repo?.worktree) return null;
+    return spaces().find((x) => x.id !== s.id && (x.machine ?? "") === (s.machine ?? "") && under(place(x), repo.root)
+      && !/[\\/]\.worktrees([\\/]|$)/.test(place(x) ?? "")) ?? null;
+  }
+
+  // Where the space lives, on one line: the repo by name (outside a repo, the folder; the full path is a
+  // tooltip) and the branch. A linked worktree names instead the space it was made from, as a link to
+  // it, else its main checkout's folder.
+  location(t, s, parent) {
     // git answers for the place it was asked about; a stale answer is not shown.
     const repo = this.repoFor === this.repoKey(s) ? this.repo : null;
     const branch = s.branch ?? repo?.branch;
-    const row = (id, icon, label, tip, color) => h_flex().id(id).gap(7).items_center().min_w(0)
+    const item = (id, icon, label, tip, color) => h_flex().id(id).gap(7).items_center().min_w(0)
       .child(svg(icon).size(13).flex_none().text_color(t.dim))
       .child(div().min_w(0).truncate().text_color(color).child(label))
       .when(Boolean(tip), (el) => el.tooltip(tip));
-    return v_flex().min_w(0).gap(6).text_size(12)
-      .child(repo
-        ? row("anchor-path", "mods/workspace-chrome/folder.svg", repo.root.split(/[\\/]/).pop(), shortFolder(repo.root), t.muted)
-        : row("anchor-path", "mods/workspace-chrome/folder.svg", shortFolder(place(s)), null, t.muted))
-      .when(Boolean(branch), (el) => el.child(row("anchor-branch", "mods/workspace-chrome/git-branch.svg", branch, branch, t.foreground)))
-      .when(Boolean(repo?.worktree), (el) => el.child(
-        row("anchor-worktree", "mods/workspace-chrome/git-compare.svg", repo.worktree.split(/[\\/]/).pop(), shortFolder(repo.worktree), t.muted)));
+    const where = repo?.worktree
+      ? h_flex().id("anchor-worktree").min_w(0).h(26).pl(9).pr(3).gap(7).items_center().rounded(13).border(1)
+        .border_color(t.accent + "40").bg(t.accent + "14")
+        .child(svg("mods/workspace-chrome/git-compare.svg").size(13).flex_none().text_color(t.accent))
+        .child(div().flex_none().text_color(t.muted).child("Worktree of"))
+        .child(parent
+          ? h_flex().id("anchor-main").min_w(0).h(20).px(8).items_center().rounded(10).bg(t.accent + "26").cursor_pointer()
+            .hover((st) => st.bg(t.accent + "40")).on_click(() => run("space.select", { id: parent.id }))
+            .child(div().min_w(0).truncate().font_medium().text_color(t.foreground).child(parent.name))
+          : div().min_w(0).pr(6).truncate().font_medium().text_color(t.foreground).child(repo.root.split(/[\\/]/).pop()))
+      : repo ? item("anchor-path", "mods/workspace-chrome/folder.svg", repo.root.split(/[\\/]/).pop(), shortFolder(repo.root), t.muted)
+      : item("anchor-path", "mods/workspace-chrome/folder.svg", shortFolder(place(s)), null, t.muted);
+    return h_flex().min_w(0).gap(16).items_center().text_size(12.5)
+      .child(where)
+      .when(Boolean(branch), (el) => el.child(item("anchor-branch", "mods/workspace-chrome/git-branch.svg", branch, branch, t.foreground)));
+  }
+
+  // A shell and each installed agent, to open in a new tab of the space, each with its letter key.
+  launchers(t, s) {
+    const here = place(s);
+    const folder = here ? { folder: here } : {};
+    const all = [
+      { id: "shell", name: "Shell", icon: svg("icons/shell.svg").size(16).flex_none().text_color(t.muted), open: () => run("tab.new", { space: s.id, ...folder }) },
+      ...(shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent).map((a) => ({
+        id: a.key, name: a.name, icon: agentIcon(a, t.muted, 16), open: () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }),
+      })),
+    ];
+    const keys = letters(all.map((l) => l.name));
+    return all.map((l, i) => ({ ...l, key: keys[i] }));
+  }
+
+  tile(t, l) {
+    return h_flex().id(`anchor-new-${l.id}`).h(56).min_w(150).pl(12).pr(10).gap(10).items_center().rounded(10).border(1)
+      .border_color(t.border).bg(t.raised).cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => l.open())
+      .child(h_flex().size(30).flex_none().items_center().justify_center().rounded(7).bg(t.background).child(l.icon))
+      .child(div().flex_1().text_size(13).font_medium().text_color(t.foreground).child(l.name))
+      .when(Boolean(l.key), (el) => el.child(kbd(t, l.key.toUpperCase())));
+  }
+
+  // With the anchor's handle on the keyboard, a launcher's letter opens it and F goes to the search;
+  // Escape in the search gives the keyboard back.
+  key(e, cx, launchers) {
+    if (e.key === "escape" && this.typing) {
+      this.typing = false;
+      this.handle.focus();
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    const { control, alt, platform } = e.modifiers;
+    if (!this.handle.is_focused() || control || alt || platform || e.is_held) return;
+    const launcher = launchers.find((l) => l.key === e.key);
+    if (e.key === SEARCH_KEY) this.input.focus();
+    else if (launcher) launcher.open();
+    else return;
+    cx.stop_propagation();
+  }
+
+  // Herdr focuses the anchor's pane without giving its handle the keyboard. Take it once each time the
+  // pane gains Herdr's focus, not every frame, so a popup or field that takes the keyboard later keeps it.
+  claimKeys(s, cx) {
+    const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+    this.pane = panes().find((p) => p.mod === "space-anchor" && tabs.has(p.tab))?.pane;
+    const mine = Boolean(this.pane) && focused()?.pane === this.pane;
+    const free = () => !this.typing && !this.handle.is_focused();
+    if (mine && !this.paneFocused && free()) {
+      const pane = this.pane;
+      cx.spawn(async () => { if (focused()?.pane === pane && free()) this.handle.focus(); });
+    }
+    this.paneFocused = mine;
   }
 
   render(cx) {
@@ -365,38 +497,29 @@ export default class Anchor extends View {
     if (!s) return div().size_full().bg(t.background);
     this.refreshSessions(s, cx);
     this.refreshKanban(s, cx);
-    const recent = this.recent(t, s);
-    const here = place(s);
-    const folder = here ? { folder: here } : {};
-    const lineage = this.lineage(t, s);
-    const launchers = (shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent);
-    const card = (id, icon, title, note, ...body) => v_flex().id(id).flex_1().min_w(0).p(12).gap(10)
-      .rounded(10).border(1).border_color(t.border).bg(t.raised)
-      .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
-        .child(svg(icon).size(12).flex_none())
-        .child(div().flex_1().font_semibold().child(title))
-        .when(Boolean(note), (el) => el.child(div().flex_none().child(note))))
-      .children(body);
-    const button = (id, icon, label, onClick) =>
-      h_flex().id(id).h(32).px(12).gap(8).items_center().rounded(7).border(1).border_color(t.border)
-        .bg(t.background).text_size(12.5).text_color(t.foreground).hover((st) => st.bg(t.hover))
-        .on_click(onClick).when(Boolean(icon), (el) => el.child(icon)).child(label);
-    // Three cards (where the space is, a new agent, a closed session to resume), then the kanban,
-    // which takes the rest of the height and scrolls.
-    return v_flex().size_full().gap(12).py(12).bg(t.background)
-      .child(h_flex().id("anchor-head").flex_none().w_full().px(14).gap(8).items_stretch()
-        .child(card("anchor-space", "mods/space-anchor/anchor.svg", "Space", null,
-          ...(lineage ? [lineage] : []),
-          div().id("anchor-name").truncate().text_size(15).font_semibold().text_color(t.foreground).tooltip(s.name).child(s.name),
-          this.location(t, s)))
-        .child(card("anchor-new", "mods/workspace-chrome/plus.svg", "New", null,
-          h_flex().flex_wrap().gap(8)
-            .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
-              () => run("tab.new", { space: s.id, ...folder })))
-            .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
-              () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
-        .child(card("anchor-resume", "mods/workspace-chrome/clock.svg", "Resume",
-          !s.machine && this.closedFor === place(s) ? `${this.closed.length} closed` : null, ...(recent ? [recent] : []))))
-      .child(s.machine ? div().flex_1() : this.kanbanView(t, s));
+    this.claimKeys(s, cx);
+    const parents = ancestors(s);
+    const parent = parents[parents.length - 1] ?? this.mainSpace(s);
+    const launchers = this.launchers(t, s);
+    const hint = (keys, text) => h_flex().flex_none().gap(4).items_center().children(keys.map((k) => kbd(t, k))).child(div().pl(2).child(text));
+    // The space and the launchers, then the agent lanes beside the sessions to resume, which take the
+    // rest of the height, then the keys.
+    return v_flex().id("anchor").size_full().p(30).gap(24).bg(t.background)
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx, launchers))
+      .child(h_flex().id("anchor-head").flex_none().gap(24).items_end()
+        .child(v_flex().flex_1().min_w(0).gap(8)
+          .child(this.lineage(t, s, parents, parents[0] ?? parent ?? s))
+          .child(div().id("anchor-name").truncate().text_size(27).font_semibold().text_color(t.foreground).tooltip(s.name).child(s.name))
+          .child(this.location(t, s, parent)))
+        .child(h_flex().flex_none().gap(8).children(launchers.map((l) => this.tile(t, l)))))
+      .child(h_flex().id("anchor-body").flex_1().min_h(0).gap(24).items_stretch()
+        .child(this.lanes(t, s))
+        .child(this.rail(t, s)))
+      .child(h_flex().id("anchor-keys").flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border)
+        .text_size(11.5).text_color(t.dim)
+        .child(hint(launchers.filter((l) => l.key).map((l) => l.key.toUpperCase()), "open a new tab"))
+        .child(hint(["F"], "search sessions"))
+        .child(hint(["Esc"], "leave the search")));
   }
 }
