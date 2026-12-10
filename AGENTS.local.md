@@ -16,3 +16,11 @@
   `"D:\\third-party"` then reads as `D:\t...` with `\t` a tab: "The directory name is invalid.
   (os error 267)", no tab opens. `"D:\\personal"` fails with "invalid escape". Write Windows paths
   with forward slashes (`D:/third-party`) or use the flag form (`--folder 'D:\third-party'`).
+- `scripts/worktree.mjs --argv '["claude"]'` starts Claude through `claude.ps1`, which loads the personal
+  plugins (automata `/aa:*`) and `settings.personal.json` only under `D:\personal`, `D:\businet` and
+  `D:\bitallink`. A worktree elsewhere (`--in global`, `D:\third-party`) answers `Unknown command: /aa:mode`.
+  There, start it with `--argv '["pwsh","-NoExit","-File","<launcher.ps1>"]'`, a script that passes one
+  `--plugin-dir` per folder of `D:\personal\agent-plugins\claude-code` plus `--settings <settings.personal.json>`.
+- `hc send` to a terminal whose status app is `claude-code` arrives as an `<hc from=...>` message, not typed
+  text, even after Claude has exited there: slash commands like `/exit` never run, and the shell left behind
+  gets a parse error. Open a fresh tab with the right `argv` instead of typing into that one.
