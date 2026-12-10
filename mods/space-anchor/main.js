@@ -1,9 +1,9 @@
 // A space's anchor tab: a mod pane, so a program exiting, a lost core terminal or a
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
-// close it. On top, a kanban of the agents open in the space's place (the folder and what is inside it,
+// close it. Below, a kanban of the agents open in the space's place (the folder and what is inside it,
 // as the Tasks panel's To do box counts it), each in the column `board agents` gives from its tasks.
-// Below, the folder's closed sessions to resume: the five most recent, or the five that best match a
+// Above it, the folder's closed sessions to resume: the five most recent, or the five that best match a
 // search. Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
@@ -352,7 +352,8 @@ export default class Anchor extends View {
       h_flex().id(id).h(30).px(12).gap(7).items_center().rounded(7).border(1).border_color(t.border)
         .bg(t.raised).text_size(12.5).text_color(t.foreground).hover((st) => st.bg(t.hover))
         .on_click(onClick).when(Boolean(icon), (el) => el.child(icon)).child(label);
-    // One header line (anchor, name, where, launchers), the kanban, then the closed sessions.
+    // One header line (anchor, name, where, launchers), the closed sessions, then the kanban, which
+    // takes the rest of the height and scrolls.
     return v_flex().size_full().gap(12).pb(12).bg(t.background)
       .child(h_flex().id("anchor-head").flex_none().w_full().px(16).py(10).gap(14).items_center().border_b(1).border_color(t.border)
         .child(svg("mods/space-anchor/anchor.svg").size(20).flex_none().text_color(t.dim))
@@ -365,7 +366,7 @@ export default class Anchor extends View {
             () => run("tab.new", { space: s.id, ...folder })))
           .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
             () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
-      .child(s.machine ? div().flex_1() : this.kanbanView(t, s))
-      .when(Boolean(recent), (el) => el.child(h_flex().flex_none().justify_center().child(recent)));
+      .when(Boolean(recent), (el) => el.child(h_flex().flex_none().justify_center().child(recent)))
+      .child(s.machine ? div().flex_1() : this.kanbanView(t, s));
   }
 }
