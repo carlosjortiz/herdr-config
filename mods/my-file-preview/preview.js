@@ -1,17 +1,19 @@
 // The preview part: one file, shown by the viewer for its kind (viewers/), opened
-// by my-files in a tab. props: { file: absolute path, on: machine or null }.
+// by my-files in a tab. props: { file: absolute path, on: machine or null, line?: 1-based line to show }.
 // A local file reloads when it changes on disk, keeping the viewer's Code view or zoom.
 // The file's name, folder and size show in the pane header (my-pane, from INFO). The row
 // here: Back (after following a link), Save, the viewer's own controls, and the ⋯ menu.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, theme, notify, watchFolder, shared, setShared, exec, window, settings } from "herdr";
+import { props, theme, notify, watchFolder, shared, setShared, exec, window, settings, appHome, readTextFile } from "herdr";
 import { viewerFor, basename } from "./kinds.js";
 import { dirname, localPath, samePath, changedFile } from "./paths.js";
 import { VIEWERS } from "./viewers/index.js";
 import { openMenu } from "./menu.js";
 import { iconButton } from "./viewers/controls.js";
 import { previewId, MOVED, INFO } from "./open-file.js";
+
+const GOTO = `${appHome()}/data/my-file-preview/goto.json`;
 import { programs } from "./programs.js";
 import { systemOf } from "./system.js";
 import { docOf, save, revert } from "./viewers/text.js";
@@ -23,7 +25,31 @@ export class Preview {
     this.system = systemOf(window()?.platform, on, settings()?.wsl);
     this.history = [];
     this.size = { width: 900, height: 700 };
+    this.line = props()?.line ?? null;
     this.show(file && localPath(file, this.system), cx);
+    this.followGoto(cx);
+  }
+
+  // A click on `file:line` outside Herdr (the quick-peek-herdr Claude Code mod) that finds this
+  // preview already open writes GOTO, { file, line, at }, and every preview of that file shows the line.
+  followGoto(cx) {
+    if (this.on) return;
+    const token = this.gotoWatch = {}, since = Date.now();
+    cx.spawn(async (cx) => {
+      while (this.gotoWatch === token) {
+        try {
+          token.pending = watchFolder(dirname(GOTO));
+          // Any change there: the watcher may name the folder by its real path, not appHome's link.
+          await token.pending;
+          if (this.gotoWatch !== token) continue;
+          const ask = JSON.parse(await readTextFile(GOTO) ?? "null");
+          if (!ask || ask.at <= (this.gotoAt ?? since) || !samePath(ask.file, this.file)) continue;
+          this.gotoAt = ask.at;
+          if (this.state) this.viewer?.goTo?.(this.state, ask.line);
+          cx.notify();
+        } catch {}
+      }
+    });
   }
 
   env() {
@@ -56,6 +82,7 @@ export class Preview {
         this.release();
         this.state = state;
         viewer.start?.(state, env, cx);
+        if (this.line && !reload) { viewer.goTo?.(state, this.line); this.line = null; }
       } catch (e) {
         // A failed reload (the file mid-write, say) keeps what is shown, unsaved edits included.
         if (this.loading === loading && !(reload && this.state)) { this.release(); this.error = String(e?.message ?? e); }
@@ -129,6 +156,7 @@ export class Preview {
   // Closing the tab keeps unsaved edits: they are written unless the file changed on disk.
   close() {
     this.watching?.pending?.cancel(); this.watching = null;
+    this.gotoWatch?.pending?.cancel(); this.gotoWatch = null;
     const editor = this.state?.editor, doc = docOf(editor);
     const saving = doc?.dirty && doc.external == null ? save(editor).catch(() => null) : null;
     return saving ? saving.finally(() => this.release()) : this.release();

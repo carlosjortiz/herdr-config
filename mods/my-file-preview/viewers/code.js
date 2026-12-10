@@ -1,7 +1,7 @@
 // Any text file: editable source with syntax colors and line numbers. A file cut to its
 // head (too long) or on another machine stays read-only.
 import { languageOf } from "../kinds.js";
-import { readLongText, codeState, codeView, carryEditor } from "./text.js";
+import { readLongText, codeState, codeView, carryEditor, goToLine } from "./text.js";
 import { wrapButton } from "./controls.js";
 
 export default {
@@ -11,6 +11,7 @@ export default {
     const editor = carryEditor(previous, text, disk) ?? codeState(text, language, cut || env.on ? null : { file, disk });
     return { text, language, editor };
   },
+  goTo: (state, line) => goToLine(state.editor, line),
   toolbar: (state) => wrapButton(state),
   render: (state) => codeView(state.editor),
   release: (state) => state.editor?.release(),

@@ -3,6 +3,7 @@
 //   load(file, env, previous)  -> Promise<state>   read the file; throw to show an error.
 //                              previous: the state before the file changed on disk, to keep Raw, zoom…
 //   start?(state, env, cx)     after load: background work (cx.spawn), e.g. more PDF pages
+//   goTo?(state, line)         shows line `line` (1-based): a `file:line` link asked for it
 //   toolbar?(state, env)       -> element           controls in the header, right side
 //   render(state, env)         -> element           the body; fills the rest of the pane
 //   release?(state)            the preview closed or moved to another file

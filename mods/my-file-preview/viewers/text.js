@@ -58,6 +58,19 @@ export const wraps = (editor) => wrapped.get(editor) ?? false;
 const docs = new WeakMap();
 export const docOf = (editor) => (editor && docs.get(editor)) || null;
 
+/** Selects line `line` (1-based) of `editor`, which moves its view there; past the end, the last line. */
+export function goToLine(editor, line) {
+  const text = editor.value();
+  let start = 0;
+  for (let n = 1; n < line; n++) {
+    const next = text.indexOf("\n", start);
+    if (next < 0) break;
+    start = next + 1;
+  }
+  const end = text.indexOf("\n", start);
+  editor.set_selected_range({ start, end: end < 0 ? text.length : end });
+}
+
 function track(doc, editor, disk) {
   Object.assign(doc, { disk, bom: disk.startsWith(BOM), crlf: disk.includes("\r\n"), text: editor.value(), dirty: false, external: null });
 }
