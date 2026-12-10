@@ -9,7 +9,15 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+
+// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
+// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
+// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
+const mainFree = () => {
+  const seen = new Set(shared("main.seen") ?? []);
+  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
+};
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
@@ -269,7 +277,8 @@ export default class Anchor extends View {
     if (!k || k.for !== place(s)) return [];
     const byTerminal = new Map(k.agents.filter((x) => x.terminal).map((x) => [x.terminal, x]));
     const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    return agents().filter((a) => byTerminal.has(a.address) || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
+    const free = mainFree();
+    return agents().map((a) => ({ ...a, status: (a.status === "working" && free.get(a.address)) || a.status })).filter((a) => byTerminal.has(a.address) || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
       .map((a) => {
         const entry = byTerminal.get(a.address) ?? null;
         return { agent: a, pane: paneOf.get(a.address) ?? null, entry, stage: entry?.stage ?? "backlog" };

@@ -26,4 +26,5 @@
   gets a parse error. Open a fresh tab with the right `argv` instead of typing into that one.
 - Claude Code reports `working` while only its in-process sub-agents run. Hooks in `~/.claude/settings.json`
   (`Stop` -> `scripts/claude-main.mjs free`; `UserPromptSubmit`, `SessionStart` -> `busy`) label the terminal
-  `main=free`; `my-agents` (`mainFree`) shows `working` + that label as done. Other mods still show the raw status.
+  `main=free`; `working` + that label reads done, then idle once looked at (`my-agents` lists those in shared
+  `main.seen`). `my-pane`, `my-tabs`, `my-spaces` and `space-anchor` each carry a copy of the rule: change them together.

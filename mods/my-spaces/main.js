@@ -7,7 +7,23 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
+import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
+
+// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
+// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
+// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
+const mainFree = () => {
+  const seen = new Set(shared("main.seen") ?? []);
+  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
+};
+const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
+// A working tab's or space's status again, as the core ranks it, from its agents' corrected ones.
+function settled(status, mine) {
+  if (status !== "working") return status;
+  const free = mainFree();
+  return agents().filter(mine).map((a) => (a.status === "working" && free.get(a.address)) || a.status)
+    .reduce((top, s) => (URGENCY[s] > (URGENCY[top] ?? 0) ? s : top), null) ?? status;
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -670,7 +686,7 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(kind === "worktree" ? treeColor(w.status, t) : t.dim)))
+          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(kind === "worktree" ? treeColor(settled(w.status, (a) => a.space === w.id), t) : t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
             .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
@@ -704,7 +720,7 @@ export default class Spaces extends View {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(div().absolute().right(5).text_color(tone(t, settled(w.status, (a) => a.space === w.id))).child(glyph(settled(w.status, (a) => a.space === w.id)))));
   }
 
   // The scroll requests that center a group, or none when it's all on screen. A group taller

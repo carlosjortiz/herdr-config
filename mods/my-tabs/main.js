@@ -1,8 +1,24 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, agents, terminals, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
+
+// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
+// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
+// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
+const mainFree = () => {
+  const seen = new Set(shared("main.seen") ?? []);
+  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
+};
+const URGENCY = { blocked: 4, done: 3, working: 2, idle: 1 };
+// A working tab's or space's status again, as the core ranks it, from its agents' corrected ones.
+function settled(status, mine) {
+  if (status !== "working") return status;
+  const free = mainFree();
+  return agents().filter(mine).map((a) => (a.status === "working" && free.get(a.address)) || a.status)
+    .reduce((top, s) => (URGENCY[s] > (URGENCY[top] ?? 0) ? s : top), null) ?? status;
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -132,6 +148,7 @@ export default class Tabs extends View {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
       const program = lead?.program;
       const name = label(c, lead);
+      const status = settled(c.status, (a) => a.tab === c.id);
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
@@ -148,8 +165,8 @@ export default class Tabs extends View {
         .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        .when(status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(status === "blocked" || status === "done", el => el.child(div().size(6).rounded(3).bg(t[status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();

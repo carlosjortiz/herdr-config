@@ -6,7 +6,15 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, spaces, shared } from "herdr";
+import { panes, terminals, props, run, theme, home, layout, spaces, shared } from "herdr";
+
+// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
+// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
+// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
+const mainFree = () => {
+  const seen = new Set(shared("main.seen") ?? []);
+  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
+};
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -87,7 +95,7 @@ export default class Pane extends View {
     const preview = p.mod === "my-file-preview" ? previewTitle(p.pane) : null;
     const name = preview?.name || p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || tabName || p.title || p.program?.name || "shell";
     const pic = icon(p.program, 14, t.dim);
-    const st = p.status;
+    const st = (p.status === "working" && mainFree().get(p.terminal)) || p.status;
     const pane = p.pane;
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
