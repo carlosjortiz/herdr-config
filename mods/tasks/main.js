@@ -136,7 +136,7 @@ export default class Tasks extends View {
       if (status === "done") return icon("check", t.done);
       if (status === "failed") return icon("cross", t.ansi1);
       if (status === "blocked") return icon("wait", t.blocked);
-      if (status === "in_progress") return working ? icon(null, t.working, true) : icon("dot", t.working);
+      if (status === "in_progress") return working ? icon(null, t.working, true) : icon("ring", t.working);
       return icon("circle", t.dim);
     };
 
