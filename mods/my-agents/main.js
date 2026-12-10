@@ -116,6 +116,9 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     // Idle or done ones you marked to review later: they sit in Later until they work again or you clear them.
     this.flagged = new Set(JSON.parse(localStorage.getItem("flagged") ?? "[]"));
+    // Each one's state as herdr last gave it, and the done ones you opened: they stay done until you look elsewhere.
+    this.seen = new Map();
+    this.held = new Set();
     // Each shell's screen state, and the ones that finished while you looked elsewhere.
     this.screens = new Map();
     this.finished = new Set();
@@ -304,6 +307,17 @@ export default class Agents extends View {
     localStorage.setItem("flagged", JSON.stringify([...this.flagged]));
   }
 
+  // Opening a done one makes herdr call it idle at once; it reads done until focus moves on or it works again.
+  holdDone(list) {
+    return list.map((a) => {
+      const was = this.seen.get(a.address);
+      this.seen.set(a.address, a.status);
+      if (!a.focused || a.status !== "idle") this.held.delete(a.address);
+      else if (was === "done") this.held.add(a.address);
+      return this.held.has(a.address) ? { ...a, status: "done" } : a;
+    });
+  }
+
   // A mark stays until the agent or shell works again (you answered it) or its terminal is gone.
   applyFlags(list, all) {
     const live = new Set(all.map((x) => x.address));
@@ -340,9 +354,9 @@ export default class Agents extends View {
     const isAgents = view.id === "agents";
     const sort = sortOf(view.id);
     const all = terminals();
-    let list = this.applyFlags(isAgents ? agents() : this.shells(), all);
+    let list = this.applyFlags(this.holdDone(isAgents ? agents() : this.shells()), all);
     // The view you aren't looking at gets a dot when something there waits for you.
-    const waiting = this.applyFlags(isAgents ? this.shells() : agents(), all).some((a) => a.status === "done" || a.status === "blocked");
+    const waiting = this.applyFlags(this.holdDone(isAgents ? this.shells() : agents()), all).some((a) => a.status === "done" || a.status === "blocked");
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.migratePins(all);
     const shown = focused()?.agent;
