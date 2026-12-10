@@ -14,6 +14,8 @@ const KNOWN = "new-menu.agents";
 // The Tasks panel's source: `board view` lists the Claude sessions of a folder.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const RECENT = 5;
+// board lists Claude Code sessions only, and they resume with it.
+const SESSION_AGENT = "claude";
 
 // Lowercase without accents, so "pagina" finds "Página".
 const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -104,7 +106,7 @@ export default class Anchor extends View {
     this.sessionsFor = null;
     this.sessionsAt = 0;
     if (checking()) return;
-    this.input = InputState.new({ placeholder: "Search sessions…" });
+    this.input = InputState.new({ placeholder: "Search recent sessions…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
     this.refreshRepo(cx);
@@ -181,7 +183,7 @@ export default class Anchor extends View {
     const s = this.space();
     if (!s) return;
     const name = (x.name ?? "session").slice(0, 40);
-    run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: "claude", args: ["--resume", x.id], folder: place(s), name } });
+    run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: SESSION_AGENT, args: ["--resume", x.id], folder: place(s), name } });
   }
 
   // A search box over the folder's closed sessions; Enter resumes the first row.
@@ -189,9 +191,10 @@ export default class Anchor extends View {
     if (s.machine || this.sessionsFor !== place(s) || !this.closed.length || !this.input) return null;
     const now = Date.now();
     const rows = this.shown();
+    const kind = (shared(KNOWN)?.[""] ?? []).find((a) => a.key === SESSION_AGENT);
     const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.resume(x))
-      .child(svg("mods/tasks/icons/diamond.svg").size(12).flex_none().text_color(t.dim))
+      .child(agentIcon(kind ?? { icon: `icons/${SESSION_AGENT}.svg` }, t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
