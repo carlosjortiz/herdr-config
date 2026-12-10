@@ -1,12 +1,14 @@
 // A space's anchor tab: a mod pane, so a program exiting, a lost core terminal or a
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
-// close it. It also lists the folder's closed sessions to resume: the five most recent, or the five
-// that best match a search. Props: { space }.
+// close it. On top, a kanban of the agents open in the space's place (the folder and what is inside it,
+// as the Tasks panel's To do box counts it), each in the column `board agents` gives from its tasks.
+// Below, the folder's closed sessions to resume: the five most recent, or the five that best match a
+// search. Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
+import { spaces, panes, agents, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
@@ -16,6 +18,13 @@ const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const RECENT = 5;
 // board lists Claude Code sessions only, and they resume with it.
 const SESSION_AGENT = "claude";
+// The kanban's columns, in order, by the stage `board agents` gives each agent.
+const COLUMNS = [["backlog", "Backlog"], ["todo", "To do"], ["progress", "In progress"], ["review", "In review"], ["done", "Done"]];
+const KANBAN_EVERY = 4000;
+
+// One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
+const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+const under = (p, root) => { const a = norm(p), r = norm(root); return r !== "" && (a === r || a.startsWith(r + "\\")); };
 
 // Lowercase without accents, so "pagina" finds "Página".
 const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -110,7 +119,11 @@ export default class Anchor extends View {
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
     this.refreshRepo(cx);
-    cx.timer.every(3000, (cx) => this.refreshRepo(cx));
+    cx.timer.every(3000, (cx) => {
+      this.refreshRepo(cx);
+      const s = this.space();
+      if (s) this.refreshKanban(s, cx);
+    });
     const space = this.space();
     const where = space?.machine ?? "";
     if (shared(KNOWN)?.[where]) return;
@@ -170,6 +183,88 @@ export default class Anchor extends View {
     });
   }
 
+  // board agents runs while the anchor shows, at most every 4 s; this computer's spaces only.
+  refreshKanban(s, cx) {
+    const key = s.machine ? null : place(s);
+    if (!key || this.kanbanBusy || checking()) return;
+    if (key === this.kanban?.for && Date.now() - this.kanban.at < KANBAN_EVERY) return;
+    this.kanbanBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [BOARD, "agents", "--cwd", key], { timeout: 20000 });
+        if (r.code === 0) this.kanban = { ...JSON.parse(r.stdout), for: key, at: Date.now() };
+        else console.log(`space-anchor: board agents failed: ${r.stderr}`);
+      } catch (e) {
+        console.log(`space-anchor: board agents failed: ${e}`);
+      } finally {
+        this.kanbanBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // Herdr's open agents inside the place (by their pane's folder, or because board places their
+  // session there, as for a worktree kept elsewhere), each with its board entry and column.
+  cards(s) {
+    const k = this.kanban;
+    if (!k || k.for !== place(s)) return [];
+    const byTerminal = new Map(k.agents.filter((x) => x.terminal).map((x) => [x.terminal, x]));
+    const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    return agents().filter((a) => byTerminal.has(a.address) || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
+      .map((a) => {
+        const entry = byTerminal.get(a.address) ?? null;
+        return { agent: a, pane: paneOf.get(a.address) ?? null, entry, stage: entry?.stage ?? "backlog" };
+      })
+      .sort((x, y) => y.agent.seq - x.agent.seq);
+  }
+
+  card(t, c, root) {
+    const { agent: a, pane: p, entry: e } = c;
+    const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
+    const name = e?.name || p?.name || named(a.tab_name) || a.title || a.program?.name || a.address;
+    const cwd = p?.cwd || e?.cwd;
+    // A folder inside the place reads relative to it; the place itself by its name.
+    const clean = (cwd ?? "").replace(/[\\/]+$/, "");
+    const folder = !cwd || !under(cwd, root) ? shortFolder(cwd) : clean.slice(norm(root).length + 1) || clean.split(/[\\/]/).pop();
+    const mark = a.status === "working" ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
+      : a.status === "blocked" ? svg("mods/tasks/icons/wait.svg").size(12).flex_none().text_color(t.blocked)
+      : a.status === "done" ? svg("mods/tasks/icons/check.svg").size(12).flex_none().text_color(t.done) : null;
+    const task = e?.task;
+    const work = task ? `${task.id} ${task.title}` : e?.goal || (e ? "No tasks yet" : "No board");
+    return v_flex().id(`anchor-card-${a.address}`).p(9).gap(5).rounded(8).border(1).border_color(t.border).bg(t.raised)
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: a.address }))
+      .child(h_flex().gap(7).items_center().min_w(0)
+        .when(Boolean(a.program?.icon), (el) => el.child(agentIcon(a.program, t.muted)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
+        .when(Boolean(mark), (el) => el.child(mark)))
+      .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none())
+        .child(div().min_w(0).truncate().child(folder))
+        .when(Boolean(p?.branch), (el) => el
+          .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())
+          .child(div().flex_none().max_w(110).truncate().child(p.branch))))
+      .child(h_flex().gap(6).items_center().min_w(0).text_size(11)
+        .when(Boolean(e?.total), (el) => el.child(div().flex_none().text_color(t.muted).child(`${e.done}/${e.total}`)))
+        .child(div().flex_1().min_w(0).truncate()
+          .text_color(task?.status === "blocked" ? t.blocked : task ? t.foreground : t.dim).child(work)));
+  }
+
+  kanbanView(t, s) {
+    const cards = this.cards(s);
+    const root = this.kanban?.scope?.node ?? norm(place(s));
+    const column = ([key, title]) => {
+      const mine = cards.filter((c) => c.stage === key);
+      return v_flex().id(`anchor-col-${key}`).flex_1().min_w(0).min_h(0).rounded(10).border(1).border_color(t.border).overflow_hidden()
+        .child(h_flex().h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+          .child(div().flex_none().font_semibold().text_size(12).text_color(t.foreground).child(title))
+          .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
+        .child(div().flex_1().min_h(0).relative()
+          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().p(6).gap(6).children(mine.map((c) => this.card(t, c, root))))
+          .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0()));
+    };
+    return h_flex().id("anchor-kanban").flex_1().min_h(0).w_full().px(14).gap(8).items_stretch().children(COLUMNS.map(column));
+  }
+
   // The five most recent closed sessions, or with a query the five best matches (newest first on a tie).
   shown() {
     const q = this.query.trim();
@@ -198,7 +293,7 @@ export default class Anchor extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
-    return v_flex().w(460).max_w_full().mt(10).p(6).gap(1).rounded(10).border(1).border_color(t.border).bg(t.raised)
+    return v_flex().w(460).max_w_full().p(6).gap(1).rounded(10).border(1).border_color(t.border).bg(t.raised)
       .child(h_flex().h(30).mb(4).px(8).gap(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
@@ -234,7 +329,7 @@ export default class Anchor extends View {
     const path = (p) => div().min_w(0).truncate().text_color(t.muted).child(shortFolder(p));
     // git answers for the place it was asked about; a stale answer is not shown.
     const wt = this.repoFor === this.repoKey(s) ? this.repo.worktree : null;
-    return v_flex().gap(6).items_center().max_w(620).px(16).text_size(12)
+    return v_flex().flex_1().min_w(0).gap(4).text_size(12)
       .child(row("anchor-path", "mods/workspace-chrome/folder.svg", path(wt ? this.repo.main : place(s))))
       .when(Boolean(wt), (el) => el.child(row("anchor-worktree", "mods/workspace-chrome/git-branch.svg",
         div().flex_none().font_medium().text_color(t.foreground).child(wt.name),
@@ -247,26 +342,30 @@ export default class Anchor extends View {
     const s = this.space();
     if (!s) return div().size_full().bg(t.background);
     this.refreshSessions(s, cx);
+    this.refreshKanban(s, cx);
     const recent = this.recent(t, s);
     const here = place(s);
     const folder = here ? { folder: here } : {};
     const lineage = this.lineage(t, s);
-    const agents = (shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent);
+    const launchers = (shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent);
     const button = (id, icon, label, onClick) =>
       h_flex().id(id).h(30).px(12).gap(7).items_center().rounded(7).border(1).border_color(t.border)
         .bg(t.raised).text_size(12.5).text_color(t.foreground).hover((st) => st.bg(t.hover))
         .on_click(onClick).when(Boolean(icon), (el) => el.child(icon)).child(label);
-    return v_flex().size_full().items_center().justify_center().gap(12).bg(t.background)
-      .child(svg("mods/space-anchor/anchor.svg").size(26).text_color(t.dim))
-      .child(v_flex().gap(4).items_center()
-        .when(Boolean(lineage), (el) => el.child(lineage))
-        .child(div().text_size(18).font_semibold().text_color(t.foreground).child(s.name)))
-      .child(this.location(t, s))
-      .child(h_flex().flex_wrap().justify_center().gap(8).pt(6).max_w(560)
-        .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
-          () => run("tab.new", { space: s.id, ...folder })))
-        .children(agents.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
-          () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder })))))
-      .when(Boolean(recent), (el) => el.child(recent));
+    // One header line (anchor, name, where, launchers), the kanban, then the closed sessions.
+    return v_flex().size_full().gap(12).pb(12).bg(t.background)
+      .child(h_flex().id("anchor-head").flex_none().w_full().px(16).py(10).gap(14).items_center().border_b(1).border_color(t.border)
+        .child(svg("mods/space-anchor/anchor.svg").size(20).flex_none().text_color(t.dim))
+        .child(v_flex().flex_none().max_w(280).gap(2)
+          .when(Boolean(lineage), (el) => el.child(lineage))
+          .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(s.name)))
+        .child(this.location(t, s))
+        .child(h_flex().flex_none().gap(8)
+          .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
+            () => run("tab.new", { space: s.id, ...folder })))
+          .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
+            () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
+      .child(s.machine ? div().flex_1() : this.kanbanView(t, s))
+      .when(Boolean(recent), (el) => el.child(h_flex().flex_none().justify_center().child(recent)));
   }
 }
