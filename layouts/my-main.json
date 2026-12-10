@@ -188,6 +188,7 @@
     12,
     16
   ],
+  "toast": "my-toast",
   "link_handlers": [
     "my-file-preview"
   ]
