@@ -360,7 +360,7 @@ export default class Anchor extends View {
     const empty = s.machine ? "Sessions list on this computer only."
       : !loaded ? "Loading sessions…" : this.closed.length ? "No session matches." : "No closed sessions here yet.";
     const kind = (shared(KNOWN)?.[""] ?? []).find((a) => a.key === SESSION_AGENT);
-    const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).px(8).gap(8).items_center().rounded(6)
+    const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).flex_none().px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.resume(x))
       .child(agentIcon(kind ?? { icon: `icons/${SESSION_AGENT}.svg` }, t.muted))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
@@ -377,8 +377,8 @@ export default class Anchor extends View {
         .child(kbd(t, this.typing ? "Esc" : "F"))))
       .child(rows.length
         ? div().flex_1().min_h(0).relative()
-          .child(v_flex().id("anchor-sessions").absolute().inset_0().overflow_y_scroll().gap(1).children(rows.map(row)))
-          .child(Scrollbar.vertical("anchor-sessions").absolute().inset_0())
+          .child(v_flex().id("anchor-sessions").absolute().inset_0().pr(12).overflow_y_scroll().gap(1).children(rows.map(row)))
+          .child(Scrollbar.vertical("anchor-sessions").mode("always").absolute().inset_0())
         : div().flex_1().px(8).py(6).text_size(12).text_color(t.dim).child(empty))
       .child(div().px(8).text_size(11).text_color(t.dim).child("Enter resumes the first"));
   }
