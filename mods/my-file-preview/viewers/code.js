@@ -11,7 +11,7 @@ export default {
     const editor = carryEditor(previous, text, disk) ?? codeState(text, language, cut || env.on ? null : { file, disk });
     return { text, language, editor };
   },
-  goTo: (state, line) => goToLine(state.editor, line),
+  goTo: (state, line, env, cx) => goToLine(state.editor, line, env.size.height, cx),
   toolbar: (state) => wrapButton(state),
   render: (state) => codeView(state.editor),
   release: (state) => state.editor?.release(),

@@ -45,7 +45,7 @@ export class Preview {
           const ask = JSON.parse(await readTextFile(GOTO) ?? "null");
           if (!ask || ask.at <= (this.gotoAt ?? since) || !samePath(ask.file, this.file)) continue;
           this.gotoAt = ask.at;
-          if (this.state) this.viewer?.goTo?.(this.state, ask.line);
+          if (this.state) this.viewer?.goTo?.(this.state, ask.line, this.env(), cx);
           cx.notify();
         } catch {}
       }
@@ -82,7 +82,7 @@ export class Preview {
         this.release();
         this.state = state;
         viewer.start?.(state, env, cx);
-        if (this.line && !reload) { viewer.goTo?.(state, this.line); this.line = null; }
+        if (this.line && !reload) { viewer.goTo?.(state, this.line, env, cx); this.line = null; }
       } catch (e) {
         // A failed reload (the file mid-write, say) keeps what is shown, unsaved edits included.
         if (this.loading === loading && !(reload && this.state)) { this.release(); this.error = String(e?.message ?? e); }

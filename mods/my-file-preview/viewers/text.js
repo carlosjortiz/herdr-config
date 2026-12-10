@@ -56,19 +56,34 @@ export const wraps = (editor) => wrapped.get(editor) ?? false;
 //   dirty     edits not saved yet
 //   external  the file's new content when it changed on disk under unsaved edits
 const docs = new WeakMap();
+const NL = String.fromCharCode(10);
 export const docOf = (editor) => (editor && docs.get(editor)) || null;
 
-/** Selects line `line` (1-based) of `editor`, which moves its view there; past the end, the last line. */
-export function goToLine(editor, line) {
-  const text = editor.value();
+/** The UTF-16 range of line `line` (1-based) of `text`; past the end, its last line. */
+function lineRange(text, line) {
   let start = 0;
   for (let n = 1; n < line; n++) {
-    const next = text.indexOf("\n", start);
+    const next = text.indexOf(NL, start);
     if (next < 0) break;
     start = next + 1;
   }
-  const end = text.indexOf("\n", start);
-  editor.set_selected_range({ start, end: end < 0 ? text.length : end });
+  const end = text.indexOf(NL, start);
+  return { start, end: end < 0 ? text.length : end };
+}
+
+/**
+ * Selects line `line` (1-based) of `editor` and shows it in the top quarter of a view `height` px
+ * tall. The editor scrolls only as far as a selection needs, so a line below the view would land
+ * on its bottom row: a line further down is selected first, and the line itself a frame later.
+ */
+export function goToLine(editor, line, height, cx) {
+  const text = editor.value(), rows = Math.max(1, Math.floor(height / ((settings().font_size ?? 13) * 1.65)));
+  editor.set_selected_range(lineRange(text, line + rows - 1 - Math.floor(rows / 4)));
+  cx.spawn(async (cx) => {
+    await cx.sleep(30);
+    editor.set_selected_range(lineRange(text, line));
+    cx.notify();
+  });
 }
 
 function track(doc, editor, disk) {
