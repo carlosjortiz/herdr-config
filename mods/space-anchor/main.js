@@ -283,7 +283,7 @@ export default class Anchor extends View {
   }
 
   // A search box over the folder's closed sessions; Enter resumes the first row. The list keeps the
-  // height of five rows however many there are, so the kanban below never moves.
+  // height of five rows however many there are, so the cards keep their height.
   recent(t, s) {
     if (s.machine || this.sessionsFor !== place(s) || !this.input) return null;
     const now = Date.now();
@@ -295,11 +295,10 @@ export default class Anchor extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
-    return v_flex().w(460).max_w_full().p(6).gap(1).rounded(10).border(1).border_color(t.border).bg(t.raised)
+    return v_flex().gap(1)
       .child(h_flex().h(30).mb(4).px(8).gap(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`)))
+        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
       .child(v_flex().h(RECENT * 30 + (RECENT - 1)).gap(1).children(rows.map(row))
         .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
           .child(this.closed.length ? "No session matches." : "No closed sessions here yet."))));
@@ -324,23 +323,23 @@ export default class Anchor extends View {
     return h_flex().gap(6).items_center().text_size(12).children(crumbs);
   }
 
-  // Where the space is, on one line under its name: the repo by name (outside a repo, the
-  // folder), the branch, and a mark for a linked worktree. Full paths are tooltips.
+  // Where the space is, a line each: the repo by name (outside a repo, the folder), the branch, and
+  // for a linked worktree its folder. Full paths are tooltips.
   location(t, s) {
     // git answers for the place it was asked about; a stale answer is not shown.
     const repo = this.repoFor === this.repoKey(s) ? this.repo : null;
     const branch = s.branch ?? repo?.branch;
-    const chip = (id, icon, label, tip, color) => h_flex().id(id).gap(5).items_center().min_w(0)
-      .child(svg(icon).size(12).flex_none().text_color(t.dim))
+    const row = (id, icon, label, tip, color) => h_flex().id(id).gap(7).items_center().min_w(0)
+      .child(svg(icon).size(13).flex_none().text_color(t.dim))
       .child(div().min_w(0).truncate().text_color(color).child(label))
       .when(Boolean(tip), (el) => el.tooltip(tip));
-    return h_flex().min_w(0).gap(14).items_center().text_size(12)
+    return v_flex().min_w(0).gap(6).text_size(12)
       .child(repo
-        ? chip("anchor-path", "mods/workspace-chrome/folder.svg", repo.root.split(/[\\/]/).pop(), shortFolder(repo.root), t.muted).flex_none()
-        : chip("anchor-path", "mods/workspace-chrome/folder.svg", shortFolder(place(s)), null, t.muted))
-      .when(Boolean(branch), (el) => el.child(chip("anchor-branch", "mods/workspace-chrome/git-branch.svg", branch, null, t.foreground)))
+        ? row("anchor-path", "mods/workspace-chrome/folder.svg", repo.root.split(/[\\/]/).pop(), shortFolder(repo.root), t.muted)
+        : row("anchor-path", "mods/workspace-chrome/folder.svg", shortFolder(place(s)), null, t.muted))
+      .when(Boolean(branch), (el) => el.child(row("anchor-branch", "mods/workspace-chrome/git-branch.svg", branch, branch, t.foreground)))
       .when(Boolean(repo?.worktree), (el) => el.child(
-        chip("anchor-worktree", "mods/workspace-chrome/git-compare.svg", "worktree", shortFolder(repo.worktree), t.muted).flex_none()));
+        row("anchor-worktree", "mods/workspace-chrome/git-compare.svg", repo.worktree.split(/[\\/]/).pop(), shortFolder(repo.worktree), t.muted)));
   }
 
   render(cx) {
@@ -354,26 +353,33 @@ export default class Anchor extends View {
     const folder = here ? { folder: here } : {};
     const lineage = this.lineage(t, s);
     const launchers = (shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent);
-    // A launcher is its icon; its name is the tooltip.
+    const card = (id, icon, title, note, ...body) => v_flex().id(id).flex_1().min_w(0).p(12).gap(10)
+      .rounded(10).border(1).border_color(t.border).bg(t.raised)
+      .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
+        .child(svg(icon).size(12).flex_none())
+        .child(div().flex_1().font_semibold().child(title))
+        .when(Boolean(note), (el) => el.child(div().flex_none().child(note))))
+      .children(body);
     const button = (id, icon, label, onClick) =>
-      h_flex().id(id).size(30).flex_none().items_center().justify_center().rounded(7).border(1).border_color(t.border)
-        .bg(t.raised).text_size(12).text_color(t.foreground).hover((st) => st.bg(t.hover))
-        .on_click(onClick).tooltip(label).child(icon ?? label.slice(0, 2));
-    // The header (anchor; parents, name and where it is; launchers), the closed sessions, then the
-    // kanban, which takes the rest of the height and scrolls.
-    return v_flex().size_full().gap(12).pb(12).bg(t.background)
-      .child(h_flex().id("anchor-head").flex_none().w_full().px(16).py(10).gap(14).items_center().border_b(1).border_color(t.border)
-        .child(svg("mods/space-anchor/anchor.svg").size(20).flex_none().text_color(t.dim))
-        .child(v_flex().flex_1().min_w(0).gap(4)
-          .when(Boolean(lineage), (el) => el.child(lineage))
-          .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(s.name))
-          .child(this.location(t, s)))
-        .child(h_flex().flex_none().gap(6)
-          .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
-            () => run("tab.new", { space: s.id, ...folder })))
-          .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
-            () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
-      .when(Boolean(recent), (el) => el.child(h_flex().flex_none().justify_center().child(recent)))
+      h_flex().id(id).h(32).px(12).gap(8).items_center().rounded(7).border(1).border_color(t.border)
+        .bg(t.background).text_size(12.5).text_color(t.foreground).hover((st) => st.bg(t.hover))
+        .on_click(onClick).when(Boolean(icon), (el) => el.child(icon)).child(label);
+    // Three cards (where the space is, a new agent, a closed session to resume), then the kanban,
+    // which takes the rest of the height and scrolls.
+    return v_flex().size_full().gap(12).py(12).bg(t.background)
+      .child(h_flex().id("anchor-head").flex_none().w_full().px(14).gap(8).items_stretch()
+        .child(card("anchor-space", "mods/space-anchor/anchor.svg", "Space", null,
+          ...(lineage ? [lineage] : []),
+          div().id("anchor-name").truncate().text_size(15).font_semibold().text_color(t.foreground).tooltip(s.name).child(s.name),
+          this.location(t, s)))
+        .child(card("anchor-new", "mods/workspace-chrome/plus.svg", "New", null,
+          h_flex().flex_wrap().gap(8)
+            .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
+              () => run("tab.new", { space: s.id, ...folder })))
+            .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
+              () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
+        .child(card("anchor-resume", "mods/workspace-chrome/clock.svg", "Resume", recent ? `${this.closed.length} closed` : null,
+          recent ?? div().text_size(12).text_color(t.dim).child(s.machine ? "Sessions list on this computer only." : "Loading sessions…"))))
       .child(s.machine ? div().flex_1() : this.kanbanView(t, s));
   }
 }
