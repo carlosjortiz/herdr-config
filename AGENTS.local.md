@@ -24,3 +24,6 @@
 - `hc send` to a terminal whose status app is `claude-code` arrives as an `<hc from=...>` message, not typed
   text, even after Claude has exited there: slash commands like `/exit` never run, and the shell left behind
   gets a parse error. Open a fresh tab with the right `argv` instead of typing into that one.
+- Claude Code reports `working` while only its in-process sub-agents run. Hooks in `~/.claude/settings.json`
+  (`Stop` -> `scripts/claude-main.mjs free`; `UserPromptSubmit`, `SessionStart` -> `busy`) label the terminal
+  `main=free`; `my-agents` (`mainFree`) shows `working` + that label as done. Other mods still show the raw status.

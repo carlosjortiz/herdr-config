@@ -119,6 +119,7 @@ export default class Agents extends View {
     // Each one's state as herdr last gave it, and the done ones you opened: they stay done until you look elsewhere.
     this.seen = new Map();
     this.held = new Set();
+    this.freeSeen = new Set();
     // Each shell's screen state, and the ones that finished while you looked elsewhere.
     this.screens = new Map();
     this.finished = new Set();
@@ -318,6 +319,20 @@ export default class Agents extends View {
     });
   }
 
+  // Claude Code reports working while only its in-process sub-agents run. Its Stop hook
+  // (scripts/claude-main.mjs) labels the terminal main=free: that reads done, then idle
+  // once you've looked at it.
+  mainFree(list, all) {
+    const free = new Set(all.filter((x) => x.labels?.main === "free").map((x) => x.address));
+    for (const k of [...this.freeSeen]) if (!free.has(k)) this.freeSeen.delete(k);
+    return list.map((a) => {
+      if (a.status !== "working" || !free.has(a.address)) return a;
+      const seen = this.freeSeen.has(a.address);
+      if (a.focused) this.freeSeen.add(a.address);
+      return { ...a, status: seen ? "idle" : "done" };
+    });
+  }
+
   // A done parent whose sub-agent still works isn't finished: it reads idle, and the
   // sub-agent's state places it.
   awaitKids(list, all) {
@@ -363,7 +378,7 @@ export default class Agents extends View {
     const sort = sortOf(view.id);
     const all = terminals();
     const lists = {
-      agents: () => this.awaitKids(this.holdDone(agents()), all),
+      agents: () => this.awaitKids(this.holdDone(this.mainFree(agents(), all)), all),
       shells: () => this.holdDone(this.shells()),
     };
     let list = this.applyFlags(lists[view.id](), all);
