@@ -99,8 +99,6 @@ const key = () => JSON.stringify(location());
 // The icon color of each kind of change: new green, modified yellow, deleted red, a merge conflict purple.
 // It depends only on the kind, never on the numbers.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, U: (t) => t.ansi5 };
-// What an armed discard button stands for: "all" (the header's) or one file. A file named "all" stays apart.
-const armKey = (target) => target === "all" ? "all" : "file:" + target.path;
 
 // The changed files of a repository from its `git status --porcelain -z` output, with their line counts.
 async function changedFiles(root, on, statusOut) {
@@ -194,8 +192,8 @@ export default class Changes extends View {
     this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
     // Folders whose files are hidden: a click on a folder's row folds or unfolds it.
     this.folded = new Set();
-    // The file row under the pointer, and the discard button waiting for its second click ({ key, at }).
-    this.hovered = null; this.armed = null;
+    // The file row under the pointer: its discard button shows.
+    this.hovered = null;
     this.files = []; this.commits = []; this.commitsNote = null; this.message = ""; this.handle = cx.focus_handle();
     // The commit message: several lines. Amend is a tick box beside the buttons (only shown for now).
     this.input = TextareaState.new({ placeholder: "Commit message", rows: 4 });
@@ -230,8 +228,6 @@ export default class Changes extends View {
   }
 
   refreshIfDue(cx) {
-    // An armed discard waits 3 s for its second click.
-    if (this.armed && Date.now() - this.armed.at >= 3000) { this.armed = null; cx.notify(); }
     // The panel can be hidden behind another one: follow the focus here too, so the totals stay current.
     if (key() !== this.context?.key) { this.refresh(cx); return; }
     const active = window()?.active !== false, context = this.context;
@@ -280,7 +276,7 @@ export default class Changes extends View {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
       this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
-      this.loading = false; this.hovered = null; this.armed = null;
+      this.loading = false; this.hovered = null;
     }
     // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
     const context = this.context;
@@ -450,16 +446,14 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  // Discarding can't be undone: the first click arms the button, a second within 3 s runs it. A file
-  // goes back to HEAD, or away when HEAD lacks it; "all" goes back to HEAD and removes the untracked
-  // files, but never the ignored ones or nested repositories (no -x, no -ff). HEAD is read here:
+  // Discards on one click, and can't be undone. A file goes back to HEAD, or away when HEAD lacks
+  // it; "all" goes back to HEAD and removes the untracked files, but never the ignored ones or
+  // nested repositories (no -x, no -ff). HEAD is read here:
   // this.hasHead is false whenever every change is untracked, and rm -r . would then delete tracked files.
   discard(target, cx) {
     if (!this.root || this.busy || this.syncing || this.loading || this.context?.key !== key()) return;
-    const armed = armKey(target);
-    if (this.armed?.key !== armed || Date.now() - this.armed.at >= 3000) { this.armed = { key: armed, at: Date.now() }; cx.notify(); return; }
     const root = this.root, on = this.on, context = this.context;
-    this.armed = null; this.busy = true; this.note = null;
+    this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       const git = async (args) => {
         const r = await exec("git", ["--literal-pathspecs", ...args], { cwd: root, on });
@@ -492,14 +486,15 @@ export default class Changes extends View {
       .when(on, (e) => e.child(svg(state === "some" ? "mods/my-changes/icons/minus.svg" : "mods/my-changes/icons/check.svg").size(12).text_color(t.solid_foreground ?? t.background)));
   }
 
-  // The discard button of a file row (a trash can for a new file) or of the header; red while armed.
+  // The discard button of the header, or of a file row (a trash can for a new file). A row's button
+  // always takes its place, so the line counts stay put, and draws its icon only under the pointer.
   discardButton(target, t) {
-    const all = target === "all", fresh = !all && target.status === "A", armed = this.armed?.key === armKey(target);
+    const all = target === "all", fresh = !all && target.status === "A", shown = all || this.hovered === target.path;
     return div().id(all ? "discard-all" : "discard-" + target.path).w(20).h(20).flex_none().flex().items_center().justify_center().rounded(5)
-      .cursor_pointer().text_color(armed ? t.ansi1 : t.muted).hover((s) => armed ? s.bg(t.hover) : s.bg(t.hover).text_color(t.foreground))
-      .tooltip(armed ? "Click again to confirm" : all ? "Discard all changes" : fresh ? "Delete file" : "Discard changes")
+      .cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(all ? "Discard all changes" : fresh ? "Delete file" : "Discard changes")
       .on_click((_e, cx) => { cx.stop_propagation(); this.discard(target, cx); })
-      .child(svg(`mods/my-changes/icons/${fresh ? "trash" : "undo"}.svg`).size(13));
+      .when(shown, (e) => e.child(svg(`mods/my-changes/icons/${fresh ? "trash" : "undo"}.svg`).size(13)));
   }
 
   // A double-click on a file opens its diff in a window over the app, as a peek does; its Keep moves
@@ -533,7 +528,7 @@ export default class Changes extends View {
     old.watch?.pending?.cancel();
     this.context = { key: old.key, on: old.on, dirtyAt: 0, repos: old.repos, repo: path };
     this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
-    this.error = null; this.note = null; this.limited = false; this.loading = false; this.hovered = null; this.armed = null;
+    this.error = null; this.note = null; this.limited = false; this.loading = false; this.hovered = null;
     this.refresh(cx, true);
     cx.notify();
   }
@@ -768,16 +763,15 @@ export default class Changes extends View {
         if (folded) return [head];
         return [head, ...files.map((f) => h_flex().id(`change-${f.path}`).h(28).flex_none().pl(46).pr(8).gap(8).items_center().rounded(7)
           .hover((st) => st.bg(t.hover)).on_click((e) => { if (e.click_count === 2) this.openDiff(f); })
-          // Leaving the row disarms its discard button.
           .on_hover((on, cx) => {
             if (on) this.hovered = f.path;
-            else { if (this.hovered === f.path) this.hovered = null; if (this.armed?.key === armKey(f)) this.armed = null; }
+            else if (this.hovered === f.path) this.hovered = null;
             cx.notify();
           })
           .child(svg("mods/my-changes/icons/file.svg").size(14).flex_none().text_color(KIND[f.status](t)))
           .child(div().flex_1().min_w(0).truncate().when(f.status === "D", (e) => e.text_color(t.dim).line_through()).child(f.path.split("/").pop()))
           .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)))
-          .when(this.hovered === f.path || this.armed?.key === armKey(f), (e) => e.child(this.discardButton(f, t)))
+          .child(this.discardButton(f, t))
           .child(this.checkbox(`check-${f.path}`, pickState(picks[f.path]), (cx) => this.toggleFile(f.path, cx), t)))];
       })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
