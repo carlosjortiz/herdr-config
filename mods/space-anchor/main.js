@@ -87,17 +87,18 @@ async function git(args, cwd, on) {
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-// { worktree: null } for a plain folder or a repo's own checkout; for a linked
-// worktree, the main checkout's path plus the worktree's name and path.
+// null outside a repo; else the main checkout's path, the branch, and for a linked
+// worktree its own path.
 async function checkout(folder, on) {
   const top = await git(["rev-parse", "--show-toplevel"], folder, on);
+  if (!top) return null;
   const common = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], folder, on);
-  if (!top || !common || common === `${top}/.git`) return { worktree: null };
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], folder, on);
-  const main = common.replace(/\/\.git$/, "");
+  const linked = Boolean(common) && common !== `${top}/.git`;
   return {
-    main: nativePath(main),
-    worktree: { name: branch && branch !== "HEAD" ? branch : top.split("/").pop(), path: nativePath(top) },
+    root: nativePath(linked ? common.replace(/\/\.git$/, "") : top),
+    branch: branch && branch !== "HEAD" ? branch : null,
+    worktree: linked ? nativePath(top) : null,
   };
 }
 
@@ -108,7 +109,7 @@ function agentIcon(a, color) {
 
 export default class Anchor extends View {
   init(_props, cx) {
-    this.repo = { worktree: null };
+    this.repo = null;
     this.repoFor = null;
     this.closed = [];
     this.query = "";
@@ -152,9 +153,9 @@ export default class Anchor extends View {
     const key = this.repoKey(s);
     if (!key || key === this.repoFor) return;
     this.repoFor = key;
-    this.repo = { worktree: null };
+    this.repo = null;
     cx.spawn(async (cx) => {
-      const found = await checkout(place(s), s.machine).catch(() => ({ worktree: null }));
+      const found = await checkout(place(s), s.machine).catch(() => null);
       if (this.repoFor === key) this.repo = found;
       cx.notify();
     });
@@ -323,20 +324,23 @@ export default class Anchor extends View {
     return h_flex().gap(6).items_center().text_size(12).children(crumbs);
   }
 
-  // Where the space is now; for a worktree, the main checkout's path, then the
-  // worktree's name and path on a second line.
+  // Where the space is, on one line under its name: the repo by name (outside a repo, the
+  // folder), the branch, and a mark for a linked worktree. Full paths are tooltips.
   location(t, s) {
-    const row = (id, icon, ...parts) => h_flex().id(id).gap(7).items_center().min_w(0).max_w_full()
-      .child(svg(icon).size(13).flex_none().text_color(t.dim)).children(parts);
-    const path = (p) => div().min_w(0).truncate().text_color(t.muted).child(shortFolder(p));
     // git answers for the place it was asked about; a stale answer is not shown.
-    const wt = this.repoFor === this.repoKey(s) ? this.repo.worktree : null;
-    return v_flex().flex_1().min_w(0).gap(4).text_size(12)
-      .child(row("anchor-path", "mods/workspace-chrome/folder.svg", path(wt ? this.repo.main : place(s))))
-      .when(Boolean(wt), (el) => el.child(row("anchor-worktree", "mods/workspace-chrome/git-branch.svg",
-        div().flex_none().font_medium().text_color(t.foreground).child(wt.name),
-        div().flex_none().text_color(t.dim).child("·"),
-        path(wt.path))));
+    const repo = this.repoFor === this.repoKey(s) ? this.repo : null;
+    const branch = s.branch ?? repo?.branch;
+    const chip = (id, icon, label, tip, color) => h_flex().id(id).gap(5).items_center().min_w(0)
+      .child(svg(icon).size(12).flex_none().text_color(t.dim))
+      .child(div().min_w(0).truncate().text_color(color).child(label))
+      .when(Boolean(tip), (el) => el.tooltip(tip));
+    return h_flex().min_w(0).gap(14).items_center().text_size(12)
+      .child(repo
+        ? chip("anchor-path", "mods/workspace-chrome/folder.svg", repo.root.split(/[\\/]/).pop(), shortFolder(repo.root), t.muted).flex_none()
+        : chip("anchor-path", "mods/workspace-chrome/folder.svg", shortFolder(place(s)), null, t.muted))
+      .when(Boolean(branch), (el) => el.child(chip("anchor-branch", "mods/workspace-chrome/git-branch.svg", branch, null, t.foreground)))
+      .when(Boolean(repo?.worktree), (el) => el.child(
+        chip("anchor-worktree", "mods/workspace-chrome/git-compare.svg", "worktree", shortFolder(repo.worktree), t.muted).flex_none()));
   }
 
   render(cx) {
@@ -350,20 +354,21 @@ export default class Anchor extends View {
     const folder = here ? { folder: here } : {};
     const lineage = this.lineage(t, s);
     const launchers = (shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent);
+    // A launcher is its icon; its name is the tooltip.
     const button = (id, icon, label, onClick) =>
-      h_flex().id(id).h(30).px(12).gap(7).items_center().rounded(7).border(1).border_color(t.border)
-        .bg(t.raised).text_size(12.5).text_color(t.foreground).hover((st) => st.bg(t.hover))
-        .on_click(onClick).when(Boolean(icon), (el) => el.child(icon)).child(label);
-    // One header line (anchor, name, where, launchers), the closed sessions, then the kanban, which
-    // takes the rest of the height and scrolls.
+      h_flex().id(id).size(30).flex_none().items_center().justify_center().rounded(7).border(1).border_color(t.border)
+        .bg(t.raised).text_size(12).text_color(t.foreground).hover((st) => st.bg(t.hover))
+        .on_click(onClick).tooltip(label).child(icon ?? label.slice(0, 2));
+    // The header (anchor; parents, name and where it is; launchers), the closed sessions, then the
+    // kanban, which takes the rest of the height and scrolls.
     return v_flex().size_full().gap(12).pb(12).bg(t.background)
       .child(h_flex().id("anchor-head").flex_none().w_full().px(16).py(10).gap(14).items_center().border_b(1).border_color(t.border)
         .child(svg("mods/space-anchor/anchor.svg").size(20).flex_none().text_color(t.dim))
-        .child(v_flex().flex_none().max_w(280).gap(2)
+        .child(v_flex().flex_1().min_w(0).gap(4)
           .when(Boolean(lineage), (el) => el.child(lineage))
-          .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(s.name)))
-        .child(this.location(t, s))
-        .child(h_flex().flex_none().gap(8)
+          .child(div().truncate().text_size(15).font_semibold().text_color(t.foreground).child(s.name))
+          .child(this.location(t, s)))
+        .child(h_flex().flex_none().gap(6)
           .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
             () => run("tab.new", { space: s.id, ...folder })))
           .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
