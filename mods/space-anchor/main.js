@@ -163,18 +163,31 @@ export default class Anchor extends View {
 
   // board view runs only while the anchor shows (render asks), at most every 15 s per folder.
   // It reads this computer's sessions, so a space on another machine lists none.
+  // The last list board gave for a folder shows at once (localStorage, shared by every anchor); board
+  // then replaces it.
   refreshSessions(s, cx) {
     const key = s.machine ? null : place(s);
-    if (!key || this.sessionsBusy || checking()) return;
+    if (!key || checking()) return;
+    if (key !== this.closedFor) {
+      try {
+        const kept = JSON.parse(localStorage.getItem(`sessions:${key}`) ?? "null");
+        if (Array.isArray(kept)) { this.closed = kept; this.closedFor = key; }
+      } catch {}
+    }
+    if (this.sessionsBusy) return;
     if (key === this.sessionsFor && Date.now() - this.sessionsAt < 15000) return;
     this.sessionsBusy = true;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("node", [BOARD, "view", "--cwd", key], { timeout: 20000 });
-        const all = r.code === 0 ? JSON.parse(r.stdout).sessions ?? [] : [];
+        if (r.code !== 0) throw new Error(r.stderr || `exit ${r.code}`);
+        const all = JSON.parse(r.stdout).sessions ?? [];
         this.closed = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs);
+        this.closedFor = key;
+        localStorage.setItem(`sessions:${key}`, JSON.stringify(this.closed));
       } catch (e) {
         console.log(`space-anchor: sessions failed: ${e}`);
+        if (this.closedFor !== key) { this.closed = []; this.closedFor = key; }
       } finally {
         this.sessionsFor = key;
         this.sessionsAt = Date.now();
@@ -284,10 +297,14 @@ export default class Anchor extends View {
 
   // A search box over the folder's closed sessions; Enter resumes the first row. The list keeps the
   // height of five rows however many there are, so the cards keep their height.
+  // The box and the rows' space show at once, before board answers, so the card never changes shape.
   recent(t, s) {
-    if (s.machine || this.sessionsFor !== place(s) || !this.input) return null;
+    if (!this.input) return null;
+    const loaded = !s.machine && this.closedFor === place(s);
     const now = Date.now();
-    const rows = this.shown();
+    const rows = loaded ? this.shown() : [];
+    const empty = s.machine ? "Sessions list on this computer only."
+      : !loaded ? "Loading sessions…" : this.closed.length ? "No session matches." : "No closed sessions here yet.";
     const kind = (shared(KNOWN)?.[""] ?? []).find((a) => a.key === SESSION_AGENT);
     const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.resume(x))
@@ -300,8 +317,7 @@ export default class Anchor extends View {
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
       .child(v_flex().h(RECENT * 30 + (RECENT - 1)).gap(1).children(rows.map(row))
-        .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
-          .child(this.closed.length ? "No session matches." : "No closed sessions here yet."))));
+        .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child(empty))));
   }
 
   // Workspace › parent spaces, above the name; parents are links to their space.
@@ -378,8 +394,8 @@ export default class Anchor extends View {
               () => run("tab.new", { space: s.id, ...folder })))
             .children(launchers.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
               () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }))))))
-        .child(card("anchor-resume", "mods/workspace-chrome/clock.svg", "Resume", recent ? `${this.closed.length} closed` : null,
-          recent ?? div().text_size(12).text_color(t.dim).child(s.machine ? "Sessions list on this computer only." : "Loading sessions…"))))
+        .child(card("anchor-resume", "mods/workspace-chrome/clock.svg", "Resume",
+          !s.machine && this.closedFor === place(s) ? `${this.closed.length} closed` : null, ...(recent ? [recent] : []))))
       .child(s.machine ? div().flex_1() : this.kanbanView(t, s));
   }
 }
