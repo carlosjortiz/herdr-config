@@ -318,6 +318,14 @@ export default class Agents extends View {
     });
   }
 
+  // A done parent whose sub-agent still works isn't finished: it reads idle, and the
+  // sub-agent's state places it.
+  awaitKids(list, all) {
+    const raw = new Map(list.map((a) => [a.address, a.status]));
+    const busy = (s) => ["working", "blocked"].includes(kidStatus(s.t, raw));
+    return list.map((a) => (a.status === "done" && this.tree(all, a.address).some(busy) ? { ...a, status: "idle" } : a));
+  }
+
   // A mark stays until the agent or shell works again (you answered it) or its terminal is gone.
   applyFlags(list, all) {
     const live = new Set(all.map((x) => x.address));
@@ -354,9 +362,13 @@ export default class Agents extends View {
     const isAgents = view.id === "agents";
     const sort = sortOf(view.id);
     const all = terminals();
-    let list = this.applyFlags(this.holdDone(isAgents ? agents() : this.shells()), all);
+    const lists = {
+      agents: () => this.awaitKids(this.holdDone(agents()), all),
+      shells: () => this.holdDone(this.shells()),
+    };
+    let list = this.applyFlags(lists[view.id](), all);
     // The view you aren't looking at gets a dot when something there waits for you.
-    const waiting = this.applyFlags(this.holdDone(isAgents ? this.shells() : agents()), all).some((a) => a.status === "done" || a.status === "blocked");
+    const waiting = this.applyFlags(lists[isAgents ? "shells" : "agents"](), all).some((a) => a.status === "done" || a.status === "blocked");
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.migratePins(all);
     const shown = focused()?.agent;
