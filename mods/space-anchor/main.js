@@ -1,10 +1,11 @@
 // A space's anchor tab: a mod pane, so a program exiting, a lost core terminal or a
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
-// close it. It also lists the folder's five most recent closed sessions to resume. Props: { space }.
+// close it. It also lists the folder's closed sessions to resume: the five most recent, or the five
+// that best match a search. Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
@@ -13,6 +14,23 @@ const KNOWN = "new-menu.agents";
 // The Tasks panel's source: `board view` lists the Claude sessions of a folder.
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const RECENT = 5;
+
+// Lowercase without accents, so "pagina" finds "Página".
+const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+// How well a session's name matches the query: every word must appear; a word that starts the
+// name or one of its words counts more, and the whole query as typed counts most. 0 is no match.
+function score(name, query) {
+  const text = fold(name);
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  let total = 0;
+  for (const w of words) {
+    const at = text.indexOf(w);
+    if (at < 0) return 0;
+    total += at === 0 ? 3 : new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(text) ? 2 : 1;
+  }
+  return total + (words.length > 1 && text.includes(fold(query).trim()) ? 2 : 0);
+}
 
 function age(ms) {
   if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
@@ -81,10 +99,14 @@ export default class Anchor extends View {
   init(_props, cx) {
     this.repo = { worktree: null };
     this.repoFor = null;
-    this.sessions = [];
+    this.closed = [];
+    this.query = "";
     this.sessionsFor = null;
     this.sessionsAt = 0;
     if (checking()) return;
+    this.input = InputState.new({ placeholder: "Search sessions…" });
+    this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
+    this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
     this.refreshRepo(cx);
     cx.timer.every(3000, (cx) => this.refreshRepo(cx));
     const space = this.space();
@@ -134,7 +156,7 @@ export default class Anchor extends View {
       try {
         const r = await exec("node", [BOARD, "view", "--cwd", key], { timeout: 20000 });
         const all = r.code === 0 ? JSON.parse(r.stdout).sessions ?? [] : [];
-        this.sessions = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, RECENT);
+        this.closed = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs);
       } catch (e) {
         console.log(`space-anchor: sessions failed: ${e}`);
       } finally {
@@ -146,24 +168,40 @@ export default class Anchor extends View {
     });
   }
 
+  // The five most recent closed sessions, or with a query the five best matches (newest first on a tie).
+  shown() {
+    const q = this.query.trim();
+    if (!q) return this.closed.slice(0, RECENT);
+    return this.closed.map((x) => [score(x.name ?? "", q), x]).filter(([n]) => n > 0)
+      .sort((a, b) => b[0] - a[0] || b[1].mtimeMs - a[1].mtimeMs).slice(0, RECENT).map(([, x]) => x);
+  }
+
   // A closed session resumes in a new tab of this space, through session-loader, as the Tasks panel does.
+  resume(x) {
+    const s = this.space();
+    if (!s) return;
+    const name = (x.name ?? "session").slice(0, 40);
+    run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: "claude", args: ["--resume", x.id], folder: place(s), name } });
+  }
+
+  // A search box over the folder's closed sessions; Enter resumes the first row.
   recent(t, s) {
-    if (s.machine || this.sessionsFor !== place(s) || !this.sessions.length) return null;
+    if (s.machine || this.sessionsFor !== place(s) || !this.closed.length || !this.input) return null;
     const now = Date.now();
+    const rows = this.shown();
     const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).px(8).gap(8).items_center().rounded(6)
-      .cursor_pointer().hover((st) => st.bg(t.hover))
-      .on_click(() => {
-        const name = (x.name ?? "session").slice(0, 40);
-        run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: "claude", args: ["--resume", x.id], folder: place(s), name } });
-      })
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.resume(x))
       .child(svg("mods/tasks/icons/diamond.svg").size(12).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
     return v_flex().w(460).max_w_full().mt(10).p(6).gap(1).rounded(10).border(1).border_color(t.border).bg(t.raised)
-      .child(h_flex().px(8).pt(2).pb(4).gap(6).items_center().text_size(11).text_color(t.dim)
-        .child(svg("mods/tasks/icons/box-sessions.svg").size(12).flex_none()).child("Recent sessions"))
-      .children(this.sessions.map(row));
+      .child(h_flex().h(30).mb(4).px(8).gap(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`)))
+      .children(rows.map(row))
+      .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No session matches.")));
   }
 
   // Workspace › parent spaces, above the name; parents are links to their space.
