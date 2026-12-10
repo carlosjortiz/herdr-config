@@ -281,9 +281,10 @@ export default class Anchor extends View {
     run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: SESSION_AGENT, args: ["--resume", x.id], folder: place(s), name } });
   }
 
-  // A search box over the folder's closed sessions; Enter resumes the first row.
+  // A search box over the folder's closed sessions; Enter resumes the first row. The list keeps the
+  // height of five rows however many there are, so the kanban below never moves.
   recent(t, s) {
-    if (s.machine || this.sessionsFor !== place(s) || !this.closed.length || !this.input) return null;
+    if (s.machine || this.sessionsFor !== place(s) || !this.input) return null;
     const now = Date.now();
     const rows = this.shown();
     const kind = (shared(KNOWN)?.[""] ?? []).find((a) => a.key === SESSION_AGENT);
@@ -298,8 +299,9 @@ export default class Anchor extends View {
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`)))
-      .children(rows.map(row))
-      .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No session matches.")));
+      .child(v_flex().h(RECENT * 30 + (RECENT - 1)).gap(1).children(rows.map(row))
+        .when(!rows.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim)
+          .child(this.closed.length ? "No session matches." : "No closed sessions here yet."))));
   }
 
   // Workspace › parent spaces, above the name; parents are links to their space.
