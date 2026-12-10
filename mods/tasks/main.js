@@ -133,10 +133,10 @@ export default class Tasks extends View {
     // The theme's bright green reads better than its normal green on a dark card.
     const green = t.ansi10 || t.ansi2;
     const statusIcon = (status, working) => {
-      if (status === "done") return icon("check", green);
+      if (status === "done") return icon("check", t.done);
       if (status === "failed") return icon("cross", t.ansi1);
-      if (status === "blocked") return icon("wait", t.ansi3);
-      if (status === "in_progress") return working ? icon(null, t.accent, true) : icon("dot", t.accent);
+      if (status === "blocked") return icon("wait", t.blocked);
+      if (status === "in_progress") return working ? icon(null, t.working, true) : icon("dot", t.working);
       return icon("circle", t.dim);
     };
 
@@ -180,7 +180,7 @@ export default class Tasks extends View {
       const key = "c:" + task.id, open = this.open.has(key), active = task.status === "in_progress";
       const time = task.startedAt ? duration((task.endedAt ?? d.now) - task.startedAt) : "";
       const status = [active ? task.phase : null, active && where.working ? current.activity?.text : null, task.note].filter(Boolean);
-      const color = active ? t.accent : task.status === "blocked" ? t.ansi3 : task.status === "failed" ? t.ansi1 : t.muted;
+      const color = active ? t.working : task.status === "blocked" ? t.blocked : task.status === "failed" ? t.ansi1 : t.muted;
       const below = [];
       if (task.detail) below.push(line(task.detail, t.foreground));
       const stats = active ? task.liveStats : task.git?.stats;
@@ -215,7 +215,7 @@ export default class Tasks extends View {
           .child(div().w(16).flex_none().flex().justify_center().child(svg(ICONS + (isOpen ? "chevron-down" : "chevron-right") + ".svg").size(12).text_color(t.dim)))
           .child(div().flex_none().text_size(10.5).font_semibold().text_color(t.dim).child(g.id))
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(g.goal || "Tasks"))
-          .when(waiting > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "wait.svg").size(10).text_color(t.ansi3)).child(div().text_size(10.5).text_color(t.dim).child(String(waiting)))))
+          .when(waiting > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "wait.svg").size(10).text_color(t.blocked)).child(div().text_size(10.5).text_color(t.dim).child(String(waiting)))))
           .when(failed > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "cross.svg").size(10).text_color(t.ansi1)).child(div().text_size(10.5).text_color(t.dim).child(String(failed)))))
           .child(div().flex_none().text_size(10.5).text_color(t.dim).child(done + "/" + mine.length)));
         if (isOpen) currentItems.push(v_flex().pl(10).gap(3).children(matches.map(taskItem)));
@@ -241,7 +241,7 @@ export default class Tasks extends View {
           item.isOpen && item.terminal ? run("pane.focus", { terminal: item.terminal }) : this.resume({ id: item.origin.sessionId, name: item.origin.name }, item.origin.cwd)))
         .child(button("done-" + item.id, "Done", (cx) => this.board(["resolve", item.id, "--session", current?.sessionId ?? item.origin.sessionId], cx))));
       return group(key, [
-        icon("item", t.ansi3),
+        icon("item", green),
         div().flex_1().min_w(0).truncate().text_size(12.5).child(item.title),
         div().text_size(10.5).text_color(t.dim).child(item.id),
       ], below, open);
@@ -304,10 +304,10 @@ export default class Tasks extends View {
       .child(svg(ICONS + name + ".svg").size(11).text_color(color))
       .child(div().text_size(11).text_color(this.filter === group ? t.foreground : t.muted).child(String(count(group))));
     const summary = current ? h_flex().gap(1).items_center().children([
-      tally("running", "running", t.accent),
-      tally("done", "check", green),
+      tally("running", "running", t.working),
+      tally("done", "check", t.done),
       tally("todo", "circle", t.muted),
-      tally("wait", "wait", t.ansi3),
+      tally("wait", "wait", t.blocked),
       tally("failed", "cross", t.ansi1),
     ].filter(Boolean)) : null;
     return v_flex().id("tasks-root").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)
