@@ -1,7 +1,7 @@
 // A space's anchor tab: a mod pane, so a program exiting, a lost core terminal or a
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
-// close it. Props: { space }.
+// close it. It also lists the folder's five most recent closed sessions to resume. Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -10,6 +10,15 @@ import { spaces, panes, props, run, theme, home, shared, setShared, knownAgents,
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
 const KNOWN = "new-menu.agents";
+// The Tasks panel's source: `board view` lists the Claude sessions of a folder.
+const BOARD = "D:/personal/agent-plugins/board/board.mjs";
+const RECENT = 5;
+
+function age(ms) {
+  if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
+  if (ms < 86400000) return Math.floor(ms / 3600000) + "h ago";
+  return Math.floor(ms / 86400000) + "d ago";
+}
 
 function shortFolder(path) {
   if (!path) return "~";
@@ -72,6 +81,9 @@ export default class Anchor extends View {
   init(_props, cx) {
     this.repo = { worktree: null };
     this.repoFor = null;
+    this.sessions = [];
+    this.sessionsFor = null;
+    this.sessionsAt = 0;
     if (checking()) return;
     this.refreshRepo(cx);
     cx.timer.every(3000, (cx) => this.refreshRepo(cx));
@@ -111,6 +123,49 @@ export default class Anchor extends View {
     });
   }
 
+  // board view runs only while the anchor shows (render asks), at most every 15 s per folder.
+  // It reads this computer's sessions, so a space on another machine lists none.
+  refreshSessions(s, cx) {
+    const key = s.machine ? null : place(s);
+    if (!key || this.sessionsBusy || checking()) return;
+    if (key === this.sessionsFor && Date.now() - this.sessionsAt < 15000) return;
+    this.sessionsBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [BOARD, "view", "--cwd", key], { timeout: 20000 });
+        const all = r.code === 0 ? JSON.parse(r.stdout).sessions ?? [] : [];
+        this.sessions = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, RECENT);
+      } catch (e) {
+        console.log(`space-anchor: sessions failed: ${e}`);
+      } finally {
+        this.sessionsFor = key;
+        this.sessionsAt = Date.now();
+        this.sessionsBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // A closed session resumes in a new tab of this space, through session-loader, as the Tasks panel does.
+  recent(t, s) {
+    if (s.machine || this.sessionsFor !== place(s) || !this.sessions.length) return null;
+    const now = Date.now();
+    const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).px(8).gap(8).items_center().rounded(6)
+      .cursor_pointer().hover((st) => st.bg(t.hover))
+      .on_click(() => {
+        const name = (x.name ?? "session").slice(0, 40);
+        run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: "claude", args: ["--resume", x.id], folder: place(s), name } });
+      })
+      .child(svg("mods/tasks/icons/diamond.svg").size(12).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
+      .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
+    return v_flex().w(460).max_w_full().mt(10).p(6).gap(1).rounded(10).border(1).border_color(t.border).bg(t.raised)
+      .child(h_flex().px(8).pt(2).pb(4).gap(6).items_center().text_size(11).text_color(t.dim)
+        .child(svg("mods/tasks/icons/box-sessions.svg").size(12).flex_none()).child("Recent sessions"))
+      .children(this.sessions.map(row));
+  }
+
   // Workspace › parent spaces, above the name; parents are links to their space.
   lineage(t, s) {
     const parents = ancestors(s);
@@ -146,10 +201,12 @@ export default class Anchor extends View {
         path(wt.path))));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const s = this.space();
     if (!s) return div().size_full().bg(t.background);
+    this.refreshSessions(s, cx);
+    const recent = this.recent(t, s);
     const here = place(s);
     const folder = here ? { folder: here } : {};
     const lineage = this.lineage(t, s);
@@ -168,6 +225,7 @@ export default class Anchor extends View {
         .child(button("anchor-shell", svg("icons/shell.svg").size(14).flex_none().text_color(t.muted), "Shell",
           () => run("tab.new", { space: s.id, ...folder })))
         .children(agents.map((a) => button(`anchor-${a.key}`, agentIcon(a, t.muted), a.name,
-          () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder })))));
+          () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder })))))
+      .when(Boolean(recent), (el) => el.child(recent));
   }
 }
