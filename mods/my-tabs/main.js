@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
+import { RecentTabs } from "./recent.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -35,6 +36,7 @@ export default class Tabs extends View {
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.recent = new RecentTabs();
     if (checking()) return;
     this.keeper = new AnchorKeeper();
     cx.timer.every(1000, () => this.keeper.ensure());
@@ -43,6 +45,11 @@ export default class Tabs extends View {
         const c = await nextCommand();
         if (c === "close_tab") closeActiveTab();
         else if (c === "close_pane") closeFocusedPane();
+        else if (c === "recent_tab" || c === "recent_tab_back") {
+          const space = spaces().find(p => p.active);
+          const id = space && this.recent.step(space, c === "recent_tab" ? 1 : -1);
+          if (id) run("tab.select", { id });
+        }
         // The folder dialog the my-spaces + menu opens, for a new permanent or temporary space.
         else if (c === "new_space_permanent" || c === "new_space_temporary") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: { space: c.split("_").pop() } });
       }
@@ -106,6 +113,7 @@ export default class Tabs extends View {
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
+    if (space) this.recent.shown(space, selected);
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
       this.selectedIndex = active;
