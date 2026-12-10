@@ -378,7 +378,7 @@ export default class Anchor extends View {
       .child(rows.length
         ? div().flex_1().min_h(0).relative()
           .child(v_flex().id("anchor-sessions").absolute().inset_0().pr(12).overflow_y_scroll().gap(1).children(rows.map(row)))
-          .child(Scrollbar.vertical("anchor-sessions").mode("always").absolute().inset_0())
+          .child(Scrollbar.vertical("anchor-sessions").absolute().inset_0())
         : div().flex_1().px(8).py(6).text_size(12).text_color(t.dim).child(empty))
       .child(div().px(8).text_size(11).text_color(t.dim).child("Enter resumes the first"));
   }
