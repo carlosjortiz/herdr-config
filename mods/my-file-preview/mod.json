@@ -1,1 +1,5 @@
-{ "place": "none", "cloned_from": { "repo": "gsydler/herdr-cria", "mod": "cria-file-preview", "commit": "382ec64" } }
+{
+  "place": "none",
+  "cloned_from": { "repo": "gsydler/herdr-cria", "mod": "cria-file-preview", "commit": "382ec64" },
+  "link_handlers": [{ "kind": "file", "pattern": "[^/\\\\.]\\.[A-Za-z0-9]+$" }]
+}
