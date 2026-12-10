@@ -509,20 +509,26 @@ export default class Spaces extends View {
       const ws = workspaceList().find((w) => w.id === activeWorkspace());
       return [div().px(collapsed ? 0 : 8).py(6).text_size(12).text_color(t.dim).when(!collapsed, (el) => el.child(`No spaces in ${ws?.name ?? "this workspace"} yet.`))];
     }
-    // Where the active space's row and its top-level space land among the list's children,
-    // so render can scroll to them.
+    // Where the active space's row and its group (its top-level space and everything under
+    // it) land among the list's children, so render can scroll them into view.
     const activeIn = (list, from = 0) => {
       const active = list.findIndex((r) => !r.ghost && r.w.active);
       if (active < 0) return null;
       let root = active;
       while (root > 0 && list[root].depth > 0) root--;
-      return { root: from + root, active: from + active };
+      let last = root;
+      while (last + 1 < list.length && list[last + 1].depth > 0) last++;
+      return { root: from + root, last: from + last, active: from + active };
     };
+    // Each child's height, as written below, so render knows where a row sits without measuring.
+    const tall = (r) => (collapsed && !r.ghost ? 26 : rowHeight(r));
     if (!remote.length) {
       this.activeAt = activeIn(rows);
+      this.heights = rows.length ? rows.map(tall) : [28];
       return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
     }
     this.activeAt = null;
+    this.heights = [];
     let before = 0;
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
@@ -566,7 +572,11 @@ export default class Spaces extends View {
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) return [head];
+      const headHeight = collapsed ? 30 : 26;
+      if (!collapsed && rebuilt) {
+        this.heights.push(headHeight);
+        return [head];
+      }
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
         .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
@@ -579,6 +589,8 @@ export default class Spaces extends View {
       const list = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
       const at = folded ? null : activeIn(mine, before + 1 + guidance.length);
       if (at) this.activeAt = at;
+      // The login note's two text lines come to about 44 px; it shows only while a machine waits for one.
+      this.heights.push(headHeight, ...guidance.map(() => 44), ...(folded ? [] : mine.length ? mine.map(tall) : [28]));
       before += list.length;
       return list;
     });
@@ -695,6 +707,22 @@ export default class Spaces extends View {
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 
+  // The scroll requests that center a group, or none when it's all on screen. A group taller
+  // than the list centers the active row instead. A request shows an item with the least
+  // movement, so the list goes to its start first; then revealing the row whose bottom edge
+  // sits half a screen below the target's middle scrolls down just far enough to center it.
+  centering({ root, last, active }, view, scrolled) {
+    const ends = [];
+    this.heights.reduce((y, h) => (ends.push(y + h), y + h), 0);
+    const span = (from, to) => [from ? ends[from - 1] : 0, ends[to]];
+    const [top, bottom] = span(root, last);
+    if (top >= scrolled && bottom <= scrolled + view) return [];
+    const [from, to] = bottom - top <= view ? [top, bottom] : span(active, active);
+    const edge = (from + to) / 2 + view / 2;
+    const nearest = ends.reduce((k, e, i) => (Math.abs(e - edge) < Math.abs(ends[k] - edge) ? i : k), 0);
+    return [0, nearest];
+  }
+
   render(cx) {
     const t = theme();
     const collapsed = narrow();
@@ -715,14 +743,16 @@ export default class Spaces extends View {
     // and pruning then wiped every relation. Space ids aren't reused, so an
     // entry for a closed space is just ignored.
     const items = this.grouped(t, collapsed);
-    // Switching spaces puts the active one's top-level space first in view, or as near as
-    // the active row allows. A scroll request shows an item with the least movement, so it
-    // goes to the end first: coming back up, the top-level row lands at the top. One request
-    // runs per frame, hence the steps.
+    // Switching spaces centers the active one's group, unless the whole group is already on
+    // screen. Before the first layout the viewport reads 0, so the next frame tries again.
+    // One scroll request runs per frame, hence the steps.
     const key = `${sp.find((p) => p.active)?.id}|${collapsed}`;
     if (this.activeAt && key !== this.revealed) {
-      this.revealed = key;
-      this.revealSteps = [items.length - 1, this.activeAt.root, this.activeAt.active];
+      const view = this.scroll.viewport_size().height;
+      if (view > 0) {
+        this.revealed = key;
+        this.revealSteps = this.centering(this.activeAt, view, this.scroll.offset().y);
+      } else cx.spawn(async (cx) => { await cx.sleep(16); cx.notify(); });
     }
     if (this.revealSteps?.length) {
       this.scroll.scroll_to_item(this.revealSteps.shift());
