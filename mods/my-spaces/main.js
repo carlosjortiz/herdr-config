@@ -616,14 +616,18 @@ export default class Spaces extends View {
   // name already says it (a worktree is named after its branch), and master/main go:
   // nearly every space is on one. A space renamed away from its repo's folder keeps
   // its branch, master/main included, since the name no longer says where it is.
-  gitTail(g, tree, name, t) {
+  shownBranch(g, tree, name) {
     const raw = g.branch ?? "detached";
     const same = (a) => a.toLowerCase() === name.toLowerCase();
     const renamed = !tree && !same(g.name);
-    const where = same(raw) || (!renamed && (raw === "master" || raw === "main")) ? "" : raw;
+    return same(raw) || (!renamed && (raw === "master" || raw === "main")) ? "" : raw;
+  }
+
+  // With no branch to show, the tail takes only its arrows' width and the name gets the rest.
+  gitTail(g, where, t) {
     return h_flex()
-      .flex_1()
-      .min_w(0)
+      .when(!where, (el) => el.flex_none())
+      .when(Boolean(where), (el) => el.flex_1().min_w(0))
       .gap(5)
       .justify_end()
       .items_center()
@@ -642,6 +646,7 @@ export default class Spaces extends View {
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
     // A worktree goes by its branch: its folder can be named anything.
     const name = kind === "worktree" && g?.branch && g.branch !== "(detached)" ? g.branch : w.name;
+    const where = g ? this.shownBranch(g, kind === "worktree", name) : "";
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -690,10 +695,10 @@ export default class Spaces extends View {
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
             .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(kind === "worktree" ? t.dim : t.foreground).child(name))
+          .child(div().truncate().text_color(kind === "worktree" ? t.dim : t.foreground).when(!where, (el) => el.flex_1().min_w(0)).when(Boolean(where), (el) => el.flex_shrink(0).max_w(150)).child(name))
           // Made as "Temporary space" (my-menu): no anchor tab, closes with its last tab.
           .when(Boolean((shared("space.temporary") ?? {})[w.id]), el => el.child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none().text_color(t.dim).tooltip("Temporary: closes with its last tab")))
-          .child(g ? this.gitTail(g, kind === "worktree", name, t) : div().flex_1()),
+          .when(Boolean(g), (el) => el.child(this.gitTail(g, where, t))),
       );
   }
 
