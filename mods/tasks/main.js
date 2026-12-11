@@ -3,7 +3,7 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, panes, run, spaces, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, theme, watchFolder } from "herdr";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
@@ -40,6 +40,15 @@ function location() {
   }
   const pane = agent ? panes().find((p) => p.terminal === agent.address) : f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, terminal: agent?.address ?? null, working: agent?.status === "working" };
+}
+
+// Whether the agent in `terminal` can take a new message now: it finished its turn (done, or idle once
+// looked at), or only its sub-agents run (Claude's Stop hook labels it main=free). One working, or
+// waiting on you, keeps what it does: a message would land in its question.
+function takesMessage(terminal) {
+  const status = agents().find((a) => a.address === terminal)?.status;
+  const free = terminals().some((x) => x.address === terminal && x.labels?.main === "free");
+  return status === "idle" || status === "done" || (status === "working" && free);
 }
 
 export default class Tasks extends View {
@@ -239,7 +248,9 @@ export default class Tasks extends View {
         .when(Boolean(current && where.terminal), (e) => e.child(button("work-" + item.id, "Work on it here", (cx) =>
           this.board(["take", item.id, "--session", current.sessionId], cx, async (r) => {
             const task = /took \S+ as (T[A-Z]+\d+)/.exec(r.stdout)?.[1];
-            if (task) await hc(["send", "--if", "idle", where.terminal, "Work on task " + task + " of the board: " + item.title]);
+            if (!task) return;
+            if (takesMessage(where.terminal)) await hc(["send", where.terminal, "Work on task " + item.id + " (" + task + " on your board): " + item.title]);
+            else notify({ title: "Task taken, not sent", body: "The agent is busy or waiting on you, so nothing was typed. Tell it to work on " + item.id + ".", level: "warning" });
           }))))
         .child(button("origin-" + item.id, "Open its session", () =>
           item.isOpen && item.terminal ? run("pane.focus", { terminal: item.terminal }) : this.resume({ id: item.origin.sessionId, name: item.origin.name }, item.origin.cwd)))
