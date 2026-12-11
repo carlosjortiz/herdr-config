@@ -56,8 +56,8 @@ class Sim {
   record(kind, detail) { this.trace.push({ t: this.now, kind, ...detail }); }
 
   // ---- clock ----
-  addTimer(ms, fn, every) {
-    const timer = { id: ++this.seq, at: this.now + ms, ms, fn, every, alive: true };
+  addTimer(ms, fn, every, copy = null) {
+    const timer = { id: ++this.seq, at: this.now + ms, ms, fn, every, alive: true, copy };
     this.timers.push(timer);
     const stop = () => { timer.alive = false; };
     return { cancel: stop, stop, clear: stop, drop: stop };
@@ -77,7 +77,8 @@ class Sim {
       if (!due) break;
       this.now = due.at;
       if (due.every) due.at += due.ms; else due.alive = false;
-      try { await due.fn(this.cx()); } catch (e) { this.errors.push(String(e?.stack ?? e)); }
+      this.current = due.copy;
+      try { await due.fn(this.cx(due.copy)); } catch (e) { this.errors.push(String(e?.stack ?? e)); }
       await this.flush();
       this.frame();
     }
@@ -87,27 +88,39 @@ class Sim {
   }
 
   // ---- the view ----
-  cx() {
+  // `copy`: another copy of the mod (mountHidden), whose callbacks see its own props().
+  cx(copy = null) {
     const sim = this;
     const base = {
       notify() { sim.notifies++; sim.dirty = true; },
       spawn(fn) {
-        const cx = sim.cx();
+        const cx = sim.cx(copy);
         let done = false;
-        const task = Promise.resolve().then(() => fn(cx)).catch((e) => sim.errors.push(String(e?.stack ?? e))).finally(() => { done = true; });
+        const task = Promise.resolve().then(() => { sim.current = copy; return fn(cx); }).catch((e) => sim.errors.push(String(e?.stack ?? e))).finally(() => { done = true; });
         task.is_done = () => done;
         task.cancel = () => {};
         return task;
       },
       timer: {
-        every: (ms, fn) => sim.addTimer(ms, fn, true),
-        after: (ms, fn) => sim.addTimer(ms, fn, false),
+        every: (ms, fn) => sim.addTimer(ms, fn, true, copy),
+        after: (ms, fn) => sim.addTimer(ms, fn, false, copy),
       },
       sleep: (ms) => sim.later(ms),
       focus_handle: () => ({ focus() {}, blur() {}, is_focused: () => false }),
       stop_propagation() {}, prevent_default() {},
     };
     return new Proxy(base, { get: (t, k) => (k in t ? t[k] : () => null) });
+  }
+
+  // More copies of the mod, never shown (anchors of other spaces): only their init and timers run.
+  async mountHidden(ViewClass, props) {
+    const copy = { props: clone(props) };
+    copy.view = new ViewClass();
+    this.current = copy;
+    try { await copy.view.init(clone(props), this.cx(copy)); } catch (e) { this.errors.push(String(e?.stack ?? e)); }
+    this.current = null;
+    await this.flush();
+    return copy;
   }
 
   async mount(ViewClass, props) {
@@ -123,6 +136,7 @@ class Sim {
     if (!this.shown || (!this.dirty && !force)) return;
     this.dirty = false;
     this.renders++;
+    this.current = null;
     try { this.tree = this.view.render(this.cx()); } catch (e) { this.errors.push(String(e?.stack ?? e)); }
   }
 
@@ -146,6 +160,7 @@ class Sim {
     this.frame(true);
     const node = this.findById(id);
     if (!node?.handlers[handler]) { this.errors.push(`no ${handler} on #${id}`); return; }
+    this.current = null;
     try { await node.handlers[handler]({ modifiers: {}, ...event }, this.cx()); } catch (e) { this.errors.push(String(e?.stack ?? e)); }
     await this.flush();
     this.frame();
@@ -183,7 +198,7 @@ class Sim {
     const table = {
       spaces: () => clone(s().spaces), panes: () => clone(s().panes), agents: () => clone(s().agents),
       terminals: () => clone(s().terminals), focused: () => clone(s().focused), machines: () => clone(s().machines),
-      window: () => clone(s().window), settings: () => clone(s().settings), props: () => clone(s().props),
+      window: () => clone(s().window), settings: () => clone(s().settings), props: () => clone(sim.current ? sim.current.props : s().props),
       layout: () => clone(s().layout), layoutOptions: () => ({}), keys: () => [], commands: () => [], layouts: () => ["my-main"],
       theme: () => new Proxy({}, { get: (_t, k) => `#${String(k)}` }),
       shared: (k) => clone(s().shared[k]),

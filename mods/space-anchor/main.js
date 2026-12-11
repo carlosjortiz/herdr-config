@@ -9,7 +9,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, window } from "herdr";
+import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -36,6 +36,12 @@ const LANES = [
 // The lane of each stage `board agents` gives; a review waits on you.
 const STAGE_LANE = { backlog: "queued", todo: "queued", progress: "working", review: "needs", done: "done" };
 const KANBAN_EVERY = 4000;
+// Every live anchor's kanban comes from one `board agents` run for all their places, at most every
+// KANBAN_EVERY: one process however many anchors are alive, and a hidden anchor's lanes stay current,
+// so coming back to one shows its agents where they are. Shared by every copy (one VM).
+const kanbans = globalThis[Symbol.for("herdr.spaceAnchor.kanbans.v1")] ??= { asked: new Map(), answers: new Map(), at: 0, since: 0 };
+// An anchor that stopped asking (closed) drops out of the run after this long.
+const ASKED_FOR = 10000;
 // A launcher tile's height; the head fits two rows of them.
 const TILE = 40;
 // The search's key, never a launcher's.
@@ -173,7 +179,7 @@ export default class Anchor extends View {
     cx.timer.every(3000, (cx) => {
       this.refreshRepo(cx);
       const s = this.space();
-      if (s && this.inView(s)) this.refreshKanban(s, cx);
+      if (s) this.refreshKanban(s, cx);
     });
     // A hidden anchor doesn't render, so render can't see Herdr's focus leave its pane: notice it here,
     // or coming back to the space would not hand the keys to the anchor again.
@@ -194,12 +200,6 @@ export default class Anchor extends View {
 
   space() {
     return spaces().find((x) => x.id === props()?.space) ?? spaces().find((x) => x.active);
-  }
-
-  // Its space is the one on screen (its tab may be behind another) and the window shows. The other
-  // anchors' kanbans wait: render asks for a fresh one when an anchor shows again.
-  inView(s) {
-    return s.active && window()?.visible !== false;
   }
 
   repoKey(s) {
@@ -256,24 +256,47 @@ export default class Anchor extends View {
     });
   }
 
-  // board agents runs while the anchor shows, at most every 4 s; this computer's spaces only.
-  refreshKanban(s, cx) {
+  // This computer's spaces only. Takes the shared run's latest answer for its place, and starts the
+  // next run (for every anchor's place) when the last one is KANBAN_EVERY old. Render uses the answer
+  // it takes right away, so it doesn't ask for another frame.
+  refreshKanban(s, cx, rendering = false) {
     const key = s.machine ? null : place(s);
-    if (!key || this.kanbanBusy || checking()) return;
-    if (key === this.kanban?.for && Date.now() - this.kanban.at < KANBAN_EVERY) return;
-    this.kanbanBusy = true;
+    if (!key || checking()) return;
+    const now = Date.now();
+    kanbans.asked.set(key, now);
+    if (this.takeKanban(key) && !rendering) cx.notify();
+    // A run whose anchor closed mid-way never reports back: after the exec's own timeout, start over.
+    if ((kanbans.since && now - kanbans.since < 25000) || (kanbans.answers.has(key) && now - kanbans.at < KANBAN_EVERY)) return;
+    kanbans.since = now;
     cx.spawn(async (cx) => {
+      for (const [where, at] of kanbans.asked) if (now - at > ASKED_FOR) kanbans.asked.delete(where);
+      const places = [...kanbans.asked.keys()];
       try {
-        const r = await exec("node", [BOARD, "agents", "--cwd", key], { timeout: 20000 });
-        if (r.code === 0) this.kanban = { ...JSON.parse(r.stdout), for: key, at: Date.now() };
-        else console.log(`space-anchor: board agents failed: ${r.stderr}`);
+        const r = await exec("node", [BOARD, "agents", ...places.flatMap((p) => ["--cwd", p])], { timeout: 20000 });
+        if (r.code === 0) {
+          const out = JSON.parse(r.stdout);
+          const each = places.length > 1 ? out.places : { [places[0]]: out };
+          for (const p of places) if (each[p]) kanbans.answers.set(p, { ...each[p], for: p, at: Date.now() });
+        } else console.log(`space-anchor: board agents failed: ${r.stderr}`);
       } catch (e) {
         console.log(`space-anchor: board agents failed: ${e}`);
       } finally {
-        this.kanbanBusy = false;
+        kanbans.since = 0;
+        kanbans.at = Date.now();
+        this.takeKanban(key);
         cx.notify();
       }
+      // An anchor that first asked while this run was under way gets its own run now, not a tick later.
+      if ([...kanbans.asked.keys()].some((p) => !places.includes(p))) this.refreshKanban(s, cx);
     });
+  }
+
+  // True when the shared runs have a newer answer for this place than the one shown.
+  takeKanban(key) {
+    const answer = kanbans.answers.get(key);
+    if (!answer || answer === this.kanban) return false;
+    this.kanban = answer;
+    return true;
   }
 
   // Herdr's open agents inside the place (by their pane's folder, or because board places their
@@ -515,7 +538,7 @@ export default class Anchor extends View {
     const s = this.space();
     if (!s) return div().size_full().bg(t.background);
     this.refreshSessions(s, cx);
-    this.refreshKanban(s, cx);
+    this.refreshKanban(s, cx, true);
     this.claimKeys(s, cx);
     const parents = ancestors(s);
     const parent = parents[parents.length - 1] ?? this.mainSpace(s);

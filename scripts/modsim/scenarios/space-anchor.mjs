@@ -8,11 +8,14 @@ const AGENTS = fixture("board-agents.json");
 const VIEW = fixture("board-view.json");
 let finishedAt = Infinity;
 
+// `others`: more spaces, each with an anchor of its own (space-anchor-many mounts them hidden).
+let others = 0;
 function layout(anchorActive, status, spaceActive = true) {
   return {
     spaces: [
       space("spA", 1, FOLDER, [tab("tbAnchor", 1, { active: anchorActive, name: "⚓" }), tab("tbShell", 2, { active: !anchorActive })], { active: spaceActive, name: "herdr-config" }),
       space("spB", 2, "D:\\other", [tab("tbB", 1, { active: true })], { active: !spaceActive, name: "other" }),
+      ...Array.from({ length: others }, (_, i) => space(`spX${i}`, 3 + i, `D:\\x${i}`, [tab(`tbX${i}`, 1, { active: true, name: "⚓" })], { name: `x${i}` })),
     ],
     panes: [
       pane("pAnchor", "tbAnchor", { mod: "space-anchor", focused: anchorActive }),
@@ -24,7 +27,7 @@ function layout(anchorActive, status, spaceActive = true) {
   };
 }
 
-export const make = (away) => ({
+export const make = (away, extra = 0) => ((others = extra), {
   state: { ...layout(true, "working"), props: { space: "spA" } },
   latency: (kind, a) => (kind === "exec" && a.command === "node" ? 800 : 50),
   knownAgents: () => [{ ...program("claude", { agent: true }), run: ["claude"], installed: true }],
@@ -36,7 +39,11 @@ export const make = (away) => ({
     }
     if (a.args[1] === "agents") {
       const done = sim.now >= finishedAt;
-      return ok({ ...AGENTS, agents: AGENTS.agents.map((x) => ({ ...x, blocked: 0, task: { ...x.task, status: "in_progress" }, stage: done ? "done" : "progress" })) });
+      const answer = (cwd) => (cwd === FOLDER
+        ? { ...AGENTS, agents: AGENTS.agents.map((x) => ({ ...x, blocked: 0, task: { ...x.task, status: "in_progress" }, stage: done ? "done" : "progress" })) }
+        : { ...AGENTS, scope: { ...AGENTS.scope, node: cwd, roots: [cwd] }, agents: [] });
+      const cwds = a.args.filter((_, i) => a.args[i - 1] === "--cwd");
+      return ok(cwds.length > 1 ? { now: sim.now, places: Object.fromEntries(cwds.map((c) => [c, answer(c)])) } : answer(cwds[0]));
     }
     // A session closes every 20 s, so the Resume list changes while the anchor shows.
     if (a.args[1] === "view") {
@@ -46,6 +53,7 @@ export const make = (away) => ({
     return ok("");
   },
   async play(sim, View) {
+    for (let i = 0; i < others; i++) await sim.mountHidden(View, { space: `spX${i}` });
     await sim.mount(View, { space: "spA" });
     await sim.advance(3000);
     sim.snapshot("shown");
