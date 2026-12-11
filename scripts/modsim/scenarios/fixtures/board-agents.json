@@ -1,0 +1,32 @@
+{
+ "now": 1797001262015,
+ "scope": {
+  "level": "space",
+  "name": "name 1",
+  "node": "d:\\personal\\herdr-config",
+  "roots": [
+   "d:\\personal\\herdr-config"
+  ]
+ },
+ "agents": [
+  {
+   "sessionId": "b3cbedd8-f143-44f0-a93e-db48b9480827",
+   "terminal": "t13f",
+   "cwd": "D:\\personal\\herdr-config",
+   "name": "name 2",
+   "goal": "goal 3",
+   "stage": "progress",
+   "activity": "activity 4",
+   "done": 4,
+   "total": 16,
+   "blocked": 1,
+   "task": {
+    "id": "TA6",
+    "title": "title 5",
+    "status": "in_progress",
+    "phase": "coding"
+   },
+   "updatedAt": 1797001251245
+  }
+ ]
+}

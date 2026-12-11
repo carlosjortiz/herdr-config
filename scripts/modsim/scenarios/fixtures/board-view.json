@@ -1,0 +1,388 @@
+{
+ "now": 1797001262590,
+ "scope": {
+  "level": "space",
+  "name": "name 1",
+  "node": "d:\\personal\\herdr-config"
+ },
+ "current": null,
+ "pending": [
+  {
+   "id": "P4rqr",
+   "title": "title 2",
+   "createdAt": 1796777492517,
+   "origin": {
+    "sessionId": "73243762-5c6a-4c25-9bdc-30e36ca41bb6",
+    "cwd": "D:\\personal\\herdr-config",
+    "home": "D:\\personal\\herdr-config",
+    "name": "name 3"
+   },
+   "detail": "detail 4",
+   "place": {
+    "node": "d:\\personal\\herdr-config",
+    "name": "name 5"
+   },
+   "isOpen": false,
+   "terminal": null
+  },
+  {
+   "id": "Pcidw",
+   "title": "title 6",
+   "createdAt": 1796756505746,
+   "origin": {
+    "sessionId": "73243762-5c6a-4c25-9bdc-30e36ca41bb6",
+    "cwd": "D:\\personal\\herdr-config",
+    "home": "D:\\personal\\herdr-config",
+    "name": "name 7"
+   },
+   "detail": "detail 8",
+   "place": {
+    "node": "d:\\personal\\herdr-config",
+    "name": "name 9"
+   },
+   "isOpen": false,
+   "terminal": null
+  },
+  {
+   "id": "Piz37",
+   "title": "title 10",
+   "createdAt": 1796688072953,
+   "origin": {
+    "sessionId": "73243762-5c6a-4c25-9bdc-30e36ca41bb6",
+    "cwd": "D:\\personal\\herdr-config",
+    "home": "D:\\personal\\herdr-config",
+    "name": "name 11"
+   },
+   "detail": "detail 12",
+   "place": {
+    "node": "d:\\personal\\herdr-config",
+    "name": "name 13"
+   },
+   "isOpen": false,
+   "terminal": null
+  },
+  {
+   "id": "P30fy",
+   "title": "title 14",
+   "createdAt": 1796671102453,
+   "origin": {
+    "sessionId": "c82f9c34-4900-42d8-a198-3f25312cf6a7",
+    "cwd": "D:\\personal",
+    "name": "name 15",
+    "home": "D:/personal/herdr-config"
+   },
+   "detail": "detail 16",
+   "place": {
+    "node": "d:\\personal\\herdr-config",
+    "name": "name 17"
+   },
+   "isOpen": false,
+   "terminal": null
+  }
+ ],
+ "sessions": [
+  {
+   "id": "b3cbedd8-f143-44f0-a93e-db48b9480827",
+   "name": "name 18",
+   "startedAt": 1796998902850,
+   "mtimeMs": 1797001251219.4111,
+   "running": {
+    "pid": 46700,
+    "status": "busy"
+   },
+   "terminal": "t13f",
+   "done": 4,
+   "total": 16
+  },
+  {
+   "id": "10cc7196-4f2a-4a5c-aadd-5194c717e381",
+   "name": "name 19",
+   "startedAt": 1796998826824,
+   "mtimeMs": 1796999636697.7256,
+   "running": null,
+   "terminal": "t13d",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "8bca8c35-06c6-4e54-a5bd-5d35425bfe11",
+   "name": "name 20",
+   "startedAt": 1796998055617,
+   "mtimeMs": 1796998802154.267,
+   "running": null,
+   "terminal": "t13c",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "f55d338b-3b7d-43d7-8037-be4efe8685a1",
+   "name": "name 21",
+   "startedAt": 1796938372105,
+   "mtimeMs": 1796939948978.8892,
+   "running": null,
+   "terminal": "t134",
+   "done": 11,
+   "total": 11
+  },
+  {
+   "id": "df2bc858-29d3-4d3f-a068-74922f47d928",
+   "name": "name 22",
+   "startedAt": 1796937302489,
+   "mtimeMs": 1796937860268.927,
+   "running": null,
+   "terminal": "t133",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "3c171cba-fa4f-4031-abfe-8b1a97b79556",
+   "name": "name 23",
+   "startedAt": 1796937084535,
+   "mtimeMs": 1796937283337.7332,
+   "running": null,
+   "terminal": "t132",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "e55b2f9c-c342-49e0-8e88-3cf3c4454823",
+   "name": "name 24",
+   "startedAt": 1796933451306,
+   "mtimeMs": 1796936093922.2722,
+   "running": null,
+   "terminal": "t12f",
+   "done": 8,
+   "total": 11
+  },
+  {
+   "id": "3ca374d2-12bd-4061-9de8-8d694752762e",
+   "name": "name 25",
+   "startedAt": 1796931530605,
+   "mtimeMs": 1796936930886.0034,
+   "running": null,
+   "terminal": "t11j",
+   "done": 11,
+   "total": 11
+  },
+  {
+   "id": "352c154a-de85-4dbc-982c-58298201a0de",
+   "name": "name 26",
+   "startedAt": 1796927825994,
+   "mtimeMs": 1796931530982.281,
+   "running": null,
+   "terminal": "t11j",
+   "done": 11,
+   "total": 11
+  },
+  {
+   "id": "15fb5dff-4550-42e6-ba42-c22bafdec0f1",
+   "name": "name 27",
+   "startedAt": 1796925273457,
+   "mtimeMs": 1796927813993.5308,
+   "running": null,
+   "terminal": "t11d",
+   "done": 4,
+   "total": 4
+  },
+  {
+   "id": "eaf9095f-a649-482f-8350-e85ada9a8c19",
+   "name": "name 28",
+   "startedAt": 1796917602189,
+   "mtimeMs": 1796925265006.9126,
+   "running": null,
+   "terminal": "t114",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "2f3ca31a-c601-4551-bd1b-517157f18e82",
+   "name": "name 29",
+   "startedAt": 1796910627876,
+   "mtimeMs": 1796911020356.5325,
+   "running": null,
+   "terminal": "t10x",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "370c90b9-ff9b-4c93-b77c-377cfe64fa38",
+   "name": "name 30",
+   "startedAt": 1796910060066,
+   "mtimeMs": 1796910276075.3984,
+   "running": null,
+   "terminal": "t10w",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "c6ac52f4-bc25-424c-bcf9-c363b6fe7f1c",
+   "name": "name 31",
+   "startedAt": 1796909745642,
+   "mtimeMs": 1796909780746.8906,
+   "running": null,
+   "terminal": "t10v",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "44caea7d-b206-410b-836d-ee4a7b966e14",
+   "name": "name 32",
+   "startedAt": 1796908848222,
+   "mtimeMs": 1796909912679.0027,
+   "running": null,
+   "terminal": "t10t",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "96c5fa1e-ec8d-4131-835d-81cbe2f734b0",
+   "name": "name 33",
+   "startedAt": 1796861211070,
+   "mtimeMs": 1796925238735.5508,
+   "running": null,
+   "terminal": "t11c",
+   "done": 15,
+   "total": 16
+  },
+  {
+   "id": "6ea12463-6101-4acb-9df0-b1068e10dd28",
+   "name": "name 34",
+   "startedAt": 1796849416897,
+   "mtimeMs": 1796857823985.7136,
+   "running": null,
+   "terminal": "t9q",
+   "done": 9,
+   "total": 9
+  },
+  {
+   "id": "a2247580-a310-4245-b878-a3d1a0978525",
+   "name": "name 35",
+   "startedAt": 1796848525942,
+   "mtimeMs": 1796851390309.4785,
+   "running": null,
+   "terminal": "t102",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "3587bc55-4c5c-4cff-a1f1-7387cff6b4d0",
+   "name": "name 36",
+   "startedAt": 1796846036602,
+   "mtimeMs": 1796847505148.5305,
+   "running": null,
+   "terminal": "t98",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "8b614d24-8483-41e3-975d-20a1ce536320",
+   "name": "name 37",
+   "startedAt": 1796842875505,
+   "mtimeMs": 1796845674783.2834,
+   "running": null,
+   "terminal": "t8p",
+   "done": 5,
+   "total": 5
+  },
+  {
+   "id": "f9ab0fff-41f0-4fc4-8b79-6cdbcb018a1a",
+   "name": "name 38",
+   "startedAt": 1796838834217,
+   "mtimeMs": 1796842192233.9316,
+   "running": null,
+   "terminal": "t82",
+   "done": 14,
+   "total": 14
+  },
+  {
+   "id": "8f9ccef6-a4e1-4873-a2e5-80e976583ce2",
+   "name": "name 39",
+   "startedAt": 1796838825346,
+   "mtimeMs": 1796839606674.25,
+   "running": null,
+   "terminal": "t81",
+   "done": 5,
+   "total": 5
+  },
+  {
+   "id": "b16bdfa1-260c-4078-a534-1229bbc44609",
+   "name": "name 40",
+   "startedAt": 1796837382659,
+   "mtimeMs": 1796839465402.0698,
+   "running": null,
+   "terminal": "t87",
+   "done": 3,
+   "total": 3
+  },
+  {
+   "id": "034dafa5-8540-465a-8a3e-13c93ea91474",
+   "name": "name 41",
+   "startedAt": 1796836874978,
+   "mtimeMs": 1796932919123.495,
+   "running": null,
+   "terminal": "t77",
+   "done": 12,
+   "total": 12
+  },
+  {
+   "id": "2122fd32-6bd4-4df8-81b0-29d7e1b39199",
+   "name": "name 42",
+   "startedAt": 1796787805323,
+   "mtimeMs": 1796839570389.5955,
+   "running": null,
+   "terminal": "t89",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "448379a1-fcd8-443a-b43e-4fed5d92e345",
+   "name": "name 43",
+   "startedAt": 1796781672312,
+   "mtimeMs": 1796787805488.1865,
+   "running": null,
+   "terminal": "t77",
+   "done": 12,
+   "total": 14
+  },
+  {
+   "id": "a9f316f3-4c93-4ff4-9607-2ed6069d410f",
+   "name": "name 44",
+   "startedAt": 1796773317085,
+   "mtimeMs": 1796773699429.116,
+   "running": null,
+   "terminal": "t7c",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "530f483e-a0b7-4513-b200-2076e7e284d1",
+   "name": "name 45",
+   "startedAt": 1796679852530,
+   "mtimeMs": 1796679867170.6711,
+   "running": null,
+   "terminal": "t67",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "9730594b-d0de-4662-874f-7cb41c09061b",
+   "name": "name 46",
+   "startedAt": 1796679832363,
+   "mtimeMs": 1796680123310.8972,
+   "running": null,
+   "terminal": "t6b",
+   "done": 0,
+   "total": 0
+  },
+  {
+   "id": "73243762-5c6a-4c25-9bdc-30e36ca41bb6",
+   "name": "name 47",
+   "startedAt": 1796679235262,
+   "mtimeMs": 1796781672399.989,
+   "running": null,
+   "terminal": "t77",
+   "done": 75,
+   "total": 80
+  }
+ ]
+}
