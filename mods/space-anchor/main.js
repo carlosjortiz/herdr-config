@@ -482,9 +482,9 @@ export default class Anchor extends View {
     const here = place(s);
     const folder = here ? { folder: here } : {};
     const all = [
-      { id: "shell", name: "Shell", icon: svg("icons/shell.svg").size(16).flex_none().text_color(t.muted), open: () => run("tab.new", { space: s.id, ...folder }) },
+      { id: "shell", name: "Shell", icon: svg("icons/shell.svg").size(16).flex_none().text_color(t.muted), open: () => run("tab.new", { space: s.id, mod: "session-loader", props: folder }) },
       ...(shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent).map((a) => ({
-        id: a.key, name: a.name, icon: agentIcon(a, t.muted, 16), open: () => run("tab.new", { name: a.name, space: s.id, argv: a.run, ...folder }),
+        id: a.key, name: a.name, icon: agentIcon(a, t.muted, 16), open: () => run("tab.new", { name: a.name, space: s.id, mod: "session-loader", props: { argv: a.run, agent: a.key, name: a.name, ...folder } }),
       })),
     ];
     const keys = letters(all.map((l) => l.name));

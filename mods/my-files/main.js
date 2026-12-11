@@ -376,7 +376,7 @@ export default class Files extends View {
       [["Delete…", "my-files.delete", {}]],
     ] : [
       dir
-        ? [dialog("New file…", "new-file"), dialog("New folder…", "new-folder"), ["Open terminal here", "tab.new", { folder: file }]]
+        ? [dialog("New file…", "new-file"), dialog("New folder…", "new-folder"), ["Open terminal here", "tab.new", { mod: "session-loader", props: { folder: file } }]]
         : [["Open to the right", ...openCommand({ file: raw, on, mode: "split-right" })], ["Open below", ...openCommand({ file: raw, on, mode: "split-down" })],
           ...(changed ? [["Open diff", "file.diff", { root: repo, on, path: unix.slice(repo.length + 1) }]] : [])],
       [...(top ? [] : [["Copy", "my-files.copy", {}]]), ["Paste", "my-files.paste", {}]],

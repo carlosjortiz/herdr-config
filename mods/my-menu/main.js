@@ -59,7 +59,7 @@ function items(p, git) {
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
-        ["New tab", "tab.new", { space: tg.space }],
+        ["New tab", "tab.new", { space: tg.space, mod: "session-loader" }],
         // The anchor tab keeps its space open (see space-anchor): no Close.
         ...(panes().some((p) => p.tab === tg.id && p.mod === "space-anchor") ? [] : [["Close", "tab.close", { id: tg.id }]]),
       ];
@@ -140,7 +140,7 @@ function menuIcon(command, args) {
   if (command === "file.dialog") return FILE_ICONS[args.action];
   if (command === "clipboard.text") return "mods/my-menu/link.svg";
   if (command === "file.diff") return "mods/workspace-chrome/git-compare.svg";
-  if (command === "tab.new" && args?.folder) return "mods/workspace-chrome/terminal.svg";
+  if (command === "tab.new" && args?.props?.folder) return "mods/workspace-chrome/terminal.svg";
   if (command === "pane.split" && args?.direction === "down") return "mods/workspace-chrome/panel-bottom.svg";
   if (command === "workspace.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "workspace.delete") return "mods/workspace-chrome/x.svg";

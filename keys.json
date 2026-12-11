@@ -48,7 +48,7 @@
     "ctrl-shift-b": "layout.toggle:sidebar",
     "ctrl-shift-n": "my-tabs.new_space_permanent",
     "ctrl-alt-n": "my-tabs.new_space_temporary",
-    "ctrl-shift-t": "tab.new",
+    "ctrl-shift-t": "my-tabs.new_tab",
     "ctrl-shift-k": "mod.open:picker",
     "shift shift": "app.palette",
     "alt-a": "mod.open:agent-launch",

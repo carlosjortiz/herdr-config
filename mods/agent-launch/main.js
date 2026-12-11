@@ -67,7 +67,7 @@ export default class AgentLaunch extends View {
     if (!agent) return;
     const space = spaces().find((s) => s.active);
     this.close();
-    run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
+    run("tab.new", { name: agent.name, space: space?.id, mod: "session-loader", props: { argv: agent.run, agent: agent.agent ? agent.key : undefined, name: agent.name } });
   }
 
   rows() {
