@@ -49,7 +49,7 @@
     "ctrl-shift-n": "my-tabs.new_space_permanent",
     "ctrl-alt-n": "my-tabs.new_space_temporary",
     "ctrl-shift-t": "my-tabs.new_tab",
-    "ctrl-shift-k": "mod.open:picker",
+    "ctrl-shift-k": "mod.open:my-picker",
     "shift shift": "app.palette",
     "alt-a": "mod.open:agent-launch",
     "ctrl-,": "app.settings",
