@@ -7,10 +7,13 @@
 // backlog to done, each card with the status of the agent working on it; above them, the open agents
 // that work on no task. Beside them the folder's closed sessions to resume, newest first or best match
 // first for a search (F). Props: { space }.
+// With props { global: true } it is the global task board instead: the tasks of every place, each card
+// saying where it belongs, shown by the layout's work-stack in place of the work area (my-brand's
+// button). Esc, or focusing any pane, brings the work area back.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, openOverlay } from "herdr";
+import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, openOverlay, layout } from "herdr";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -52,6 +55,24 @@ const SEARCH_KEY = "f";
 // One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
 const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 const under = (p, root) => { const a = norm(p), r = norm(root); return r !== "" && (a === r || a.startsWith(r + "\\")); };
+
+// The layout's stack that holds the work area and the global board (layouts/my-main.json).
+const WORK_STACK = "work-stack";
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+const boardShown = () => findNode(layout(), WORK_STACK)?.active === "board";
+const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
+
+// A space avatar's color, as my-spaces draws it from shared "space.colors". Kept in step with MARK there.
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+// A top-level space's type icon replaces its letter (my-spaces' TYPE_ICONS, read from shared "space.types").
+const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
 
 // Lowercase without accents, so "pagina" finds "Página".
 const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -102,6 +123,28 @@ function ancestors(s) {
     out.unshift(parent);
   }
   return out;
+}
+
+// Where a folder belongs in Herdr, as the sidebar shows it: the space of this computer whose place
+// holds it (the deepest), and above it its parent spaces (a worktree's is the space of its checkout)
+// and its workspace. { top, chain, workspace } or null when no space holds it.
+function belonging(cwd) {
+  let best = null, depth = -1;
+  for (const s of spaces()) {
+    const at = s.machine ? null : place(s);
+    if (at && under(cwd, at) && norm(at).length > depth) { best = s; depth = norm(at).length; }
+  }
+  if (!best) return null;
+  let chain = [...ancestors(best), best];
+  const tree = /^(.*?)\\\.worktrees(\\|$)/.exec(norm(place(best)));
+  if (tree && chain.length === 1) {
+    const main = belonging(tree[1]);
+    if (main) chain = [...main.chain, best];
+  }
+  const top = chain[0];
+  const wsId = (shared("space.workspace") ?? {})[top.id]?.ws;
+  const workspace = (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).find((w) => w.id === wsId)?.name ?? null;
+  return { top, chain, workspace };
 }
 
 // git prints C:/x/y on Windows; show paths the way the rest of the app does.
@@ -187,7 +230,28 @@ export default class Anchor extends View {
     this.handle = cx.focus_handle();
     this.typing = false;
     this.paneFocused = false;
+    this.global = Boolean(props()?.global);
+    this.filter = "";
     if (checking()) return;
+    if (this.global) {
+      this.filterInput = InputState.new({ placeholder: "Filter by title or space…" });
+      this.filterInput.on("change", (_e, cx) => { this.filter = this.filterInput.value(); cx.notify(); });
+      this.filterInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+      this.filterInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+      // Shown: take the keyboard (Esc goes back) and note the focused pane; focusing another pane
+      // (a space in the sidebar, an agent) brings the work area back.
+      cx.timer.every(300, (cx) => {
+        const shown = boardShown();
+        if (shown && !this.shownAt) {
+          this.shownAt = focused()?.pane ?? "";
+          cx.timer.after(0, () => this.handle.focus());
+          this.refreshKanban(this.space(), cx);
+        } else if (!shown) this.shownAt = null;
+        else if ((focused()?.pane ?? "") !== this.shownAt) backToWork();
+      });
+      cx.timer.every(3000, (cx) => { if (boardShown()) this.refreshKanban(this.space(), cx); });
+      return;
+    }
     this.input = InputState.new({ placeholder: "Search recent sessions…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
@@ -277,8 +341,13 @@ export default class Anchor extends View {
   // This computer's spaces only. Takes the shared run's latest answer for its place, and starts the
   // next run (for every anchor's place) when the last one is KANBAN_EVERY old. Render uses the answer
   // it takes right away, so it doesn't ask for another frame.
+  // The global board asks for every place at once ("*").
+  kanbanKey(s) {
+    return this.global ? "*" : s && !s.machine ? place(s) : null;
+  }
+
   refreshKanban(s, cx, rendering = false) {
-    const key = s.machine ? null : place(s);
+    const key = this.kanbanKey(s);
     if (!key || checking()) return;
     const now = Date.now();
     kanbans.asked.set(key, now);
@@ -322,7 +391,7 @@ export default class Anchor extends View {
   // agents inside the place board doesn't know (another program, a session without hooks).
   board(s) {
     const k = this.kanban;
-    if (!k || k.for !== place(s)) return { tasks: [], loose: [] };
+    if (!k || k.for !== this.kanbanKey(s)) return { tasks: [], loose: [] };
     const free = mainFree();
     const live = new Map(agents().map((a) => [a.address, { ...a, status: (a.status === "working" && free.get(a.address)) || a.status }]));
     const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
@@ -336,7 +405,7 @@ export default class Anchor extends View {
     const known = new Set(k.agents.map((x) => x.terminal).filter(Boolean));
     const loose = [
       ...k.agents.filter((x) => !x.work).map((entry) => ({ entry, ...at(entry.terminal) })),
-      ...[...live.values()].filter((a) => !known.has(a.address) && k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
+      ...[...live.values()].filter((a) => !known.has(a.address) && (this.global || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r))))
         .map((a) => ({ entry: null, agent: a, pane: paneOf.get(a.address) ?? null })),
     ];
     return { tasks, loose };
@@ -366,6 +435,7 @@ export default class Anchor extends View {
     // The card opens the task: its issue when it has one, else the task itself.
     return v_flex().id(`anchor-task-${task.id}`).p(9).gap(6).rounded(8).border(1).border_color(t.border).bg(t.raised)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
+      .when(this.global, (el) => el.child(this.lineageRow(t, task.cwd)))
       .child(h_flex().gap(7).items_center().min_w(0)
         .child(stageIcon(t, task.stage))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(task.title))
@@ -402,6 +472,7 @@ export default class Anchor extends View {
     return v_flex().id(`anchor-loose-${focus ?? entry?.sessionId}`).w(250).h(54).flex_none().px(10).py(8).gap(4).justify_center()
       .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
       .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
+      .when(this.global, (el) => el.h(72).child(this.lineageRow(t, entry?.cwd ?? pane?.cwd)))
       .child(h_flex().gap(7).items_center().min_w(0)
         .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 12)))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
@@ -411,11 +482,46 @@ export default class Anchor extends View {
         .child(div().flex_1().min_w(0).truncate().child(work)));
   }
 
+  // Where a card belongs, style B: the top space's avatar as the sidebar draws it, then workspace › space ›
+  // subspace (a worktree by its branch). A folder no space holds shows as a path.
+  lineageRow(t, cwd) {
+    const b = cwd ? belonging(cwd) : null;
+    const row = h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim);
+    if (!b) return row.child(div().min_w(0).truncate().child(shortFolder(cwd)));
+    const color = (shared("space.colors") ?? {})[b.top.id] ?? "ansi6";
+    const type = (shared("space.types") ?? {})[b.top.id];
+    const avatar = h_flex().size(14).flex_none().rounded(4).items_center().justify_center()
+      .bg(color.startsWith("#") ? color : MARK[color] ?? t[color])
+      .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(9).text_color("#ffffff")
+        : div().text_size(9).font_semibold().text_color("#ffffff").child([...(b.top.name || "?")][0].toUpperCase()));
+    const sep = () => div().flex_none().text_color(t.border).child("›");
+    const parts = b.chain.map((sp) => {
+      const tree = /\\\.worktrees\\/.test(norm(place(sp)));
+      return h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
+        .when(tree, (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
+        .child(div().min_w(0).truncate().child(sp.name));
+    });
+    return row.child(avatar)
+      .when(Boolean(b.workspace), (el) => el.child(div().flex_none().child(b.workspace)).child(sep()))
+      .children(parts.flatMap((part, i) => (i ? [sep(), part] : [part])));
+  }
+
+  // The global board's filter: a task or agent whose title, id or place holds every word.
+  matches(text, cwd) {
+    const words = fold(this.filter).split(/\s+/).filter(Boolean);
+    if (!words.length) return true;
+    const b = cwd ? belonging(cwd) : null;
+    const hay = fold([text, b?.workspace, ...(b?.chain ?? []).map((x) => x.name), cwd].filter(Boolean).join(" "));
+    return words.every((w) => hay.includes(w));
+  }
+
   // The agents with no task in one row that scrolls sideways, then the tasks in a column per stage. A
   // column with none says so in one box, not an empty column.
   tasksView(t, s) {
-    if (s.machine) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
-    const { tasks, loose } = this.board(s);
+    if (s?.machine && !this.global) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
+    const all = this.board(s);
+    const tasks = all.tasks.filter((x) => !this.global || this.matches(`${x.task.title} ${x.task.id}`, x.task.cwd));
+    const loose = all.loose.filter((x) => !this.global || this.matches(x.entry?.name ?? x.agent?.title ?? "", x.entry?.cwd ?? x.pane?.cwd));
     const when = (x) => (x.task.stage === "done" ? x.task.doneAt : x.task.stageAt) ?? 0;
     const column = ([key, title, , empty]) => {
       const mine = tasks.filter((x) => x.task.stage === key).sort((a, b) => when(b) - when(a));
@@ -435,7 +541,7 @@ export default class Anchor extends View {
       .when(loose.length > 0, (el) => el
         .child(heading(t, `NO TASK · ${loose.length}`))
         // A fixed height: a scrolling row takes all the height it is given.
-        .child(div().flex_none().h(66).w_full().min_w(0)
+        .child(div().flex_none().h(this.global ? 84 : 66).w_full().min_w(0)
           .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => this.looseCard(t, x))))))
       .child(heading(t, `TASKS · ${tasks.length}`))
       .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
@@ -601,9 +707,34 @@ export default class Anchor extends View {
     this.paneFocused = mine;
   }
 
+  // The global board: a header with the count and the filter, then the same board as an anchor's.
+  renderGlobal(t, s, cx) {
+    this.refreshKanban(s, cx, true);
+    const count = this.kanban?.for === "*" ? (this.kanban.tasks ?? []).length : 0;
+    return v_flex().id("task-board").size_full().p(26).gap(16).bg(t.background)
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        if (this.typing) { this.typing = false; this.handle.focus(); } else backToWork();
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(h_flex().flex_none().gap(10).items_center()
+        .child(div().flex_none().text_size(22).font_semibold().text_color(t.foreground).child("All tasks"))
+        .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(count)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child("every workspace · done ones for a week"))
+        .when(Boolean(this.filterInput), (el) => el.child(h_flex().w(260).h(30).flex_none().px(8).gap(8).items_center().rounded(7).border(1)
+          .border_color(this.typing ? t.accent : t.input).bg(t.background)
+          .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+          .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.5).text_color(t.foreground))))
+        .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.dim).child(kbd(t, "Esc")).child("back to work")))
+      .child(h_flex().flex_1().min_h(0).child(this.tasksView(t, s)));
+  }
+
   render(cx) {
     const t = theme();
     const s = this.space();
+    if (this.global) return this.renderGlobal(t, s, cx);
     if (!s) return div().size_full().bg(t.background);
     this.refreshSessions(s, cx);
     this.refreshKanban(s, cx, true);

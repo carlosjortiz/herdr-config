@@ -13,6 +13,10 @@
   Herdr loads a mod as soon as `main.js` appears; with no `mod.json` yet it places it as a 320 px column
   on the right of the layout and saves that in `layouts/my-main.json`. If it happened, drop that block
   (`git checkout -- layouts/my-main.json` when nothing else changed there).
+- Writing `layouts/my-main.json` reloads the layout from the file, with the panel's `hidden` and each stack's
+  `active` as saved there, not as on screen: the person's open panel closes and my-tabs records it closed
+  for the space on screen. Note the panel shown (`python scripts/shot.py -`) before, and put it back after
+  (`layout.select` panel-body + `layout.show` panel).
 - A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
   the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
