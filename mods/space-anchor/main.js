@@ -498,7 +498,8 @@ export default class Anchor extends View {
     const free = () => !this.typing && !this.handle.is_focused();
     if (mine && !this.paneFocused && free()) {
       const pane = this.pane;
-      cx.spawn(async () => { if (focused()?.pane === pane && free()) this.handle.focus(); });
+      // After this render: focus() throws during render, and a spawn body runs right away.
+      cx.timer.after(0, () => { if (focused()?.pane === pane && free()) this.handle.focus(); });
     }
     this.paneFocused = mine;
   }
