@@ -177,7 +177,7 @@ export default class Anchor extends View {
     });
     // A hidden anchor doesn't render, so render can't see Herdr's focus leave its pane: notice it here,
     // or coming back to the space would not hand the keys to the anchor again.
-    cx.timer.every(300, () => { if (focused()?.pane !== this.pane) this.paneFocused = false; });
+    cx.timer.every(300, () => { if (this.paneFocused && focused()?.pane !== this.pane) this.paneFocused = false; });
     const space = this.space();
     const where = space?.machine ?? "";
     if (shared(KNOWN)?.[where]) return;
