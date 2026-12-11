@@ -419,7 +419,9 @@ export default class Anchor extends View {
     return v_flex().flex_1().min_w(0).min_h(0).gap(12)
       .when(loose.length > 0, (el) => el
         .child(heading(t, `NO TASK · ${loose.length}`))
-        .child(h_flex().id("anchor-loose").flex_none().w_full().gap(10).pb(4).overflow_x_scrollbar().children(loose.map((x) => this.looseCard(t, x)))))
+        // A fixed height: a scrolling row takes all the height it is given.
+        .child(div().flex_none().h(66).w_full().min_w(0)
+          .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => this.looseCard(t, x))))))
       .child(heading(t, `TASKS · ${tasks.length}`))
       .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
   }
