@@ -9,7 +9,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, window } from "herdr";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -173,7 +173,7 @@ export default class Anchor extends View {
     cx.timer.every(3000, (cx) => {
       this.refreshRepo(cx);
       const s = this.space();
-      if (s) this.refreshKanban(s, cx);
+      if (s && this.inView(s)) this.refreshKanban(s, cx);
     });
     // A hidden anchor doesn't render, so render can't see Herdr's focus leave its pane: notice it here,
     // or coming back to the space would not hand the keys to the anchor again.
@@ -194,6 +194,12 @@ export default class Anchor extends View {
 
   space() {
     return spaces().find((x) => x.id === props()?.space) ?? spaces().find((x) => x.active);
+  }
+
+  // Its space is the one on screen (its tab may be behind another) and the window shows. The other
+  // anchors' kanbans wait: render asks for a fresh one when an anchor shows again.
+  inView(s) {
+    return s.active && window()?.visible !== false;
   }
 
   repoKey(s) {
