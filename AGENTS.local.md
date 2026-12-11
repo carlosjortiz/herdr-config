@@ -9,6 +9,10 @@
 - `tab.select {index}` and `pane.focus` act on the space on screen, which may be one the person is working
   in, not the space of this session. Take a shot first; if the screen shows another space, don't switch
   tabs to look at a mod: check it with modsim, or ask the person to open it.
+- A new mod: write its `mod.json` (with `"place": "none"` for an overlay or tab mod) BEFORE its `main.js`.
+  Herdr loads a mod as soon as `main.js` appears; with no `mod.json` yet it places it as a 320 px column
+  on the right of the layout and saves that in `layouts/my-main.json`. If it happened, drop that block
+  (`git checkout -- layouts/my-main.json` when nothing else changed there).
 - A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
   the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
