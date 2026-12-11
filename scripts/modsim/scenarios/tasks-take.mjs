@@ -11,7 +11,7 @@ export const make = (status) => {
   return {
     ...s,
     exec(a, sim) {
-      if (a.args[1] === "take") return ok(`took ${a.args[2]} as TB1\n`);
+      if (a.args[1] === "take") return ok(`took ${a.args[2]} as #1290\n`);
       return s.exec(a, sim);
     },
     async play(sim, View) {

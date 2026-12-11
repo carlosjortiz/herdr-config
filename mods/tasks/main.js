@@ -205,7 +205,7 @@ export default class Tasks extends View {
       return group(key, [
         statusIcon(task.status, where.working),
         div().flex_1().min_w(0).truncate().text_size(12.5).when(active, (e) => e.font_semibold()).when(task.status === "pending", (e) => e.text_color(t.muted)).child(task.title),
-        div().text_size(10.5).text_color(t.dim).child([task.id, time].filter(Boolean).join(" · ")),
+        div().text_size(10.5).text_color(t.dim).child(["#" + task.id, time].filter(Boolean).join(" · ")),
       ], below, open, status.length ? [line(status.join(" · "), color)] : []);
     };
     if (!current) currentItems.push(div().p(8).child(line(where.terminal ? "No board yet for this agent." : "Focus an agent pane to see its board.", t.dim)));
@@ -226,7 +226,7 @@ export default class Tasks extends View {
         currentItems.push(h_flex().id("grp-" + g.id).min_h(28).px(7).gap(6).items_center().rounded(7).cursor_pointer()
           .hover((st) => st.bg(t.hover)).on_click((_e, cx) => { this.groupOpen.set(g.id, !isOpen); cx.notify(); })
           .child(div().w(16).flex_none().flex().justify_center().child(svg(ICONS + (isOpen ? "chevron-down" : "chevron-right") + ".svg").size(12).text_color(t.dim)))
-          .child(div().flex_none().text_size(10.5).font_semibold().text_color(t.dim).child(g.id))
+          .child(div().flex_none().text_size(10.5).font_semibold().text_color(t.dim).child("#" + g.id))
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.muted).child(g.goal || "Tasks"))
           .when(waiting > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "wait.svg").size(10).text_color(t.blocked)).child(div().text_size(10.5).text_color(t.dim).child(String(waiting)))))
           .when(failed > 0, (e) => e.child(h_flex().gap(2).items_center().child(svg(ICONS + "cross.svg").size(10).text_color(t.ansi1)).child(div().text_size(10.5).text_color(t.dim).child(String(failed)))))
@@ -247,7 +247,7 @@ export default class Tasks extends View {
       below.push(h_flex().pt(2).gap(6).flex_wrap()
         .when(Boolean(current && where.terminal), (e) => e.child(button("work-" + item.id, "Work on it here", (cx) =>
           this.board(["take", item.id, "--session", current.sessionId], cx, async (r) => {
-            const task = /took \S+ as (T[A-Z]+\d+)/.exec(r.stdout)?.[1];
+            const task = /took \S+ as (#\d+)/.exec(r.stdout)?.[1];
             if (!task) return;
             if (takesMessage(where.terminal)) await hc(["send", where.terminal, "Work on task " + item.id + " (" + task + " on your board): " + item.title]);
             else notify({ title: "Task taken, not sent", body: "The agent is busy or waiting on you, so nothing was typed. Tell it to work on " + item.id + ".", level: "warning" });
