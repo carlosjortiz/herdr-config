@@ -1,6 +1,7 @@
 // my-spaces: two spaces in one repo (its main checkout and a linked worktree). Git writes its index
 // (an agent's git status), then a commit moves the branch ahead of its upstream. The sidebar must show
-// the new ahead count; the metric is how many git reads each event cost.
+// the new ahead count; the metric is how many git reads each event cost. Watch paths come as Windows
+// gives them, in the long \\?\ form (seen in a dump of real watch results).
 import { ok, pane, program, space, tab } from "./lib.mjs";
 
 const MAIN = "D:/repo", TREE = "D:/repo/.worktrees/feat", GIT = "D:/repo/.git";
@@ -37,13 +38,13 @@ export default {
     sim.snapshot("loaded");
     const reads = () => sim.trace.filter((e) => e.kind === "exec" && e.command === "git").length;
     let before = reads();
-    sim.fire(GIT, ["D:\\repo\\.git\\index"]);
+    sim.fire(GIT, ["\\\\?\\D:\\repo\\.git\\index"]);
     await sim.advance(3000);
     sim.metric("git reads after an index write", reads() - before);
     sim.snapshot("after an index write");
     before = reads();
     ahead = 1;
-    sim.fire(GIT, ["D:\\repo\\.git\\refs\\heads\\main", "D:\\repo\\.git\\logs\\HEAD", "D:\\repo\\.git\\index"]);
+    sim.fire(GIT, ["\\\\?\\D:\\repo\\.git\\refs\\heads\\main", "\\\\?\\D:\\repo\\.git\\logs\\HEAD", "\\\\?\\D:\\repo\\.git\\index"]);
     await sim.advance(3000);
     sim.metric("git reads after a commit", reads() - before);
     sim.snapshot("after a commit");

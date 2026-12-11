@@ -55,9 +55,10 @@ const SHOWN_GIT = /^(HEAD|config|packed-refs|refs(\/.*)?|worktrees(\/[^/]+(\/(HE
 function movesShown(gitDir, changed) {
   // Nothing listed (a watch given back) or the folder itself (too much changed to list): look again.
   if (!changed.length) return true;
+  // Watch paths come in Windows' long form (\\?\D:\...): compare without it.
   const top = gitDir.replace(/\\/g, "/").replace(/\/+$/, "");
   return changed.some((path) => {
-    const p = path.replace(/\\/g, "/");
+    const p = path.replace(/\\/g, "/").replace(/^\/\/\?\//, "");
     if (p.toLowerCase() === top.toLowerCase()) return true;
     if (!p.toLowerCase().startsWith(top.toLowerCase() + "/")) return true;
     return SHOWN_GIT.test(p.slice(top.length + 1));
