@@ -6,6 +6,9 @@
 - Before a live test that moves focus (`space.select`, `pane.focus`), note the focused pane from a
   `herdr-app shot` or `focused()` and put focus back on that exact pane afterwards, not on a space you
   assume: the person may be working in another workspace while you test.
+- `tab.select {index}` and `pane.focus` act on the space on screen, which may be one the person is working
+  in, not the space of this session. Take a shot first; if the screen shows another space, don't switch
+  tabs to look at a mod: check it with modsim, or ask the person to open it.
 - A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
   the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
