@@ -93,7 +93,11 @@ class Sim {
       notify() { sim.notifies++; sim.dirty = true; },
       spawn(fn) {
         const cx = sim.cx();
-        return Promise.resolve().then(() => fn(cx)).catch((e) => sim.errors.push(String(e?.stack ?? e)));
+        let done = false;
+        const task = Promise.resolve().then(() => fn(cx)).catch((e) => sim.errors.push(String(e?.stack ?? e))).finally(() => { done = true; });
+        task.is_done = () => done;
+        task.cancel = () => {};
+        return task;
       },
       timer: {
         every: (ms, fn) => sim.addTimer(ms, fn, true),

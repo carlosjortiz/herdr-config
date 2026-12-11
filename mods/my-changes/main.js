@@ -100,10 +100,14 @@ const key = () => JSON.stringify(location());
 // It depends only on the kind, never on the numbers.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, U: (t) => t.ansi5 };
 
+// The entries of `git status --porcelain -z` output the panel shows, and their paths.
+const shownEntries = (statusOut) => statusOut.split("\0").filter(Boolean).slice(0, 1000);
+const changedPaths = (statusOut) => shownEntries(statusOut).map((entry) => entry.slice(3));
+
 // The changed files of a repository from its `git status --porcelain -z` output, with their line counts.
 async function changedFiles(root, on, statusOut) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const entries = statusOut.split("\0").filter(Boolean), shown = entries.slice(0, 1000);
+  const entries = statusOut.split("\0").filter(Boolean), shown = shownEntries(statusOut);
   const tracked = shown.some(entry => !entry.startsWith("??"));
   const hasHead = tracked && (await git(["rev-parse", "--verify", "HEAD"])).code === 0;
   const stats = {};
@@ -315,9 +319,13 @@ export default class Changes extends View {
         if (!context.repo) { this.root = null; this.files = []; this.error = "Not a git repository"; this.shareTotals(null); return; }
         const root = context.repo;
         this.watch(root, context, cx);
-        const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
+        // Each Git or board read starts a process, slow on a busy machine: the reads that don't wait
+        // on each other run at once, and the panel still updates once, when all have answered.
+        const [head, scan] = await Promise.all([
+          exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on }),
+          repoStatus(root, on, request, cx, () => this.context === context),
+        ]);
         const branch = head.code === 0 ? head.stdout.trim() : "detached HEAD";
-        const scan = await repoStatus(root, on, request, cx, () => this.context === context);
         if (!scan || !this.current(context)) return;
         const { status, started, pollAt, watchAt } = scan;
         context.lastStatus = started;
@@ -328,10 +336,12 @@ export default class Changes extends View {
         if (scan.error) throw scan.error;
         if (status.code !== 0) throw new Error(status.stderr);
         if (request.urgent && request.after > started) context.catchUp = true;
-        const { files, limited, hasHead } = await changedFiles(root, on, status.stdout);
-        const session = await sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) }));
-        const sync = head.code === 0 ? await branchSync(root, on, branch, files.map((f) => f.path)).catch(() => null) : null;
-        const last = await exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on });
+        const [{ files, limited, hasHead }, session, sync, last] = await Promise.all([
+          changedFiles(root, on, status.stdout),
+          sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) })),
+          head.code === 0 ? branchSync(root, on, branch, changedPaths(status.stdout)).catch(() => null) : null,
+          exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on }),
+        ]);
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
         this.branch = branch; this.sync = sync; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
