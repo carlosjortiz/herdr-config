@@ -238,9 +238,17 @@ export default class Files extends View {
     return this.context === context && key() === context.key;
   }
 
-  async loadFolder(path, context) {
+  listFolder(path, context) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? under(root, path) : root, on);
+    return directory(path ? under(root, path) : root, on);
+  }
+
+  async loadFolder(path, context) {
+    this.placeFolder(path, context, await this.listFolder(path, context));
+  }
+
+  // Puts a folder's listing in the tree, within the entry budget the folders placed before it left.
+  placeFolder(path, context, entries) {
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
@@ -285,11 +293,18 @@ export default class Files extends View {
       try {
         this.watch(cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
-        for (const path of ["", ...this.folders]) {
+        // Each listing starts a process, slow on a busy machine: every open folder is listed at once,
+        // along with the Git root, and the listings go into the tree in the same order as before, so
+        // the entry budget cuts the same folders.
+        const paths = ["", ...this.folders];
+        const listings = paths.map((path) => this.listFolder(path, context));
+        listings.forEach((listing) => listing.catch(() => {}));
+        const asked = exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        for (let i = 0; i < paths.length; i++) {
           if (!this.current(context)) return;
-          await this.loadFolder(path, context);
+          this.placeFolder(paths[i], context, await listings[i]);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const top = await asked;
         if (!this.current(context)) return;
         const marks = {};
         let covered = dirtyAtListing, gitRoot = null;

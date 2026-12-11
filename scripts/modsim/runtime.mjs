@@ -290,13 +290,16 @@ function safe(v) {
 export function install(scenario) {
   const sim = new Sim(scenario);
   globalThis.__modsim = sim;
-  const realNow = Date.now;
+  const realNow = Date.now, realRandom = Math.random;
   Date.now = () => sim.now;
+  // Ids a mod makes up (Math.random) come out the same in both runs.
+  let seed = 42;
+  Math.random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
   globalThis.localStorage = {
     getItem: (k) => (sim.storage.has(k) ? sim.storage.get(k) : null),
     setItem: (k, v) => { sim.storage.set(k, String(v)); },
     removeItem: (k) => { sim.storage.delete(k); },
   };
-  sim.restore = () => { Date.now = realNow; };
+  sim.restore = () => { Date.now = realNow; Math.random = realRandom; };
   return sim;
 }
