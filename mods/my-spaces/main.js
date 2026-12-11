@@ -48,6 +48,21 @@ const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+// The files under a repo's git folder that can move what a place shows: its branch (HEAD), ahead and
+// behind (refs, packed-refs, the upstream in config) and the worktree list. The index, objects and
+// logs change on every git status or commit an agent runs and show nothing here.
+const SHOWN_GIT = /^(HEAD|config|packed-refs|refs(\/.*)?|worktrees(\/[^/]+(\/(HEAD|gitdir|locked))?)?)$/;
+function movesShown(gitDir, changed) {
+  // Nothing listed (a watch given back) or the folder itself (too much changed to list): look again.
+  if (!changed.length) return true;
+  const top = gitDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  return changed.some((path) => {
+    const p = path.replace(/\\/g, "/");
+    if (p.toLowerCase() === top.toLowerCase()) return true;
+    if (!p.toLowerCase().startsWith(top.toLowerCase() + "/")) return true;
+    return SHOWN_GIT.test(p.slice(top.length + 1));
+  });
+}
 // A worktree's branch icon takes its agents' state in the agents list's colors; idle stays gray.
 const treeColor = (status, t) => (status === "working" || status === "blocked" || status === "done" ? t[status] : null) ?? t.dim;
 // A repo's linked worktrees, from `git worktree list --porcelain` (the main checkout comes first).
@@ -323,9 +338,9 @@ export default class Spaces extends View {
     cx.spawn(async (cx) => {
       try {
         while (this.watching.has(repo)) {
-          await watchFolder(repo);
+          const changed = await watchFolder(repo);
           const mine = JSON.stringify([null, repo]);
-          if (this.watching.has(repo)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
+          if (this.watching.has(repo) && movesShown(repo, changed)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
         }
       } catch { this.watching.delete(repo); }
     });

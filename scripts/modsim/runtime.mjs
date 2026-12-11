@@ -239,6 +239,8 @@ function state(kind, args) {
     on: (event, fn) => { (listeners[event] ??= []).push(fn); },
     emit: (event, payload, cx) => (listeners[event] ?? []).forEach((fn) => fn(payload, cx)),
     focus() {}, blur() {}, release() {}, is_focused: () => false,
+    // A scroll handle before the first layout: everything reads zero.
+    offset: () => ({ x: 0, y: 0 }), viewport_size: () => ({ width: 0, height: 0 }), content_size: () => ({ width: 0, height: 0 }),
   };
   return new Proxy(st, { get: (t, k) => (k in t ? t[k] : typeof k === "symbol" || k === "__node" || k === "then" ? undefined : () => null) });
 }
