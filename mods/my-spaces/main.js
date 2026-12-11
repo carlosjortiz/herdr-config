@@ -142,6 +142,21 @@ export function tone(t, status) {
   return t[status] ?? t.unknown;
 }
 
+// The global task board (space-anchor in the layout's work-stack) takes the work area's place; going to
+// a space brings the work area back. Kept in step in my-spaces and my-agents.
+function stackNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = stackNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+function showWork() {
+  if (stackNode(layout(), "work-stack")?.active === "board") run("layout.select", { stack: "work-stack", child: "work" });
+}
+const selectSpace = (args) => { showWork(); run("space.select", args); };
+
 export default class Spaces extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
@@ -368,7 +383,7 @@ export default class Spaces extends View {
     const last = (shared("workspace.last") ?? {})[id];
     const order = spaces().map((s) => s.id).filter((s) => mine.includes(s));
     const target = mine.includes(last) ? last : order.find((s) => !(shared("subspaces") ?? {})[s]) ?? order[0];
-    if (target) run("space.select", { id: target });
+    if (target) selectSpace({ id: target });
     cx.notify();
   }
 
@@ -699,7 +714,7 @@ export default class Spaces extends View {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
+        } else if (from === w.id) selectSpace({ id: w.id });
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
@@ -739,7 +754,7 @@ export default class Spaces extends View {
       .items_center()
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click(() => run("space.select", { id: w.id }))
+      .on_click(() => selectSpace({ id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, settled(w.status, (a) => a.space === w.id))).child(glyph(settled(w.status, (a) => a.space === w.id)))));
   }
