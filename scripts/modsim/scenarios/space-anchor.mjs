@@ -12,7 +12,7 @@ let finishedAt = Infinity;
 const tasks = (done) => [
   { id: "P7K2", title: "Pause with a reason", detail: null, stage: "backlog", stageAt: 1797000000000, doneAt: null, pause: null, issue: null, pr: null, branch: null, merged: null, session: null },
   { id: "P2HD", title: "Task entity in board", detail: null, stage: done ? "done" : "progress", stageAt: 1797000000000, doneAt: done ? 1797001000000 : null, pause: null,
-    issue: { number: 17 }, pr: done ? { number: 57, state: "MERGED" } : null, branch: "feat/17-board-tasks", merged: null,
+    issue: { number: 17, url: "https://github.com/o/r/issues/17" }, pr: done ? { number: 57, state: "MERGED", url: "https://github.com/o/r/pull/57" } : null, branch: "feat/17-board-tasks", merged: null,
     session: { id: "b3cbedd8-f143-44f0-a93e-db48b9480827", cwd: FOLDER, open: true, terminal: "t13f" } },
 ];
 

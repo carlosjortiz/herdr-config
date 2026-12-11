@@ -134,6 +134,12 @@ function agentIcon(a, color, size = 14) {
   return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
 }
 
+// A web page in the default browser. Windows' URL handler takes the address as one argument, so no
+// shell reads its & or ?. The anchor lists tasks on this computer only, so it opens here.
+function openPage(url) {
+  exec("rundll32", ["url.dll,FileProtocolHandler", url], { timeout: 10000 }).catch((e) => console.log(`space-anchor: open ${url} failed: ${e}`));
+}
+
 function stageIcon(t, stage, size = 13) {
   const color = (COLUMNS.find(([key]) => key === stage) ?? COLUMNS[0])[2];
   return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
@@ -341,8 +347,11 @@ export default class Anchor extends View {
   taskCard(t, { task, entry, agent }) {
     const now = this.kanban?.now ?? Date.now();
     const mark = agent ? agentMark(t, agent.status) : null;
-    const chip = (id, icon, label, color) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
+    // A chip with a page (an issue, a pull request) opens it in the browser, without focusing the agent.
+    const chip = (id, icon, label, color, url = null) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
       .text_size(10.5).text_color(t.muted)
+      .when(Boolean(url), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).tooltip(url)
+        .on_click((_e, cx) => { cx.stop_propagation(); openPage(url); }))
       .when(Boolean(icon), (el) => el.child(svg(icon).size(10).flex_none().text_color(color)))
       .child(label);
     const prState = task.pr?.state ? ` · ${task.pr.state.toLowerCase()}` : "";
@@ -360,8 +369,8 @@ export default class Anchor extends View {
         .when(Boolean(mark), (el) => el.child(mark)))
       .child(h_flex().gap(5).flex_wrap().min_w(0)
         .child(chip(`anchor-task-${task.id}-id`, null, task.id))
-        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2)))
-        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted))))
+        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
+        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted, task.pr.url))))
       .when(Boolean(entry), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
         .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
         .child(div().min_w(0).truncate().text_color(t.muted).child(entry.name))))
