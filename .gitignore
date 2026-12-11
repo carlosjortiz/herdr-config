@@ -45,6 +45,7 @@
 !/mods/space-anchor/
 !/mods/subspace/
 !/mods/tasks/
+!/mods/task-detail/
 !/mods/workspace/
 
 # Herdr writes these type files into every mod.

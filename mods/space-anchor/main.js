@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec } from "herdr";
+import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, openOverlay } from "herdr";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -134,10 +134,10 @@ function agentIcon(a, color, size = 14) {
   return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
 }
 
-// A web page in the default browser. Windows' URL handler takes the address as one argument, so no
-// shell reads its & or ?. The anchor lists tasks on this computer only, so it opens here.
-function openPage(url) {
-  exec("rundll32", ["url.dll,FileProtocolHandler", url], { timeout: 10000 }).catch((e) => console.log(`space-anchor: open ${url} failed: ${e}`));
+// A task read in a dialog (the task-detail mod): what was written about it, where it came from, and
+// a way to the agent working on it.
+function openTask(task, entry) {
+  openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
 }
 
 function stageIcon(t, stage, size = 13) {
@@ -347,11 +347,12 @@ export default class Anchor extends View {
   taskCard(t, { task, entry, agent }) {
     const now = this.kanban?.now ?? Date.now();
     const mark = agent ? agentMark(t, agent.status) : null;
-    // A chip with a page (an issue, a pull request) opens it in the browser, without focusing the agent.
-    const chip = (id, icon, label, color, url = null) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
+    // A chip does its own thing, never the card's: a page (issue, pull request) opens in the browser,
+    // the id opens the task.
+    const chip = (id, icon, label, color, open = null, tip = null) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
       .text_size(10.5).text_color(t.muted)
-      .when(Boolean(url), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).tooltip(url)
-        .on_click((_e, cx) => { cx.stop_propagation(); openPage(url); }))
+      .when(Boolean(open), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).when(Boolean(tip), (c) => c.tooltip(tip))
+        .on_click((_e, cx) => { cx.stop_propagation(); open(cx); }))
       .when(Boolean(icon), (el) => el.child(svg(icon).size(10).flex_none().text_color(color)))
       .child(label);
     const prState = task.pr?.state ? ` · ${task.pr.state.toLowerCase()}` : "";
@@ -361,17 +362,22 @@ export default class Anchor extends View {
     const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
     const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
     const focus = entry?.terminal ?? null;
+    const page = (url) => (url ? (cx) => cx.open_url(url) : null);
+    // The card opens the task: its issue when it has one, else the task itself.
     return v_flex().id(`anchor-task-${task.id}`).p(9).gap(6).rounded(8).border(1).border_color(t.border).bg(t.raised)
-      .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
       .child(h_flex().gap(7).items_center().min_w(0)
         .child(stageIcon(t, task.stage))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(task.title))
         .when(Boolean(mark), (el) => el.child(mark)))
       .child(h_flex().gap(5).flex_wrap().min_w(0)
-        .child(chip(`anchor-task-${task.id}-id`, null, task.id))
-        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
-        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted, task.pr.url))))
-      .when(Boolean(entry), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .child(chip(`anchor-task-${task.id}-id`, null, task.id, null, () => openTask(task, entry), "Open the task"))
+        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, page(task.issue.url), task.issue.url)))
+        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted, page(task.pr.url), task.pr.url))))
+      // The agent's row goes to the agent.
+      .when(Boolean(entry), (el) => el.child(h_flex().id(`anchor-task-${task.id}-agent`).gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .when(Boolean(focus), (row) => row.cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip("Go to the agent")
+          .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { terminal: focus }); }))
         .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
         .child(div().min_w(0).truncate().text_color(t.muted).child(entry.name))))
       .when(waiting, (el) => el.child(div().text_size(11).text_color(t.dim).child("Its session is closed")))

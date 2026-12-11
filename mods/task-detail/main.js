@@ -1,0 +1,90 @@
+// A task of the anchor's board, read in a dialog: its stage, id and title, its issue and pull request,
+// why it is paused, what was written about it, where it came from, and a way to the agent working on
+// it. Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { props, closeOverlay, theme, run, home } from "herdr";
+
+// Each stage's title and the theme color of its icon, as the anchor draws them.
+const STAGES = {
+  backlog: ["Backlog", "muted"],
+  todo: ["To do", "green"],
+  progress: ["In progress", "working"],
+  review: ["Review", "green"],
+  done: ["Done", "done"],
+};
+
+function age(ms) {
+  if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
+  if (ms < 86400000) return Math.floor(ms / 3600000) + "h ago";
+  return Math.floor(ms / 86400000) + "d ago";
+}
+
+function shortFolder(path) {
+  const h = home();
+  return path && h && path.startsWith(h) ? "~" + path.slice(h.length) : path;
+}
+
+export default class TaskDetail extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+  }
+
+  render() {
+    const t = theme();
+    const p = props() ?? {};
+    const task = p.task;
+    if (!task) return div().size_full().bg(t.popover);
+    const close = () => closeOverlay(p.overlay);
+    const [stage, color] = STAGES[task.stage] ?? STAGES.backlog;
+    const tint = color === "green" ? t.ansi10 || t.ansi2 : t[color];
+    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
+      .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
+      .hover((s) => s.opacity(0.88)).on_click(action).child(text);
+    const link = (id, icon, label, url, iconColor) => h_flex().id(id).flex_none().h(22).px(8).gap(5).items_center().rounded(11).bg(t.hover)
+      .text_size(11.5).text_color(t.muted)
+      .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.border).text_color(t.foreground)).tooltip(url)
+        .on_click((_e, cx) => cx.open_url(url)))
+      .child(svg(icon).size(11).flex_none().text_color(iconColor))
+      .child(label);
+    const fact = (label, value) => h_flex().gap(10).items_start().text_size(12)
+      .child(div().w(64).flex_none().text_color(t.dim).child(label))
+      .child(div().flex_1().min_w(0).text_color(t.muted).child(value));
+    const now = Date.now();
+    const lines = (task.detail ?? "").split(/\r?\n/);
+    return v_flex().id("task-detail").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
+      .size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().gap(8).items_center().text_size(12)
+        .child(svg(`mods/space-anchor/icons/stage-${task.stage}.svg`).size(14).flex_none().text_color(tint))
+        .child(div().font_semibold().text_color(tint).child(stage))
+        .child(div().text_color(t.dim).child(`· ${task.id}`))
+        .child(div().flex_1())
+        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(div().text_size(16).font_semibold().child(task.title))
+      .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(6).flex_wrap()
+        .when(Boolean(task.issue), (row) => row.child(link("td-issue", "mods/space-anchor/icons/issue.svg", `Issue #${task.issue.number}`, task.issue.url, t.ansi10 || t.ansi2)))
+        .when(Boolean(task.pr), (row) => row.child(link("td-pr", "mods/space-anchor/icons/pull-request.svg",
+          `PR #${task.pr.number}${task.pr.state ? ` · ${task.pr.state.toLowerCase()}` : ""}`, task.pr.url, t.muted)))))
+      .when(Boolean(task.pause), (el) => el.child(h_flex().px(10).py(7).gap(8).items_start().rounded(7).bg(t.working + "17")
+        .text_size(12).text_color(t.working)
+        .child(svg("mods/space-anchor/icons/pause.svg").size(12).flex_none().mt(2))
+        .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))))
+      // What was written about it, scrolling when long.
+      .child(div().flex_1().min_h(0).relative().rounded(8).border(1).border_color(t.border).bg(t.background)
+        .child(v_flex().id("td-detail").absolute().inset_0().p(12).gap(6).overflow_y_scroll().text_size(12.8)
+          .children(task.detail
+            ? lines.map((line) => div().min_h(16).text_color(t.foreground).child(line))
+            : [div().text_color(t.dim).child("Nothing written about this task.")]))
+        .child(Scrollbar.vertical("td-detail").absolute().inset_0()))
+      .child(v_flex().gap(5)
+        .when(Boolean(task.from), (el) => el.child(fact("From", `${task.from.name ?? "a session"}${task.from.at ? ` · ${age(now - task.from.at)}` : ""}`)))
+        .when(Boolean(task.from?.cwd), (el) => el.child(fact("Folder", shortFolder(task.from.cwd))))
+        .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch))))
+      .child(h_flex().gap(8).justify_end()
+        .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
+        .child(button("td-close", "Close", true, close)));
+  }
+}

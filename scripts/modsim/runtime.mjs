@@ -108,6 +108,7 @@ class Sim {
       sleep: (ms) => sim.later(ms),
       focus_handle: () => ({ focus() {}, blur() {}, is_focused: () => false }),
       stop_propagation() {}, prevent_default() {},
+      open_url(url) { sim.record("open-url", { url }); },
     };
     return new Proxy(base, { get: (t, k) => (k in t ? t[k] : () => null) });
   }
