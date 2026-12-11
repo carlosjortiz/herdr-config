@@ -68,8 +68,11 @@ export default class Tasks extends View {
     this.refresh(cx);
   }
 
-  refresh(cx) {
-    if (this.busy || checking()) return;
+  // `again`: a board command just changed the board, so a read already under way may predate it:
+  // read once more when that one ends instead of dropping the request.
+  refresh(cx, again = false) {
+    if (checking()) return;
+    if (this.busy) { if (again) this.again = true; return; }
     const where = location();
     if (!where.cwd) return;
     this.busy = true;
@@ -88,6 +91,7 @@ export default class Tasks extends View {
         this.where = where;
         this.busy = false;
         cx.notify();
+        if (this.again) { this.again = false; this.refresh(cx); }
       }
     });
   }
@@ -98,7 +102,7 @@ export default class Tasks extends View {
       const r = await exec("node", [BOARD, ...args], { timeout: 20000 });
       if (r.code !== 0) this.error = (r.stderr || r.stdout).trim();
       if (then) await then(r);
-      this.refresh(cx);
+      this.refresh(cx, true);
       cx.notify();
     });
   }

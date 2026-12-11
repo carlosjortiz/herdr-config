@@ -25,6 +25,32 @@ class Sim {
     this.snapshots = [];
     this.errors = [];
     this.overlay = 0;
+    this.metrics = {};
+  }
+
+  metric(name, value) { this.metrics[name] = value; }
+
+  // The rendered text, in order: what a person reads on screen.
+  text() {
+    this.frame(true);
+    const out = [];
+    const walk = (v) => {
+      if (typeof v === "string" || typeof v === "number") out.push(String(v));
+      const n = v?.__node;
+      if (n) n.children.forEach(walk);
+    };
+    walk(this.tree);
+    return out.join(" / ");
+  }
+
+  // Advances in steps until `test(text)` holds; the time it took, or null within `limit` ms.
+  async until(test, limit = 15000, step = 100) {
+    const start = this.now;
+    while (this.now - start <= limit) {
+      if (test(this.text())) return this.now - start;
+      await this.advance(step);
+    }
+    return null;
   }
 
   record(kind, detail) { this.trace.push({ t: this.now, kind, ...detail }); }
@@ -130,7 +156,7 @@ class Sim {
 
   result() {
     return {
-      trace: this.trace, snapshots: this.snapshots, notifies: this.notifies, renders: this.renders,
+      trace: this.trace, snapshots: this.snapshots, metrics: this.metrics, notifies: this.notifies, renders: this.renders,
       errors: this.errors, storage: Object.fromEntries(this.storage), shared: this.state.shared,
     };
   }

@@ -80,6 +80,8 @@ const ea = effects(before), eb = effects(after);
 report.effects = { same: JSON.stringify(ea) === JSON.stringify(eb), before: ea.length, after: eb.length,
   onlyBefore: ea.filter((x) => !eb.includes(x)).slice(0, 5), onlyAfter: eb.filter((x) => !ea.includes(x)).slice(0, 5) };
 report.cost = { before: cost(before), after: cost(after) };
+report.metrics = Object.fromEntries([...new Set([...Object.keys(before.metrics ?? {}), ...Object.keys(after.metrics ?? {})])]
+  .map((k) => [k, { before: before.metrics?.[k] ?? null, after: after.metrics?.[k] ?? null }]));
 
 if (json) {
   console.log(JSON.stringify(report, null, 2));
@@ -90,6 +92,7 @@ if (json) {
   console.log(`  effects ${report.effects.same ? "same" : "DIFF"} (${report.effects.before} -> ${report.effects.after})`);
   for (const x of report.effects.onlyBefore) console.log(`    only before: ${x.slice(0, 160)}`);
   for (const x of report.effects.onlyAfter) console.log(`    only after:  ${x.slice(0, 160)}`);
+  for (const [k, m] of Object.entries(report.metrics)) console.log(`  metric ${k}: ${m.before} -> ${m.after}`);
   const total = (c) => Object.values(c.calls).reduce((n, x) => n + x, 0);
   console.log(`  cost: processes ${total(report.cost.before)} -> ${total(report.cost.after)}, notifies ${report.cost.before.notifies} -> ${report.cost.after.notifies}, renders ${report.cost.before.renders} -> ${report.cost.after.renders}`);
   for (const k of new Set([...Object.keys(report.cost.before.calls), ...Object.keys(report.cost.after.calls)]))
