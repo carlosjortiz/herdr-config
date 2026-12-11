@@ -2,10 +2,11 @@
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
 // close it. On top, the space (its name and where it lives) beside a tile per thing to open in a new
-// tab: a shell and each installed agent, each with a letter key. Below, the agents open in the space's
-// place (the folder and what is inside it, as the Tasks panel's To do box counts it) in four lanes by
-// what they need from you, and beside them the folder's closed sessions to resume, newest first or
-// best match first for a search (F). Props: { space }.
+// tab: a shell and each installed agent, each with a letter key. Below, the tasks of the space's place
+// (the folder and what is inside it, as the Tasks panel counts it) in five columns by stage, from
+// backlog to done, each card with the status of the agent working on it; above them, the open agents
+// that work on no task. Beside them the folder's closed sessions to resume, newest first or best match
+// first for a search (F). Props: { space }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -26,18 +27,19 @@ const KNOWN = "new-menu.agents";
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 // board lists Claude Code sessions only, and they resume with it.
 const SESSION_AGENT = "claude";
-// The agent lanes, in order: key, title, theme color, what the lane says when empty.
-const LANES = [
-  ["needs", "Needs you", "blocked", "Nothing waits on you"],
-  ["working", "Working", "working", "Nothing running"],
-  ["queued", "Queued", "muted", "No queued agents"],
-  ["done", "Done", "done", "Nothing done yet"],
+// The task columns, in order: the stage `board agents` gives, its title, its icon's color, what it says empty.
+const COLUMNS = [
+  ["backlog", "Backlog", "muted", "Nothing put off"],
+  ["todo", "To do", "green", "Nothing taken"],
+  ["progress", "In progress", "working", "Nothing in progress"],
+  ["review", "Review", "green", "Nothing in review"],
+  ["done", "Done", "done", "Nothing done this week"],
 ];
-// The lane of each stage `board agents` gives; a review waits on you.
-const STAGE_LANE = { backlog: "queued", todo: "queued", progress: "working", review: "needs", done: "done" };
+// The stages a session works in.
+const OPEN_STAGES = ["todo", "progress", "review"];
 const KANBAN_EVERY = 4000;
 // Every live anchor's kanban comes from one `board agents` run for all their places, at most every
-// KANBAN_EVERY: one process however many anchors are alive, and a hidden anchor's lanes stay current,
+// KANBAN_EVERY: one process however many anchors are alive, and a hidden anchor's board stays current,
 // so coming back to one shows its agents where they are. Shared by every copy (one VM).
 const kanbans = globalThis[Symbol.for("herdr.spaceAnchor.kanbans.v1")] ??= { asked: new Map(), answers: new Map(), at: 0, since: 0 };
 // An anchor that stopped asking (closed) drops out of the run after this long.
@@ -132,10 +134,20 @@ function agentIcon(a, color, size = 14) {
   return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
 }
 
-// An agent waiting on you (it, its board or its task says blocked) needs you whatever its stage.
-function laneOf({ agent, entry, stage }) {
-  const blocked = agent.status === "blocked" || entry?.blocked > 0 || entry?.task?.status === "blocked";
-  return blocked ? "needs" : STAGE_LANE[stage] ?? "queued";
+function stageIcon(t, stage, size = 13) {
+  const color = (COLUMNS.find(([key]) => key === stage) ?? COLUMNS[0])[2];
+  return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
+}
+
+// An agent's status as the Agents panel draws it (my-agents' status()): working spins, blocked asks
+// for you, later is a clock, idle a ring, done a dot. Kept in step with my-agents.
+function agentMark(t, status) {
+  if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+  if (status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+  if (status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(t.ansi10 || t.ansi2);
+  if (status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+  if (status === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(t.done);
+  return null;
 }
 
 // Each launcher's key, in order: the first letter of its name that no earlier one took, else none.
@@ -299,78 +311,117 @@ export default class Anchor extends View {
     return true;
   }
 
-  // Herdr's open agents inside the place (by their pane's folder, or because board places their
-  // session there, as for a worktree kept elsewhere), each with its board entry and column.
-  cards(s) {
+  // The place's tasks, each with the board entry and Herdr agent of the open session working on it, and
+  // the open agents of the place that work on no task: those board knows with no task, and Herdr's
+  // agents inside the place board doesn't know (another program, a session without hooks).
+  board(s) {
     const k = this.kanban;
-    if (!k || k.for !== place(s)) return [];
-    const byTerminal = new Map(k.agents.filter((x) => x.terminal).map((x) => [x.terminal, x]));
-    const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    if (!k || k.for !== place(s)) return { tasks: [], loose: [] };
     const free = mainFree();
-    return agents().map((a) => ({ ...a, status: (a.status === "working" && free.get(a.address)) || a.status })).filter((a) => byTerminal.has(a.address) || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
-      .map((a) => {
-        const entry = byTerminal.get(a.address) ?? null;
-        return { agent: a, pane: paneOf.get(a.address) ?? null, entry, stage: entry?.stage ?? "backlog" };
-      })
-      .sort((x, y) => y.agent.seq - x.agent.seq);
+    const live = new Map(agents().map((a) => [a.address, { ...a, status: (a.status === "working" && free.get(a.address)) || a.status }]));
+    const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    const bySession = new Map(k.agents.map((x) => [x.sessionId, x]));
+    const at = (terminal) => ({ agent: terminal ? live.get(terminal) ?? null : null, pane: terminal ? paneOf.get(terminal) ?? null : null });
+    // A done task's session may have moved on: only an open task shows its agent.
+    const tasks = (k.tasks ?? []).map((task) => {
+      const entry = task.session?.open && OPEN_STAGES.includes(task.stage) ? bySession.get(task.session.id) ?? null : null;
+      return { task, entry, ...at(entry?.terminal ?? (task.session?.open ? task.session.terminal : null)) };
+    });
+    const known = new Set(k.agents.map((x) => x.terminal).filter(Boolean));
+    const loose = [
+      ...k.agents.filter((x) => !x.work).map((entry) => ({ entry, ...at(entry.terminal) })),
+      ...[...live.values()].filter((a) => !known.has(a.address) && k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r)))
+        .map((a) => ({ entry: null, agent: a, pane: paneOf.get(a.address) ?? null })),
+    ];
+    return { tasks, loose };
   }
 
-  card(t, c, root) {
-    const { agent: a, pane: p, entry: e } = c;
-    const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
-    const name = e?.name || p?.name || named(a.tab_name) || a.title || a.program?.name || a.address;
-    const cwd = p?.cwd || e?.cwd;
-    // A folder inside the place reads relative to it; the place itself by its name.
-    const clean = (cwd ?? "").replace(/[\\/]+$/, "");
-    const folder = !cwd || !under(cwd, root) ? shortFolder(cwd) : clean.slice(norm(root).length + 1) || clean.split(/[\\/]/).pop();
-    const mark = a.status === "working" ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
-      : a.status === "blocked" ? svg("mods/tasks/icons/wait.svg").size(12).flex_none().text_color(t.blocked)
-      : a.status === "done" ? svg("mods/tasks/icons/check.svg").size(12).flex_none().text_color(t.done) : null;
-    const task = e?.task;
-    // A request with no plan yet has no goal: what the agent is doing stands in for it.
-    const work = task ? `${task.id} ${task.title}` : e?.goal || e?.activity || (e ? "No tasks yet" : "No board");
-    return v_flex().id(`anchor-card-${a.address}`).p(9).gap(5).rounded(8).border(1).border_color(t.border).bg(t.raised)
-      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: a.address }))
+  // A task: its stage, title and the status of the agent on it; its id, issue and pull request; the
+  // session working on it; where it is (branch, or how it ended) and the session's steps; why it waits.
+  taskCard(t, { task, entry, agent }) {
+    const now = this.kanban?.now ?? Date.now();
+    const mark = agent ? agentMark(t, agent.status) : null;
+    const chip = (id, icon, label, color) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
+      .text_size(10.5).text_color(t.muted)
+      .when(Boolean(icon), (el) => el.child(svg(icon).size(10).flex_none().text_color(color)))
+      .child(label);
+    const prState = task.pr?.state ? ` · ${task.pr.state.toLowerCase()}` : "";
+    const where = task.stage === "done"
+      ? `${task.pr ? "PR merged" : task.merged ? `merged into ${task.merged}` : "done"} · ${age(now - (task.doneAt ?? now))}`
+      : task.stage === "backlog" ? task.detail ?? `put off ${age(now - task.stageAt)}` : task.branch ?? "";
+    const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
+    const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
+    const focus = entry?.terminal ?? null;
+    return v_flex().id(`anchor-task-${task.id}`).p(9).gap(6).rounded(8).border(1).border_color(t.border).bg(t.raised)
+      .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
       .child(h_flex().gap(7).items_center().min_w(0)
-        .when(Boolean(a.program?.icon), (el) => el.child(agentIcon(a.program, t.muted)))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
+        .child(stageIcon(t, task.stage))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(task.title))
         .when(Boolean(mark), (el) => el.child(mark)))
-      .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
-        .child(svg("mods/workspace-chrome/folder.svg").size(11).flex_none())
-        .child(div().min_w(0).truncate().child(folder))
-        .when(Boolean(p?.branch), (el) => el
-          .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())
-          .child(div().flex_none().max_w(110).truncate().child(p.branch))))
-      .child(h_flex().gap(6).items_center().min_w(0).text_size(11)
-        .when(Boolean(e?.total), (el) => el.child(div().flex_none().text_color(t.muted).child(`${e.done}/${e.total}`)))
-        .child(div().flex_1().min_w(0).truncate()
-          .text_color(task?.status === "blocked" ? t.blocked : task ? t.foreground : t.dim).child(work)))
-      .when(Boolean(e?.total), (el) => el.child(div().h(3).rounded(2).bg(t.border)
-        .child(div().h_full().rounded(2).bg(t.working).w(`${Math.round((100 * e.done) / e.total)}%`))));
+      .child(h_flex().gap(5).flex_wrap().min_w(0)
+        .child(chip(`anchor-task-${task.id}-id`, null, task.id))
+        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2)))
+        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted))))
+      .when(Boolean(entry), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
+        .child(div().min_w(0).truncate().text_color(t.muted).child(entry.name))))
+      .when(waiting, (el) => el.child(div().text_size(11).text_color(t.dim).child("Its session is closed")))
+      .when(Boolean(where) || Boolean(steps), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .when(Boolean(task.branch) && !["done", "backlog"].includes(task.stage), (row) => row.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().child(where))
+        .when(Boolean(steps), (row) => row.child(div().flex_none().text_color(t.muted).child(steps)))))
+      .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
+        .text_size(11).text_color(t.working)
+        .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
+        .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
   }
 
-  // The open agents in their lanes. A lane with none says so in one box, not an empty column.
-  lanes(t, s) {
-    if (s.machine) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Agents list on this computer only.");
-    const cards = this.cards(s);
-    const root = this.kanban?.scope?.node ?? norm(place(s));
-    const lane = ([key, title, color, empty]) => {
-      const mine = cards.filter((c) => laneOf(c) === key);
-      return v_flex().id(`anchor-lane-${key}`).flex_1().min_w(0).min_h(0).gap(10)
+  // An open agent with no task: its name and status, its steps and what it works on.
+  looseCard(t, { entry, agent, pane }) {
+    const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
+    const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
+    const mark = agent ? agentMark(t, agent.status) : null;
+    // A request with no plan yet has no goal: what the agent is doing stands in for it.
+    const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
+    const focus = entry?.terminal ?? agent?.address ?? null;
+    return v_flex().id(`anchor-loose-${focus ?? entry?.sessionId}`).w(250).h(54).flex_none().px(10).py(8).gap(4).justify_center()
+      .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
+      .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
+      .child(h_flex().gap(7).items_center().min_w(0)
+        .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 12)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
+        .when(Boolean(mark), (row) => row.child(mark)))
+      .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+        .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
+        .child(div().flex_1().min_w(0).truncate().child(work)));
+  }
+
+  // The agents with no task in one row that scrolls sideways, then the tasks in a column per stage. A
+  // column with none says so in one box, not an empty column.
+  tasksView(t, s) {
+    if (s.machine) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
+    const { tasks, loose } = this.board(s);
+    const when = (x) => (x.task.stage === "done" ? x.task.doneAt : x.task.stageAt) ?? 0;
+    const column = ([key, title, , empty]) => {
+      const mine = tasks.filter((x) => x.task.stage === key).sort((a, b) => when(b) - when(a));
+      return v_flex().id(`anchor-column-${key}`).flex_1().min_w(0).min_h(0).gap(10)
         .child(h_flex().flex_none().gap(7).items_center()
-          .child(div().size(8).flex_none().rounded(4).bg(t[color]))
+          .child(stageIcon(t, key, 14))
           .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(title))
           .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
         .child(mine.length
           ? div().flex_1().min_h(0).relative()
-            .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((c) => this.card(t, c, root))))
+            .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => this.taskCard(t, x))))
             .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
           : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
             .text_size(12).text_color(t.dim).child(empty));
     };
     return v_flex().flex_1().min_w(0).min_h(0).gap(12)
-      .child(heading(t, `OPEN AGENTS · ${cards.length}`))
-      .child(h_flex().id("anchor-lanes").flex_1().min_h(0).gap(14).items_stretch().children(LANES.map(lane)));
+      .when(loose.length > 0, (el) => el
+        .child(heading(t, `NO TASK · ${loose.length}`))
+        .child(h_flex().id("anchor-loose").flex_none().w_full().gap(10).pb(4).overflow_x_scrollbar().children(loose.map((x) => this.looseCard(t, x)))))
+      .child(heading(t, `TASKS · ${tasks.length}`))
+      .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
   }
 
   // The closed sessions, newest first, or with a query the ones that match, best first (newest on a tie).
@@ -544,7 +595,7 @@ export default class Anchor extends View {
     const parent = parents[parents.length - 1] ?? this.mainSpace(s);
     const launchers = this.launchers(t, s);
     const hint = (keys, text) => h_flex().flex_none().gap(4).items_center().children(keys.map((k) => kbd(t, k))).child(div().pl(2).child(text));
-    // The space and the launchers, then the agent lanes beside the sessions to resume, which take the
+    // The space and the launchers, then the tasks beside the sessions to resume, which take the
     // rest of the height, then the keys. The head keeps its height: the tiles wrap into a second row
     // inside it when the pane is narrow.
     return v_flex().id("anchor").size_full().p(30).gap(24).bg(t.background)
@@ -557,7 +608,7 @@ export default class Anchor extends View {
           .child(this.location(t, s, parent)))
         .child(h_flex().flex_1().min_w(0).flex_wrap().justify_end().content_start().gap(8).children(launchers.map((l) => this.tile(t, l)))))
       .child(h_flex().id("anchor-body").flex_1().min_h(0).gap(24).items_stretch()
-        .child(this.lanes(t, s))
+        .child(this.tasksView(t, s))
         .child(this.rail(t, s)))
       .child(h_flex().id("anchor-keys").flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border)
         .text_size(11.5).text_color(t.dim)
