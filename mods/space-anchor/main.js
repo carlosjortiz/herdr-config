@@ -11,17 +11,10 @@
 // saying where it belongs, shown by the layout's work-stack in place of the work area (my-brand's
 // button). Esc, or focusing any pane, brings the work area back.
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, props, run, theme, home, shared, setShared, knownAgents, checking, exec, openOverlay, layout } from "herdr";
-
-// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
-// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
-// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
-const mainFree = () => {
-  const seen = new Set(shared("main.seen") ?? []);
-  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
-};
+import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout } from "herdr";
+import { norm, under, fold, age, shortFolder, agentIcon, heading, boardItems, taskBoard } from "./board.js";
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
@@ -30,16 +23,6 @@ const KNOWN = "new-menu.agents";
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 // board lists Claude Code sessions only, and they resume with it.
 const SESSION_AGENT = "claude";
-// The task columns, in order: the stage `board agents` gives, its title, its icon's color, what it says empty.
-const COLUMNS = [
-  ["backlog", "Backlog", "muted", "Nothing put off"],
-  ["todo", "To do", "green", "Nothing taken"],
-  ["progress", "In progress", "working", "Nothing in progress"],
-  ["review", "Review", "green", "Nothing in review"],
-  ["done", "Done", "done", "Nothing done this week"],
-];
-// The stages a session works in.
-const OPEN_STAGES = ["todo", "progress", "review"];
 const KANBAN_EVERY = 4000;
 // Every live anchor's kanban comes from one `board agents` run for all their places, at most every
 // KANBAN_EVERY: one process however many anchors are alive, and a hidden anchor's board stays current,
@@ -51,10 +34,6 @@ const ASKED_FOR = 10000;
 const TILE = 40;
 // The search's key, never a launcher's.
 const SEARCH_KEY = "f";
-
-// One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
-const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-const under = (p, root) => { const a = norm(p), r = norm(root); return r !== "" && (a === r || a.startsWith(r + "\\")); };
 
 // The layout's stack that holds the work area and the global board (layouts/my-main.json).
 const WORK_STACK = "work-stack";
@@ -69,14 +48,6 @@ function findNode(node, id) {
 const boardShown = () => findNode(layout(), WORK_STACK)?.active === "board";
 const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
 
-// A space avatar's color, as my-spaces draws it from shared "space.colors". Kept in step with MARK there.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-// A top-level space's type icon replaces its letter (my-spaces' TYPE_ICONS, read from shared "space.types").
-const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
-
-// Lowercase without accents, so "pagina" finds "Página".
-const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-
 // How well a session's name matches the query: every word must appear; a word that starts the
 // name or one of its words counts more, and the whole query as typed counts most. 0 is no match.
 function score(name, query) {
@@ -89,18 +60,6 @@ function score(name, query) {
     total += at === 0 ? 3 : new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(text) ? 2 : 1;
   }
   return total + (words.length > 1 && text.includes(fold(query).trim()) ? 2 : 0);
-}
-
-function age(ms) {
-  if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
-  if (ms < 86400000) return Math.floor(ms / 3600000) + "h ago";
-  return Math.floor(ms / 86400000) + "d ago";
-}
-
-function shortFolder(path) {
-  if (!path) return "~";
-  const h = home();
-  return path === h ? "~" : path.startsWith(h) ? "~" + path.slice(h.length) : path;
 }
 
 // Where a space is now: its first terminal's live folder (the anchor pane has none),
@@ -123,28 +82,6 @@ function ancestors(s) {
     out.unshift(parent);
   }
   return out;
-}
-
-// Where a folder belongs in Herdr, as the sidebar shows it: the space of this computer whose place
-// holds it (the deepest), and above it its parent spaces (a worktree's is the space of its checkout)
-// and its workspace. { top, chain, workspace } or null when no space holds it.
-function belonging(cwd) {
-  let best = null, depth = -1;
-  for (const s of spaces()) {
-    const at = s.machine ? null : place(s);
-    if (at && under(cwd, at) && norm(at).length > depth) { best = s; depth = norm(at).length; }
-  }
-  if (!best) return null;
-  let chain = [...ancestors(best), best];
-  const tree = /^(.*?)\\\.worktrees(\\|$)/.exec(norm(place(best)));
-  if (tree && chain.length === 1) {
-    const main = belonging(tree[1]);
-    if (main) chain = [...main.chain, best];
-  }
-  const top = chain[0];
-  const wsId = (shared("space.workspace") ?? {})[top.id]?.ws;
-  const workspace = (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).find((w) => w.id === wsId)?.name ?? null;
-  return { top, chain, workspace };
 }
 
 // git prints C:/x/y on Windows; show paths the way the rest of the app does.
@@ -172,33 +109,6 @@ async function checkout(folder, on) {
   };
 }
 
-function agentIcon(a, color, size = 14) {
-  if (!a.icon) return null;
-  return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
-}
-
-// A task read in a dialog (the task-detail mod): what was written about it, where it came from, and
-// a way to the agent working on it.
-function openTask(task, entry) {
-  openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
-}
-
-function stageIcon(t, stage, size = 13) {
-  const color = (COLUMNS.find(([key]) => key === stage) ?? COLUMNS[0])[2];
-  return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
-}
-
-// An agent's status as the Agents panel draws it (my-agents' status()): working spins, blocked asks
-// for you, later is a clock, idle a ring, done a dot. Kept in step with my-agents.
-function agentMark(t, status) {
-  if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-  if (status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
-  if (status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(t.ansi10 || t.ansi2);
-  if (status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-  if (status === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(t.done);
-  return null;
-}
-
 // Each launcher's key, in order: the first letter of its name that no earlier one took, else none.
 function letters(names) {
   const taken = new Set([SEARCH_KEY]);
@@ -214,10 +124,6 @@ function kbd(t, label) {
     .border_color(t.border).bg(t.background).text_size(10.5).font_medium().text_color(t.muted).child(label);
 }
 
-function heading(t, text) {
-  return div().flex_none().text_size(11).font_semibold().text_color(t.dim).child(text);
-}
-
 export default class Anchor extends View {
   init(_props, cx) {
     this.repo = null;
@@ -230,28 +136,30 @@ export default class Anchor extends View {
     this.handle = cx.focus_handle();
     this.typing = false;
     this.paneFocused = false;
-    this.global = Boolean(props()?.global);
+    this.initProps = _props ?? null;
+    this.shownAt = null;
     this.filter = "";
     if (checking()) return;
-    if (this.global) {
-      this.filterInput = InputState.new({ placeholder: "Filter by title or space…" });
-      this.filterInput.on("change", (_e, cx) => { this.filter = this.filterInput.value(); cx.notify(); });
-      this.filterInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
-      this.filterInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
-      // Shown: take the keyboard (Esc goes back) and note the focused pane; focusing another pane
-      // (a space in the sidebar, an agent) brings the work area back.
-      cx.timer.every(300, (cx) => {
-        const shown = boardShown();
-        if (shown && !this.shownAt) {
-          this.shownAt = focused()?.pane ?? "";
-          cx.timer.after(0, () => this.handle.focus());
-          this.refreshKanban(this.space(), cx);
-        } else if (!shown) this.shownAt = null;
-        else if ((focused()?.pane ?? "") !== this.shownAt) backToWork();
-      });
-      cx.timer.every(3000, (cx) => { if (boardShown()) this.refreshKanban(this.space(), cx); });
-      return;
-    }
+    // The global board's parts. Its props may arrive after init, so the timers ask this.global each time.
+    this.filterInput = InputState.new({ placeholder: "Filter by title or space…" });
+    this.filterInput.on("change", (_e, cx) => { this.filter = this.filterInput.value(); cx.notify(); });
+    this.filterInput.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.filterInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    // Shown: take the keyboard (Esc goes back) and note where the focus is; going to another space,
+    // tab or pane while it shows brings the work area back (my-spaces and my-agents also do so).
+    const focusAt = () => { const f = focused(); return `${f?.space ?? ""}|${f?.tab ?? ""}|${f?.pane ?? ""}`; };
+    cx.timer.every(300, (cx) => {
+      if (!this.global) return;
+      const shown = boardShown();
+      if (shown && this.shownAt === null) {
+        this.shownAt = focusAt();
+        cx.timer.after(0, () => this.handle.focus());
+        this.refreshKanban(this.space(), cx);
+      } else if (!shown) this.shownAt = null;
+      else if (focusAt() !== this.shownAt) backToWork();
+    });
+    cx.timer.every(3000, (cx) => { if (this.global && boardShown()) this.refreshKanban(this.space(), cx); });
+    if (this.global) return;
     this.input = InputState.new({ placeholder: "Search recent sessions…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
     this.input.on("submit", () => { const first = this.shown()[0]; if (first) this.resume(first); });
@@ -261,7 +169,7 @@ export default class Anchor extends View {
     cx.timer.every(3000, (cx) => {
       this.refreshRepo(cx);
       const s = this.space();
-      if (s) this.refreshKanban(s, cx);
+      if (s && !this.global) this.refreshKanban(s, cx);
     });
     // A hidden anchor doesn't render, so render can't see Herdr's focus leave its pane: notice it here,
     // or coming back to the space would not hand the keys to the anchor again.
@@ -278,6 +186,11 @@ export default class Anchor extends View {
       }
       cx.notify();
     });
+  }
+
+  // A layout block's props may reach the copy after init: read them each time.
+  get global() {
+    return Boolean((props() ?? this.initProps)?.global);
   }
 
   space() {
@@ -386,165 +299,12 @@ export default class Anchor extends View {
     return true;
   }
 
-  // The place's tasks, each with the board entry and Herdr agent of the open session working on it, and
-  // the open agents of the place that work on no task: those board knows with no task, and Herdr's
-  // agents inside the place board doesn't know (another program, a session without hooks).
-  board(s) {
-    const k = this.kanban;
-    if (!k || k.for !== this.kanbanKey(s)) return { tasks: [], loose: [] };
-    const free = mainFree();
-    const live = new Map(agents().map((a) => [a.address, { ...a, status: (a.status === "working" && free.get(a.address)) || a.status }]));
-    const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    const bySession = new Map(k.agents.map((x) => [x.sessionId, x]));
-    const at = (terminal) => ({ agent: terminal ? live.get(terminal) ?? null : null, pane: terminal ? paneOf.get(terminal) ?? null : null });
-    // A done task's session may have moved on: only an open task shows its agent.
-    const tasks = (k.tasks ?? []).map((task) => {
-      const entry = task.session?.open && OPEN_STAGES.includes(task.stage) ? bySession.get(task.session.id) ?? null : null;
-      return { task, entry, ...at(entry?.terminal ?? (task.session?.open ? task.session.terminal : null)) };
-    });
-    const known = new Set(k.agents.map((x) => x.terminal).filter(Boolean));
-    const loose = [
-      ...k.agents.filter((x) => !x.work).map((entry) => ({ entry, ...at(entry.terminal) })),
-      ...[...live.values()].filter((a) => !known.has(a.address) && (this.global || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r))))
-        .map((a) => ({ entry: null, agent: a, pane: paneOf.get(a.address) ?? null })),
-    ];
-    return { tasks, loose };
-  }
-
-  // A task: its stage, title and the status of the agent on it; its id, issue and pull request; the
-  // session working on it; where it is (branch, or how it ended) and the session's steps; why it waits.
-  taskCard(t, { task, entry, agent }) {
-    const now = this.kanban?.now ?? Date.now();
-    const mark = agent ? agentMark(t, agent.status) : null;
-    // A chip does its own thing, never the card's: a page (issue, pull request) opens in the browser,
-    // the id opens the task.
-    const chip = (id, icon, label, color, open = null, tip = null) => h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover)
-      .text_size(10.5).text_color(t.muted)
-      .when(Boolean(open), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).when(Boolean(tip), (c) => c.tooltip(tip))
-        .on_click((_e, cx) => { cx.stop_propagation(); open(cx); }))
-      .when(Boolean(icon), (el) => el.child(svg(icon).size(10).flex_none().text_color(color)))
-      .child(label);
-    const prState = task.pr?.state ? ` · ${task.pr.state.toLowerCase()}` : "";
-    const where = task.stage === "done"
-      ? `${task.pr ? "PR merged" : task.merged ? `merged into ${task.merged}` : "done"} · ${age(now - (task.doneAt ?? now))}`
-      : task.stage === "backlog" ? task.detail ?? `put off ${age(now - task.stageAt)}` : task.branch ?? "";
-    const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
-    const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
-    const focus = entry?.terminal ?? null;
-    const page = (url) => (url ? (cx) => cx.open_url(url) : null);
-    // The card opens the task: its issue when it has one, else the task itself.
-    return v_flex().id(`anchor-task-${task.id}`).p(9).gap(6).rounded(8).border(1).border_color(t.border).bg(t.raised)
-      .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
-      .when(this.global, (el) => el.child(this.lineageRow(t, task.cwd)))
-      .child(h_flex().gap(7).items_center().min_w(0)
-        .child(stageIcon(t, task.stage))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(task.title))
-        .when(Boolean(mark), (el) => el.child(mark)))
-      .child(h_flex().gap(5).flex_wrap().min_w(0)
-        .child(chip(`anchor-task-${task.id}-id`, null, task.id, null, () => openTask(task, entry), "Open the task"))
-        .when(Boolean(task.issue), (el) => el.child(chip(`anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, page(task.issue.url), task.issue.url)))
-        .when(Boolean(task.pr), (el) => el.child(chip(`anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg", `PR #${task.pr.number}${prState}`, t.muted, page(task.pr.url), task.pr.url))))
-      // The agent's row goes to the agent.
-      .when(Boolean(entry), (el) => el.child(h_flex().id(`anchor-task-${task.id}-agent`).gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
-        .when(Boolean(focus), (row) => row.cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip("Go to the agent")
-          .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { terminal: focus }); }))
-        .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
-        .child(div().min_w(0).truncate().text_color(t.muted).child(entry.name))))
-      .when(waiting, (el) => el.child(div().text_size(11).text_color(t.dim).child("Its session is closed")))
-      .when(Boolean(where) || Boolean(steps), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
-        .when(Boolean(task.branch) && !["done", "backlog"].includes(task.stage), (row) => row.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
-        .child(div().flex_1().min_w(0).truncate().child(where))
-        .when(Boolean(steps), (row) => row.child(div().flex_none().text_color(t.muted).child(steps)))))
-      .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
-        .text_size(11).text_color(t.working)
-        .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
-        .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
-  }
-
-  // An open agent with no task: its name and status, its steps and what it works on.
-  looseCard(t, { entry, agent, pane }) {
-    const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
-    const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
-    const mark = agent ? agentMark(t, agent.status) : null;
-    // A request with no plan yet has no goal: what the agent is doing stands in for it.
-    const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
-    const focus = entry?.terminal ?? agent?.address ?? null;
-    return v_flex().id(`anchor-loose-${focus ?? entry?.sessionId}`).w(250).h(54).flex_none().px(10).py(8).gap(4).justify_center()
-      .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
-      .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
-      .when(this.global, (el) => el.h(72).child(this.lineageRow(t, entry?.cwd ?? pane?.cwd)))
-      .child(h_flex().gap(7).items_center().min_w(0)
-        .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 12)))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
-        .when(Boolean(mark), (row) => row.child(mark)))
-      .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
-        .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
-        .child(div().flex_1().min_w(0).truncate().child(work)));
-  }
-
-  // Where a card belongs, style B: the top space's avatar as the sidebar draws it, then workspace › space ›
-  // subspace (a worktree by its branch). A folder no space holds shows as a path.
-  lineageRow(t, cwd) {
-    const b = cwd ? belonging(cwd) : null;
-    const row = h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim);
-    if (!b) return row.child(div().min_w(0).truncate().child(shortFolder(cwd)));
-    const color = (shared("space.colors") ?? {})[b.top.id] ?? "ansi6";
-    const type = (shared("space.types") ?? {})[b.top.id];
-    const avatar = h_flex().size(14).flex_none().rounded(4).items_center().justify_center()
-      .bg(color.startsWith("#") ? color : MARK[color] ?? t[color])
-      .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(9).text_color("#ffffff")
-        : div().text_size(9).font_semibold().text_color("#ffffff").child([...(b.top.name || "?")][0].toUpperCase()));
-    const sep = () => div().flex_none().text_color(t.border).child("›");
-    const parts = b.chain.map((sp) => {
-      const tree = /\\\.worktrees\\/.test(norm(place(sp)));
-      return h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
-        .when(tree, (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
-        .child(div().min_w(0).truncate().child(sp.name));
-    });
-    return row.child(avatar)
-      .when(Boolean(b.workspace), (el) => el.child(div().flex_none().child(b.workspace)).child(sep()))
-      .children(parts.flatMap((part, i) => (i ? [sep(), part] : [part])));
-  }
-
-  // The global board's filter: a task or agent whose title, id or place holds every word.
-  matches(text, cwd) {
-    const words = fold(this.filter).split(/\s+/).filter(Boolean);
-    if (!words.length) return true;
-    const b = cwd ? belonging(cwd) : null;
-    const hay = fold([text, b?.workspace, ...(b?.chain ?? []).map((x) => x.name), cwd].filter(Boolean).join(" "));
-    return words.every((w) => hay.includes(w));
-  }
-
-  // The agents with no task in one row that scrolls sideways, then the tasks in a column per stage. A
-  // column with none says so in one box, not an empty column.
+  // The board of this place, or of every place on the global board: board.js draws it.
   tasksView(t, s) {
     if (s?.machine && !this.global) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
-    const all = this.board(s);
-    const tasks = all.tasks.filter((x) => !this.global || this.matches(`${x.task.title} ${x.task.id}`, x.task.cwd));
-    const loose = all.loose.filter((x) => !this.global || this.matches(x.entry?.name ?? x.agent?.title ?? "", x.entry?.cwd ?? x.pane?.cwd));
-    const when = (x) => (x.task.stage === "done" ? x.task.doneAt : x.task.stageAt) ?? 0;
-    const column = ([key, title, , empty]) => {
-      const mine = tasks.filter((x) => x.task.stage === key).sort((a, b) => when(b) - when(a));
-      return v_flex().id(`anchor-column-${key}`).flex_1().min_w(0).min_h(0).gap(10)
-        .child(h_flex().flex_none().gap(7).items_center()
-          .child(stageIcon(t, key, 14))
-          .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(title))
-          .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
-        .child(mine.length
-          ? div().flex_1().min_h(0).relative()
-            .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => this.taskCard(t, x))))
-            .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
-          : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
-            .text_size(12).text_color(t.dim).child(empty));
-    };
-    return v_flex().flex_1().min_w(0).min_h(0).gap(12)
-      .when(loose.length > 0, (el) => el
-        .child(heading(t, `NO TASK · ${loose.length}`))
-        // A fixed height: a scrolling row takes all the height it is given.
-        .child(div().flex_none().h(this.global ? 84 : 66).w_full().min_w(0)
-          .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => this.looseCard(t, x))))))
-      .child(heading(t, `TASKS · ${tasks.length}`))
-      .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
+    const k = this.kanban;
+    const items = k && k.for === this.kanbanKey(s) ? boardItems(k, { global: this.global }) : { tasks: [], loose: [] };
+    return taskBoard(t, items, { global: this.global, filter: this.filter, now: k?.now ?? Date.now() });
   }
 
   // The closed sessions, newest first, or with a query the ones that match, best first (newest on a tie).
@@ -728,7 +488,9 @@ export default class Anchor extends View {
           .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
           .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.5).text_color(t.foreground))))
         .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.dim).child(kbd(t, "Esc")).child("back to work")))
-      .child(h_flex().flex_1().min_h(0).child(this.tasksView(t, s)));
+      // Stretched: an h_flex centers its children, and the columns' lists fill their box, so a centered
+      // board was one card tall.
+      .child(h_flex().flex_1().min_h(0).w_full().items_stretch().child(this.tasksView(t, s)));
   }
 
   render(cx) {

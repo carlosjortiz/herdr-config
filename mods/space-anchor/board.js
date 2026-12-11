@@ -1,0 +1,293 @@
+// The task board that the anchor tab and the global board both draw, so the two never drift: the tasks
+// in a column per stage, and above them the open agents that work on no task. boardItems() joins
+// `board agents`' answer with Herdr's live agents and panes; taskBoard() draws them. On the global board
+// each card also says where it belongs (style B), and a filter narrows the cards.
+import { div, svg, image } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { panes, agents, terminals, spaces, run, home, shared, openOverlay } from "herdr";
+
+// One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
+export const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+export const under = (p, root) => { const a = norm(p), r = norm(root); return r !== "" && (a === r || a.startsWith(r + "\\")); };
+
+// Lowercase without accents, so "pagina" finds "Página".
+export const fold = (text) => String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+export function age(ms) {
+  if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
+  if (ms < 86400000) return Math.floor(ms / 3600000) + "h ago";
+  return Math.floor(ms / 86400000) + "d ago";
+}
+
+export function shortFolder(path) {
+  if (!path) return "~";
+  const h = home();
+  return path === h ? "~" : path.startsWith(h) ? "~" + path.slice(h.length) : path;
+}
+
+export function agentIcon(a, color, size = 14) {
+  if (!a.icon) return null;
+  return a.tint ? svg(a.icon).size(size).flex_none().text_color(color) : image(a.icon).size(size).flex_none();
+}
+
+export function heading(t, text) {
+  return div().flex_none().text_size(11).font_semibold().text_color(t.dim).child(text);
+}
+
+// Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
+// terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
+// listed it in shared "main.seen". Kept in step with mainFree in my-agents.
+const mainFree = () => {
+  const seen = new Set(shared("main.seen") ?? []);
+  return new Map(terminals().filter((x) => x.labels?.main === "free").map((x) => [x.address, seen.has(x.address) ? "idle" : "done"]));
+};
+
+// The stages a session works in.
+export const OPEN_STAGES = ["todo", "progress", "review"];
+// The task columns, in order: the stage `board agents` gives, its title, its icon's color, what it says empty.
+const COLUMNS = [
+  ["backlog", "Backlog", "muted", "Nothing put off"],
+  ["todo", "To do", "green", "Nothing taken"],
+  ["progress", "In progress", "working", "Nothing in progress"],
+  ["review", "Review", "green", "Nothing in review"],
+  ["done", "Done", "done", "Nothing done this week"],
+];
+
+// A space avatar's color, as my-spaces draws it from shared "space.colors". Kept in step with MARK there.
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+// A top-level space's type icon replaces its letter (my-spaces' TYPE_ICONS, read from shared "space.types").
+const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+
+function stageIcon(t, stage, size = 13) {
+  const color = (COLUMNS.find(([key]) => key === stage) ?? COLUMNS[0])[2];
+  return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
+}
+
+// An agent's status as the Agents panel draws it (my-agents' status()): working spins, blocked asks
+// for you, later is a clock, idle a ring, done a dot. Kept in step with my-agents.
+function agentMark(t, status) {
+  if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+  if (status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+  if (status === "later") return svg("mods/workspace-chrome/clock.svg").size(12).mx(1).flex_none().text_color(t.ansi10 || t.ansi2);
+  if (status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
+  if (status === "done") return div().size(7).mx(3).flex_none().rounded(4).bg(t.done);
+  return null;
+}
+
+// A task read in a dialog (the task-detail mod): what was written about it, where it came from, and
+// a way to the agent working on it.
+function openTask(task, entry) {
+  openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
+}
+
+// What the global board needs to say where each card belongs, read from Herdr once per render: every
+// space of this computer with its place, the parent map, and each top space's workspace. Asking spaces()
+// and panes() per card made a render with many spaces run out of time.
+function lineageIndex() {
+  const firstCwd = new Map();
+  for (const p of panes()) if (p.cwd && !firstCwd.has(p.tab)) firstCwd.set(p.tab, p.cwd);
+  const all = spaces();
+  const list = all.filter((s) => !s.machine).map((s) => ({ s, at: norm((s.tabs ?? []).map((c) => firstCwd.get(c.id)).find(Boolean) || s.folder) }));
+  return {
+    list,
+    byId: new Map(all.map((x) => [x.id, x])),
+    subs: shared("subspaces") ?? {},
+    spaceWs: shared("space.workspace") ?? {},
+    workspaces: Array.isArray(shared("workspaces")) ? shared("workspaces") : [],
+    colors: shared("space.colors") ?? {},
+    types: shared("space.types") ?? {},
+    worktrees: new Set(list.filter((x) => /\\\.worktrees\\/.test(x.at)).map((x) => x.s.id)),
+    memo: new Map(),
+  };
+}
+
+// Where a folder belongs in Herdr, as the sidebar shows it: the space of this computer whose place
+// holds it (the deepest), and above it its parent spaces (a worktree's is the space of its checkout)
+// and its workspace. { top, chain, workspace } or null when no space holds it.
+function belonging(cwd, ix) {
+  const key = norm(cwd);
+  if (ix.memo.has(key)) return ix.memo.get(key);
+  let best = null;
+  for (const x of ix.list) if (x.at && under(key, x.at) && x.at.length > (best?.at.length ?? -1)) best = x;
+  let out = null;
+  if (best) {
+    let chain = [best.s];
+    const seen = new Set([best.s.id]);
+    for (let id = ix.subs[best.s.id]; id && !seen.has(id) && ix.byId.has(id); id = ix.subs[id]) { seen.add(id); chain.unshift(ix.byId.get(id)); }
+    const tree = /^(.*?)\\\.worktrees(\\|$)/.exec(best.at);
+    if (tree && chain.length === 1) {
+      const main = belonging(tree[1], ix);
+      if (main) chain = [...main.chain, best.s];
+    }
+    const top = chain[0];
+    out = { top, chain, workspace: ix.workspaces.find((w) => w.id === ix.spaceWs[top.id]?.ws)?.name ?? null };
+  }
+  ix.memo.set(key, out);
+  return out;
+}
+
+// Where a card belongs, style B: the top space's avatar as the sidebar draws it, then workspace › space ›
+// subspace (a worktree by its branch). A folder no space holds shows as a path.
+function lineageRow(t, cwd, ix) {
+  const b = cwd ? belonging(cwd, ix) : null;
+  const row = h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim);
+  if (!b) return row.child(div().min_w(0).truncate().child(shortFolder(cwd)));
+  const color = ix.colors[b.top.id] ?? "ansi6";
+  const type = ix.types[b.top.id];
+  const avatar = h_flex().size(14).flex_none().rounded(4).items_center().justify_center()
+    .bg(color.startsWith("#") ? color : MARK[color] ?? t[color])
+    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(9).text_color("#ffffff")
+      : div().text_size(9).font_semibold().text_color("#ffffff").child([...(b.top.name || "?")][0].toUpperCase()));
+  const sep = () => div().flex_none().text_color(t.border).child("›");
+  const parts = b.chain.map((sp) => h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
+    .when(ix.worktrees.has(sp.id), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
+    .child(div().min_w(0).truncate().child(sp.name)));
+  return row.child(avatar)
+    .when(Boolean(b.workspace), (el) => el.child(div().flex_none().child(b.workspace)).child(sep()))
+    .children(parts.flatMap((part, i) => (i ? [sep(), part] : [part])));
+}
+
+// The global board's filter: a task or agent whose title, id or place holds every word.
+function matches(filter, text, cwd, ix) {
+  const words = fold(filter).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const b = cwd ? belonging(cwd, ix) : null;
+  const hay = fold([text, b?.workspace, ...(b?.chain ?? []).map((x) => x.name), cwd].filter(Boolean).join(" "));
+  return words.every((w) => hay.includes(w));
+}
+
+// The tasks, each with the board entry and Herdr agent of the open session working on it, and the open
+// agents that work on no task: those board knows with no task, and Herdr's agents board doesn't know
+// (another program, a session without hooks) inside `roots`, or anywhere on the global board.
+export function boardItems(k, { global = false } = {}) {
+  if (!k) return { tasks: [], loose: [] };
+  const free = mainFree();
+  const live = new Map(agents().map((a) => [a.address, { ...a, status: (a.status === "working" && free.get(a.address)) || a.status }]));
+  const paneOf = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+  const bySession = new Map(k.agents.map((x) => [x.sessionId, x]));
+  const at = (terminal) => ({ agent: terminal ? live.get(terminal) ?? null : null, pane: terminal ? paneOf.get(terminal) ?? null : null });
+  // A done task's session may have moved on: only an open task shows its agent.
+  const tasks = (k.tasks ?? []).map((task) => {
+    const entry = task.session?.open && OPEN_STAGES.includes(task.stage) ? bySession.get(task.session.id) ?? null : null;
+    return { task, entry, ...at(entry?.terminal ?? (task.session?.open ? task.session.terminal : null)) };
+  });
+  const known = new Set(k.agents.map((x) => x.terminal).filter(Boolean));
+  const loose = [
+    ...k.agents.filter((x) => !x.work).map((entry) => ({ entry, ...at(entry.terminal) })),
+    ...[...live.values()].filter((a) => !known.has(a.address) && (global || k.scope.roots.some((r) => under(paneOf.get(a.address)?.cwd, r))))
+      .map((a) => ({ entry: null, agent: a, pane: paneOf.get(a.address) ?? null })),
+  ];
+  return { tasks, loose };
+}
+
+// A chip does its own thing, never the card's: a page (issue, pull request) opens in the browser.
+function chip(t, id, icon, label, color, url) {
+  return h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover).text_size(10.5).text_color(t.muted)
+    .when(Boolean(url), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).tooltip(url)
+      .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); }))
+    .child(svg(icon).size(10).flex_none().text_color(color))
+    .child(label);
+}
+
+// A task, the title first: what it is, its stage and the status of the agent on it. Then its issue
+// and pull request, the session working on it, its branch (or how it ended) and the session's steps,
+// why it is paused, and at the bottom where it belongs (on the global board) beside its id in the
+// corner. What was written about it is read in the dialog, not cut short here.
+function taskCard(t, { task, entry, agent }, { now, ix }) {
+  const mark = agent ? agentMark(t, agent.status) : null;
+  const where = task.stage === "done"
+    ? `${task.pr ? "PR merged" : task.merged ? `merged into ${task.merged}` : "done"} · ${age(now - (task.doneAt ?? now))}`
+    : OPEN_STAGES.includes(task.stage) ? task.branch ?? "" : "";
+  const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
+  const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
+  const focus = entry?.terminal ?? null;
+  // The card opens the task: its issue when it has one, else the task itself; the id always the task.
+  return v_flex().id(`anchor-task-${task.id}`).p(10).gap(7).rounded(8).border(1).border_color(t.border).bg(t.raised)
+    .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
+    .child(h_flex().gap(7).items_center().min_w(0)
+      .child(stageIcon(t, task.stage, 14))
+      .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
+      .when(Boolean(mark), (el) => el.child(mark)))
+    .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(5).flex_wrap().min_w(0)
+      .when(Boolean(task.issue), (row) => row.child(chip(t, `anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
+      .when(Boolean(task.pr), (row) => row.child(chip(t, `anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg",
+        `PR #${task.pr.number}${task.pr.state ? ` · ${task.pr.state.toLowerCase()}` : ""}`, t.muted, task.pr.url)))))
+    // The agent's row goes to the agent.
+    .when(Boolean(entry), (el) => el.child(h_flex().id(`anchor-task-${task.id}-agent`).gap(6).items_center().min_w(0).text_size(11).text_color(t.muted)
+      .when(Boolean(focus), (row) => row.cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip("Go to the agent")
+        .on_click((_e, cx) => { cx.stop_propagation(); run("pane.focus", { terminal: focus }); }))
+      .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
+      .child(div().flex_1().min_w(0).truncate().child(entry.name))
+      .when(Boolean(steps), (row) => row.child(div().flex_none().child(steps)))))
+    .when(waiting, (el) => el.child(div().text_size(11).text_color(t.dim).child("Its session is closed")))
+    .when(Boolean(where), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+      .when(OPEN_STAGES.includes(task.stage), (row) => row.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
+      .child(div().flex_1().min_w(0).truncate().child(where))))
+    .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
+      .text_size(11).text_color(t.working)
+      .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
+      .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))))
+    .child(h_flex().gap(8).items_center().min_w(0)
+      .child(ix ? div().flex_1().min_w(0).child(lineageRow(t, task.cwd, ix)) : div().flex_1())
+      .child(div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
+        .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
+        .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
+        .child(task.id)));
+}
+
+// An open agent with no task: its name and status, its steps and what it works on, and on the global
+// board where it works.
+function looseCard(t, { entry, agent, pane }, { ix }) {
+  const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
+  const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
+  const mark = agent ? agentMark(t, agent.status) : null;
+  // A request with no plan yet has no goal: what the agent is doing stands in for it.
+  const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
+  const focus = entry?.terminal ?? agent?.address ?? null;
+  return v_flex().id(`anchor-loose-${focus ?? entry?.sessionId}`).w(250).h(ix ? 74 : 54).flex_none().px(10).py(8).gap(4).justify_center()
+    .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
+    .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
+    .child(h_flex().gap(7).items_center().min_w(0)
+      .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 12)))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
+      .when(Boolean(mark), (row) => row.child(mark)))
+    .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
+      .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
+      .child(div().flex_1().min_w(0).truncate().child(work)))
+    .when(Boolean(ix), (el) => el.child(lineageRow(t, entry?.cwd ?? pane?.cwd, ix)));
+}
+
+// The board: the agents with no task in one row that scrolls sideways, then the tasks in a column per
+// stage. A column with none says so in one box, not an empty column. `global` adds where each card
+// belongs and narrows the cards by `filter`.
+export function taskBoard(t, { tasks, loose }, { global = false, filter = "", now = Date.now() } = {}) {
+  // Herdr's spaces are read once for every card's place on this render.
+  const ix = global ? lineageIndex() : null;
+  if (global) {
+    tasks = tasks.filter((x) => matches(filter, `${x.task.title} ${x.task.id}`, x.task.cwd, ix));
+    loose = loose.filter((x) => matches(filter, x.entry?.name ?? x.agent?.title ?? "", x.entry?.cwd ?? x.pane?.cwd, ix));
+  }
+  const when = (x) => (x.task.stage === "done" ? x.task.doneAt : x.task.stageAt) ?? 0;
+  const column = ([key, title, , empty]) => {
+    const mine = tasks.filter((x) => x.task.stage === key).sort((a, b) => when(b) - when(a));
+    return v_flex().id(`anchor-column-${key}`).flex_1().min_w(0).min_h(0).gap(10)
+      .child(h_flex().flex_none().gap(7).items_center()
+        .child(stageIcon(t, key, 14))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(title))
+        .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
+      .child(mine.length
+        ? div().flex_1().min_h(0).relative()
+          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => taskCard(t, x, { now, ix }))))
+          .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
+        : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
+          .text_size(12).text_color(t.dim).child(empty));
+  };
+  return v_flex().flex_1().min_w(0).min_h(0).gap(12)
+    .when(loose.length > 0, (el) => el
+      .child(heading(t, `NO TASK · ${loose.length}`))
+      // A fixed height: a scrolling row takes all the height it is given.
+      .child(div().flex_none().h(global ? 86 : 66).w_full().min_w(0)
+        .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => looseCard(t, x, { ix }))))))
+    .child(heading(t, `TASKS · ${tasks.length}`))
+    .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
+}
