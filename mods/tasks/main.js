@@ -3,7 +3,8 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, theme } from "herdr";
+import { boardRead, onBoardChange } from "./board-client.js";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const ICONS = "mods/tasks/icons/";
@@ -66,14 +67,8 @@ export default class Tasks extends View {
     this.where = null;
     if (checking()) return;
     cx.timer.every(3000, (cx) => this.refresh(cx));
-    // A board file changes as soon as an agent writes it: show it at once.
-    cx.spawn(async (cx) => {
-      const dir = home().replace(/[\\/]+$/, "") + "/.agent-board";
-      for (;;) {
-        await watchFolder(dir);
-        this.refresh(cx);
-      }
-    });
+    // Show each change of the board as soon as an agent writes it.
+    cx.spawn((cx) => onBoardChange(home().replace(/[\\/]+$/, "") + "/.agent-board", () => this.refresh(cx)));
     this.refresh(cx);
   }
 
@@ -87,13 +82,8 @@ export default class Tasks extends View {
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
-        const args = [BOARD, "view", "--cwd", where.cwd];
-        if (where.terminal) args.push("--terminal", where.terminal);
-        const r = await exec("node", args, { timeout: 20000 });
-        if (r.code === 0) {
-          this.data = JSON.parse(r.stdout);
-          this.error = null;
-        } else this.error = (r.stderr || "board view failed").trim();
+        this.data = await boardRead("view", { cwd: where.cwd, terminal: where.terminal });
+        this.error = null;
       } catch (error) {
         this.error = String(error?.message ?? error);
       } finally {

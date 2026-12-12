@@ -1,10 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
+import { boardRead } from "./board-client.js";
 import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
-const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 
 // The agent you look at, as the Tasks panel finds it: the one in the focused pane, else the
 // most recent one in the active tab, then in the space.
@@ -21,9 +21,12 @@ function agentTerminal() {
 async function sessionCommits(cwd, root, on) {
   const terminal = agentTerminal();
   if (on || !terminal) return { commits: [], note: "Focus an agent pane to see its session's commits" };
-  const view = await exec("node", [BOARD, "view", "--cwd", cwd, "--terminal", terminal], { timeout: 20000 });
-  if (view.code !== 0) return { commits: [], note: (view.stderr || "board view failed").trim() };
-  const d = JSON.parse(view.stdout);
+  let d;
+  try {
+    d = await boardRead("view", { cwd, terminal });
+  } catch (e) {
+    return { commits: [], note: String(e?.message ?? e) };
+  }
   const startedAt = d.sessions?.find((s) => s.id === d.current?.sessionId)?.startedAt;
   if (!startedAt) return { commits: [], note: "No session found for this agent" };
   const since = new Date(startedAt).toISOString().slice(0, 19) + "Z";

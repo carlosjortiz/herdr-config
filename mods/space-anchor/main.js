@@ -13,14 +13,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout } from "herdr";
+import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout, home } from "herdr";
 import { norm, under, fold, age, shortFolder, agentIcon, heading, boardItems, taskBoard } from "./board.js";
+import { boardRead, onBoardChange } from "./board-client.js";
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
 const KNOWN = "new-menu.agents";
-// The Tasks panel's source: `board view` lists the Claude sessions of a folder.
-const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 // board lists Claude Code sessions only, and they resume with it.
 const SESSION_AGENT = "claude";
 const KANBAN_EVERY = 4000;
@@ -159,6 +158,12 @@ export default class Anchor extends View {
       else if (focusAt() !== this.shownAt) backToWork();
     });
     cx.timer.every(3000, (cx) => { if (this.global && boardShown()) this.refreshKanban(this.space(), cx); });
+    // A change of the board makes the shared run's answers old: the next one reads it.
+    cx.spawn((cx) => onBoardChange(home().replace(/[\\/]+$/, "") + "/.agent-board", () => {
+      kanbans.at = 0;
+      const s = this.space();
+      if (this.global ? boardShown() : s) this.refreshKanban(s, cx);
+    }));
     if (this.global) return;
     this.input = InputState.new({ placeholder: "Search recent sessions…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
@@ -233,9 +238,7 @@ export default class Anchor extends View {
     this.sessionsBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("node", [BOARD, "view", "--cwd", key], { timeout: 20000 });
-        if (r.code !== 0) throw new Error(r.stderr || `exit ${r.code}`);
-        const all = JSON.parse(r.stdout).sessions ?? [];
+        const all = (await boardRead("view", { cwd: key })).sessions ?? [];
         this.closed = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs);
         this.closedFor = key;
         localStorage.setItem(`sessions:${key}`, JSON.stringify(this.closed));
@@ -272,12 +275,9 @@ export default class Anchor extends View {
       for (const [where, at] of kanbans.asked) if (now - at > ASKED_FOR) kanbans.asked.delete(where);
       const places = [...kanbans.asked.keys()];
       try {
-        const r = await exec("node", [BOARD, "agents", ...places.flatMap((p) => ["--cwd", p])], { timeout: 20000 });
-        if (r.code === 0) {
-          const out = JSON.parse(r.stdout);
-          const each = places.length > 1 ? out.places : { [places[0]]: out };
-          for (const p of places) if (each[p]) kanbans.answers.set(p, { ...each[p], for: p, at: Date.now() });
-        } else console.log(`space-anchor: board agents failed: ${r.stderr}`);
+        const out = await boardRead("agents", { cwd: places });
+        const each = places.length > 1 ? out.places : { [places[0]]: out };
+        for (const p of places) if (each[p]) kanbans.answers.set(p, { ...each[p], for: p, at: Date.now() });
       } catch (e) {
         console.log(`space-anchor: board agents failed: ${e}`);
       } finally {

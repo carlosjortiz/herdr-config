@@ -21,6 +21,11 @@
   the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
   copies it into `mods/my-worktree/`.
+  And `mods/tasks/board-client.js`, the board's reads: `python scripts/sync-board-client.py` copies it
+  into `mods/space-anchor/` and `mods/my-changes/`.
+- The panels read the board from `board serve` (127.0.0.1:47913), which herdr-core runs as the terminal
+  `board-server`; the first read that finds it down starts it, and reads go through the CLI meanwhile.
+  It exits when the board's code changes and comes back on the next read: never kill it to reload.
 - A virtual list's rows can't hold `on_click` or other handlers: the row function throws and the list
   draws nothing, with no error in `herdr-app status`. Use the list's `on_item_click`.
 - `herdr-app do <command> '<json>'` drops one level of backslash escapes before it parses the JSON.

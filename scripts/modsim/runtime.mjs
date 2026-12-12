@@ -318,6 +318,18 @@ export function install(scenario) {
     setItem: (k, v) => { sim.storage.set(k, String(v)); },
     removeItem: (k) => { sim.storage.delete(k); },
   };
-  sim.restore = () => { Date.now = realNow; Math.random = realRandom; };
+  // fetch reaches no network: the scenario's fetch(args, sim) gives the JSON body, or nothing (refused),
+  // or a promise of the body: a long poll that answers when the scenario resolves it.
+  const realFetch = globalThis.fetch;
+  const response = (url, body) => ({ ok: true, status: 200, url, json: async () => JSON.parse(JSON.stringify(body)), text: async () => JSON.stringify(body) });
+  globalThis.fetch = (url) => {
+    sim.record("fetch", { url });
+    const body = scenario.fetch?.({ url }, sim);
+    if (typeof body?.then === "function") return body.then((b) => response(url, b));
+    return new Promise((resolve, reject) => sim.addTimer(scenario.latency?.("fetch", { url }) ?? 5, () => body === undefined
+      ? reject(new Error("connection refused"))
+      : resolve(response(url, body)), false));
+  };
+  sim.restore = () => { Date.now = realNow; Math.random = realRandom; globalThis.fetch = realFetch; };
   return sim;
 }
