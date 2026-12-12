@@ -102,9 +102,11 @@ export default class Tabs extends View {
   syncPanel(space, panel, body, enabled) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
-    if (space.id !== this.space) {
-      const first = this.space === undefined;
-      this.space = space.id; this.pending = null;
+    // What the panel may show changes with the space, and with the tab (Tasks only on a Claude tab).
+    const context = space.id + "|" + enabled.join(",");
+    if (context !== this.context) {
+      const first = this.context === undefined;
+      this.context = context; this.pending = null;
       if (!(first && !(space.id in this.panels))) {
         const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
         if (want !== now) {
@@ -120,7 +122,10 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    if (this.panels[space.id] === now) return;
+    // Closed because this tab can't show the space's choice (Tasks off a Claude tab): keep the choice.
+    const stored = this.panels[space.id] ?? null;
+    if (now === null && stored && !enabled.includes(stored)) return;
+    if (stored === now) return;
     this.panels[space.id] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
@@ -177,8 +182,10 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // Tasks (the agent task board) is always on, before the panels the welcome enables.
-    const enabled = ["tasks", ...(shared("workspace.panels") ?? ["files", "changes"])];
+    // Tasks (the agent task board) shows on a tab that holds a Claude session, before the panels the
+    // welcome enables.
+    const claude = panes().some(p => p.tab === selected && p.program?.key === "claude");
+    const enabled = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])];
     this.syncPanel(space, panel, body, enabled);
     // After its label, the Changes button shows what waits in the repository you look at (my-changes
     // shares it): ± for uncommitted changes, ↓ for commits to pull (red when the pull would conflict),
@@ -210,7 +217,7 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "my-new-menu", kind: "popup", width: 250, height: 512 })))
-      .child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg"))
+      .when(enabled.includes("tasks"), el => el.child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg")))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
