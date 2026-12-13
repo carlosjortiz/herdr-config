@@ -184,6 +184,15 @@ async function branchSync(root, on, branch, dirty = []) {
 const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??= new Map();
 const FETCH_EVERY = 5 * 60 * 1000;
 
+// The pull request of each repository's branch, asked of gh at the fetch's pace and at once on a branch
+// not asked yet: { url, at }, url null when the branch has none (or gh can't tell).
+const prs = globalThis[Symbol.for("herdr.myChanges.prs")] ??= new Map();
+const prKey = (root, branch) => `${root}\n${branch}`;
+async function branchPr(root, on) {
+  const r = await exec("gh", ["pr", "view", "--json", "url"], { cwd: root, on, timeout: 30000 });
+  return r.code === 0 ? JSON.parse(r.stdout).url ?? null : null;
+}
+
 // The remote actions of the commits header: how the icon moves while one runs (the arrow goes the
 // way the commits travel; the PR icon, with no way to go, pulses), and the name in an error.
 const REMOTE = {
@@ -357,6 +366,13 @@ export default class Changes extends View {
         cx.notify();
       }
       const repo = this.root, machine = this.on, onBranch = this.branch;
+      const asked = prs.get(prKey(repo, onBranch));
+      if (this.current(context) && repo && this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= FETCH_EVERY) {
+        prs.set(prKey(repo, onBranch), { url: asked?.url ?? null, at: Date.now() });
+        const url = await branchPr(repo, machine).catch(() => null);
+        prs.set(prKey(repo, onBranch), { url, at: Date.now() });
+        if (url !== (asked?.url ?? null) && this.current(context) && this.root === repo) cx.notify();
+      }
       if (!this.current(context) || !repo || !this.sync || Date.now() - (fetchedAt.get(repo) ?? 0) < FETCH_EVERY) return;
       fetchedAt.set(repo, Date.now());
       const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: repo, on: machine, timeout: 60000 }).catch(() => null);
@@ -367,7 +383,7 @@ export default class Changes extends View {
   }
 
   // Pull (fast-forward only: a branch that went its own way fails and says so), push, publish the
-  // branch to its remote, or open its PR in the browser (or GitHub's page to create one). One runs at
+  // branch to its remote, or open its PR in the browser. One runs at
   // a time, and the panel reloads when it ends.
   remote(action, cx) {
     if (!this.root || this.syncing || this.busy) return;
@@ -389,10 +405,7 @@ export default class Changes extends View {
           const name = remotes.includes("origin") ? "origin" : remotes[0];
           if (!name) throw new Error("this repository has no remote");
           await run("git", ["push", "-u", name, branch]);
-        } else if (action === "pr") {
-          const open = await exec("gh", ["pr", "view", "--web"], { cwd: root, on, timeout: 30000 });
-          if (open.code !== 0) await run("gh", ["pr", "create", "--web"], 30000);
-        }
+        } else if (action === "pr") await run("gh", ["pr", "view", "--web"], 30000);
         if (action !== "pr") fetchedAt.set(root, Date.now());
       } catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
       finally { this.syncing = null; this.refresh(cx, true); cx.notify(); }
@@ -695,8 +708,7 @@ export default class Changes extends View {
   }
 
   // The branch against its remote: pull when the remote has commits you lack, push when you have
-  // commits it lacks (publish when the branch has no upstream yet), and a PR for a branch that is
-  // not the main one once it is on the remote.
+  // commits it lacks (publish when the branch has no upstream yet), and its PR once it has one.
   syncButtons(t) {
     const sync = this.sync, idle = !this.syncing && !this.busy;
     const button = (action, icon, label, color) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
@@ -713,7 +725,7 @@ export default class Changes extends View {
       .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), sync.conflict ? t.ansi1 : t.ansi2)))
       .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), sync.behind ? t.ansi1 : t.ansi2)))
       .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
-      .when(Boolean(sync?.upstream && !sync.isMain), (e) => e.child(button("pr", "pull-request", "PR")));
+      .when(Boolean(sync?.upstream && !sync.isMain && prs.get(prKey(this.root, this.branch))?.url), (e) => e.child(button("pr", "pull-request", "PR")));
   }
 
   render(cx) {
