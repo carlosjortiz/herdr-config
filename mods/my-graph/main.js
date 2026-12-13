@@ -1,7 +1,7 @@
 // The history of every branch of a repository as a graph, laid out like Zed's git graph: the refs,
 // the graph, then each commit's message, date, author and hash. A click on a commit opens its details
 // on the right. The Changes panel opens it as a dialog; its ↗ reopens it as a window that stays open.
-// Props: { root, on, branch, mode: "dialog" | "window", overlay }. Opened without a root (the
+// Props: { root, on, mode: "dialog" | "window", overlay }. Opened without a root (the
 // command palette's mod.open), it shows the repository of the focused pane's folder.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
@@ -48,10 +48,33 @@ async function branchState(root, on, branch) {
   return branchSync(root, on, branch, dirty).catch(() => null);
 }
 
+// Pull: the current branch fast-forwards from its upstream; another one is fetched straight into
+// itself (fast-forward only), without checking it out.
+async function pullBranch(root, on, name, current) {
+  if (current) return git(root, on, ["pull", "--ff-only"]);
+  const up = (await git(root, on, ["rev-parse", "--abbrev-ref", `${name}@{u}`])).trim();
+  const [remote, ...rest] = up.split("/");
+  return git(root, on, ["fetch", remote, `${rest.join("/")}:${name}`]);
+}
+
+// Push: to the branch's upstream, else to origin (or the only remote), which it then tracks.
+async function pushBranch(root, on, name) {
+  const up = await git(root, on, ["rev-parse", "--abbrev-ref", `${name}@{u}`]).catch(() => null);
+  if (up) {
+    const [remote, ...rest] = up.trim().split("/");
+    return git(root, on, ["push", remote, `${name}:${rest.join("/")}`]);
+  }
+  const remotes = (await git(root, on, ["remote"])).split(/\r?\n/).filter(Boolean);
+  const remote = remotes.includes("origin") ? "origin" : remotes[0];
+  if (!remote) throw new Error("this repository has no remote");
+  return git(root, on, ["push", "-u", remote, name]);
+}
+
 // The repository to show: the one in the props, else the one of the focused pane's folder.
 async function repository() {
   const p = props() ?? {};
-  let { root, on = null, branch } = p;
+  // The branch is read each time: an action (checkout, rename) changes it.
+  let { root, on = null } = p;
   if (!root) {
     const f = focused(), space = spaces().find((s) => s.active);
     const cwd = panes().find((x) => x.pane === f?.pane)?.cwd || f?.cwd || space?.folder;
@@ -61,11 +84,8 @@ async function repository() {
     if (top.code !== 0) return null;
     root = top.stdout.trim();
   }
-  if (!branch) {
-    const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
-    branch = head.code === 0 ? head.stdout.trim() : "detached HEAD";
-  }
-  return { root, on, branch };
+  const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
+  return { root, on, branch: head.code === 0 ? head.stdout.trim() : "detached HEAD" };
 }
 
 // Where origin lives: { kind: "github", web, slug } or { kind: "gitlab", web, host }, else null.
@@ -119,12 +139,13 @@ async function fetchAvatars(origin, emails, git, arrived) {
 }
 
 // Every branch's commits, newest first, with what the table shows of each.
-async function history(root, on) {
+// With `range` (a git revision range), only its commits: the compare view.
+async function history(root, on, range = null) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 60000 });
   const [remotes, origin, log] = await Promise.all([
     git(["remote"]),
     git(["remote", "get-url", "origin"]),
-    git(["log", "--all", "--date-order", "-n", String(LIMIT), "--format=%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ct%x00%s"]),
+    git(["log", ...(range ? [range] : ["--all"]), "--date-order", "-n", String(LIMIT), "--format=%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ct%x00%s"]),
   ]);
   if (log.code !== 0) throw new Error(log.stderr.trim() || "git log failed");
   const names = remotes.code === 0 ? remotes.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -205,6 +226,8 @@ export default class Graph extends View {
     // ok, danger, input, then }), the action running (its label), and the operation git stopped half
     // way (actions.js).
     this.menu = null; this.ask = null; this.busy = null; this.op = null;
+    // Compare with the current branch: { name, mine, theirs } (the counts once read).
+    this.compare = null;
     this.handle = cx.focus_handle();
     // The reload icon turns while the history loads, and at least one full turn so a quick reload
     // shows too: eight frames, each 45° further (icons/refresh-N.svg).
@@ -225,7 +248,7 @@ export default class Graph extends View {
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
         const [{ commits, limited, origin }, sync, op] = await Promise.all([
-          history(where.root, where.on), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
+          history(where.root, where.on, this.compare ? `HEAD...${this.compare.name}` : null), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
         ]);
         this.sync = sync; this.op = op;
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
@@ -235,6 +258,10 @@ export default class Graph extends View {
         this.paths = [];
         if (this.selected && !this.byHash.has(this.selected)) { this.selected = null; this.detail = null; }
         this.error = null;
+        if (this.compare) {
+          const [mine, theirs] = (await git(where.root, where.on, ["rev-list", "--left-right", "--count", `HEAD...${this.compare.name}`])).trim().split(/\s+/).map(Number);
+          this.compare = { ...this.compare, mine, theirs };
+        }
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { this.loading = false; cx.notify(); }
       // The branch's pull request: the one known (the Changes panel asks too), else asked of gh at the
@@ -248,8 +275,8 @@ export default class Graph extends View {
       }
       // The pictures of the authors of the latest commits.
       if (!this.origin) return;
-      const git = (args) => exec("git", [...READ, ...args], { cwd: this.root, on: this.on });
-      await fetchAvatars(this.origin, new Set(this.commits.slice(0, 500).map((c) => c.email)), git, () => cx.notify());
+      const read = (args) => exec("git", [...READ, ...args], { cwd: this.root, on: this.on });
+      await fetchAvatars(this.origin, new Set(this.commits.slice(0, 500).map((c) => c.email)), read, () => cx.notify());
     });
   }
 
@@ -315,7 +342,7 @@ export default class Graph extends View {
     const { root, on } = this;
     this.busy = label; this.note = null; this.menu = null; this.ask = null;
     cx.spawn(async (cx) => {
-      try { for (const args of commands) await git(root, on, args); }
+      try { for (const step of commands) await (typeof step === "function" ? step(root, on) : git(root, on, step)); }
       catch (e) { this.note = `${label} failed: ${e.message ?? e}`; }
       finally { this.busy = null; this.load(cx); }
     });
@@ -364,15 +391,64 @@ export default class Graph extends View {
     ];
   }
 
-  // A remote branch checks out as a local branch that tracks it.
+  // The actions on each branch of a commit, IntelliJ's: those that act on the current branch are
+  // left out on the current branch's own chip. A remote branch checks out as a local branch that
+  // tracks it, and its Delete deletes it on the remote.
   branchMenu(c) {
-    return c.chips.filter((ch) => ch.kind !== "tag" && ch.label !== "HEAD").flatMap((ch, i) => {
-      const remote = ch.kind === "remote", name = ch.label;
+    const ask = (q, then) => (cx) => this.confirm(q, then, cx);
+    // A chip can stand for a local branch and the same branch on a remote: each gets its section.
+    const refs = c.chips.filter((ch) => ch.kind !== "tag" && ch.label !== "HEAD")
+      .flatMap((ch) => ch.names.map((name, k) => ({ name, remote: ch.kind === "remote" || k > 0, current: ch.head && k === 0 })));
+    const items = refs.flatMap(({ name, remote, current }, i) => {
+      const [remoteName, ...rest] = remote ? name.split("/") : [];
+      const short = remote ? rest.join("/") : name;
       return [
         { header: name, sep: i > 0 },
-        { label: "Checkout", disabled: ch.head, run: (cx) => this.act("Checkout", [remote ? ["switch", "--track", name] : ["switch", name]], cx) },
+        ...(current ? [] : [
+          { label: "Checkout", run: (cx) => this.act("Checkout", [remote ? ["switch", "--track", name] : ["switch", name]], cx) },
+          { label: `Merge into ${this.branch}`, run: ask({ title: `Merge ${name} into ${this.branch}?`, ok: "Merge" }, (_t, cx) => this.act("Merge", [["merge", "--no-edit", name]], cx)) },
+          { label: `Rebase ${this.branch} onto ${name}`, run: ask({ title: `Rebase ${this.branch} onto ${name}?`, detail: `${this.branch}'s own commits are rewritten on top of ${name}.`, ok: "Rebase" }, (_t, cx) => this.act("Rebase", [["rebase", name]], cx)) },
+          { label: `Compare with ${this.branch}`, run: (cx) => this.startCompare(name, cx) },
+        ]),
+        ...(remote ? [
+          { label: `Pull into ${this.branch} (merge)`, sep: true, run: (cx) => this.act("Pull", [["fetch", remoteName, short], ["merge", "--no-edit", name]], cx) },
+          { label: `Pull into ${this.branch} (rebase)`, run: (cx) => this.act("Pull", [["fetch", remoteName, short], ["rebase", name]], cx) },
+          { label: "Delete on remote…", danger: true, sep: true, run: ask({ title: `Delete ${short} on ${remoteName}?`, detail: "The branch goes away on the remote for everyone.", ok: "Delete", danger: true }, (_t, cx) => this.act("Delete", [["push", remoteName, "--delete", short]], cx)) },
+        ] : [
+          { label: "Pull", sep: true, run: (cx) => this.act("Pull", [(root, on) => pullBranch(root, on, name, current)], cx) },
+          { label: "Push", run: (cx) => this.act("Push", [(root, on) => pushBranch(root, on, name)], cx) },
+          { label: "Rename…", sep: true, run: ask({ title: `Rename ${name}`, input: { value: name }, ok: "Rename" }, (to, cx) => this.act("Rename", [["branch", "-m", name, to]], cx)) },
+          ...(current ? [] : [{ label: "Delete…", danger: true, run: ask({ title: `Delete ${name}?`, ok: "Delete", danger: true }, (_t, cx) => this.deleteBranch(name, cx)) }]),
+        ]),
       ];
     });
+    return [...items, { label: "Push All Tags", sep: true, run: (cx) => this.act("Push tags", [["push", "--tags"]], cx) }];
+  }
+
+  // Deletes a local branch; one with commits no other branch has needs a second yes.
+  deleteBranch(name, cx) {
+    const { root, on } = this;
+    this.busy = "Delete"; this.note = null;
+    cx.spawn(async (cx) => {
+      try { await git(root, on, ["branch", "-d", name]); this.busy = null; this.load(cx); }
+      catch (e) {
+        this.busy = null;
+        if (!/not fully merged/.test(e.message)) { this.note = `Delete failed: ${e.message}`; cx.notify(); return; }
+        this.confirm({ title: `${name} is not merged`, detail: "Its commits that are on no other branch will be lost. Delete it anyway?", ok: "Delete", danger: true },
+          (_t, cx) => this.act("Delete", [["branch", "-D", name]], cx), cx);
+      }
+    });
+    cx.notify();
+  }
+
+  // The graph shows only the commits one of the two branches has and the other lacks.
+  startCompare(name, cx) {
+    this.compare = { name }; this.menu = null; this.selected = null; this.detail = null;
+    this.load(cx);
+  }
+  endCompare(cx) {
+    this.compare = null;
+    this.load(cx);
   }
 
   // Continue or abort the operation git stopped half way. Continue waits for the conflicts to go.
@@ -386,7 +462,7 @@ export default class Graph extends View {
   // Reopens the dialog as a window that stays open until closed, where it was last dropped.
   popOut() {
     const { overlay } = props() ?? {};
-    const p = { root: this.root, on: this.on, branch: this.branch, mode: "window" };
+    const p = { root: this.root, on: this.on, mode: "window" };
     openOverlay({ kind: "window", key: "my-graph", mod: "my-graph", width: 0.9, height: 0.85, props: p });
     if (overlay) closeOverlay(overlay);
   }
@@ -527,6 +603,17 @@ export default class Graph extends View {
           .child(button("ask-yes", a.ok, true, (_e, cx) => this.answer(cx)))));
   }
 
+  // The compare view's bar: what is compared, how many commits each side alone has, and Exit.
+  compareView(t) {
+    const c = this.compare;
+    return h_flex().h(34).flex_none().px(12).gap(10).items_center().bg(`${t.accent}1a`).border_b(1).border_color(t.border).text_size(12.5)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(div().font_semibold().child(`${c.name} ⇄ ${this.branch}`))
+      .child(div().min_w(0).flex_1().truncate().text_color(t.muted)
+        .child(c.theirs === undefined ? "Comparing…" : `${c.theirs} only in ${c.name} · ${c.mine} only in ${this.branch}`))
+      .child(this.textButton(t, "compare-exit", "Exit", (_e, cx) => this.endCompare(cx)));
+  }
+
   // The operation git stopped half way, under the bar: what it is, its conflicts, Continue and Abort.
   opView(t) {
     const op = this.op, n = op.conflicts.length;
@@ -563,6 +650,7 @@ export default class Graph extends View {
         if (e.key !== "escape") return;
         if (this.ask) { this.ask = null; cx.notify(); }
         else if (this.menu) { this.menu = null; cx.notify(); }
+        else if (this.compare) this.endCompare(cx);
         else if (this.selected) this.deselect(cx);
         else if (overlay) closeOverlay(overlay);
         cx.stop_propagation();
@@ -585,6 +673,7 @@ export default class Graph extends View {
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
       .when(Boolean(this.op), (e) => e.child(this.opView(t)))
+      .when(Boolean(this.compare), (e) => e.child(this.compareView(t)))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().flex_1().min_w(0).h_full()
           .child(h_flex().h(30).flex_none().items_center().text_color(t.muted).text_size(12).border_b(1).border_color(t.border)
