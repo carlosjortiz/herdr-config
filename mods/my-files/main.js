@@ -2,7 +2,7 @@
 // take their change's color, as in the Changes panel.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay, nextCommand, checking, notify } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, window, props, run, shared, setShared, openOverlay, nextCommand, checking, notify, appHome } from "herdr";
 import { OPEN, MOVED, previewId, shownIn, openCommand } from "./open-file.js";
 import { copyFiles, pasteFiles, rename, reveal, openWithSystem, localWindows } from "./file-ops.js";
 
@@ -95,7 +95,10 @@ function folderMarks(marks, root) {
   return out;
 }
 
+const LIST = appHome().replace(/[\\/]+$/, "") + "/mods/my-files/list.mjs";
+
 async function directory(path, on) {
+  // Another Windows machine (no sh there), which may not have node.
   const windowsDirectory = async () => {
     // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
     // Links keep directory attributes even when dangling; check their target.
@@ -106,7 +109,12 @@ async function directory(path, on) {
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
+  // Here, node lists it (list.mjs): PowerShell spent about a second starting up for each folder.
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) {
+    const r = await exec("node", [LIST, path]);
+    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+    return JSON.parse(r.stdout || "[]");
+  }
   const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }

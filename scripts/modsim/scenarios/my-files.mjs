@@ -10,8 +10,13 @@ const tree = {
   "D:/repo/lib": [["x.js", false]],
 };
 
-// Windows PowerShell is the slowest program to start here (measured live: 0.6-1 s per folder).
-const latency = (kind, a) => (kind !== "exec" ? 20 : a.command === "powershell" ? 700 : 120);
+// Windows PowerShell is the slowest program to start here (measured live: 0.6-1 s per folder); node
+// lists one in about 50 ms (list.mjs, measured live).
+const latency = (kind, a) => (kind !== "exec" ? 20 : a.command === "powershell" ? 700 : a.command === "node" ? 50 : 120);
+const listing = (path) => {
+  const entries = tree[path];
+  return entries ? ok(entries.map(([name, dir]) => ({ name, dir }))) : { code: 1, stdout: "", stderr: `no folder ${path}` };
+};
 
 export default {
   state: {
@@ -21,12 +26,10 @@ export default {
   },
   latency,
   exec(a) {
+    if (a.command === "node" && a.args[0].endsWith("list.mjs")) return listing(a.args[1]);
     if (a.command === "powershell") {
       const script = a.args[a.args.length - 1];
-      const path = script.slice(script.lastIndexOf(" '") + 2, -1);
-      const entries = tree[path];
-      if (!entries) return { code: 1, stdout: "", stderr: `no folder ${path}` };
-      return ok(entries.map(([name, dir]) => ({ name, dir })));
+      return listing(script.slice(script.lastIndexOf(" '") + 2, -1));
     }
     if (a.command === "git" && a.args.includes("--show-toplevel")) return ok(ROOT + "\n");
     if (a.command === "git" && a.args.includes("status")) return ok(" M src/a.txt\0");
