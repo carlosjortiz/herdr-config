@@ -36,7 +36,8 @@ export default {
       subspaces: { spR: "spC" },
       "space.colors": { spH: "ansi4", spC: "ansi3" },
       "space.types": { spC: "devspace" },
-      "space.workspace": { spH: { ws: "w1" }, spC: { ws: "w2" } },
+      // herdr-config joins personal by its root folder alone: the sidebar stores only menu picks.
+      "space.workspace": { spC: { ws: "w2", manual: true } },
       workspaces: [
         { id: "w1", name: "personal", icon: "user", style: "filled", color: "ansi4", roots: ["D:\\personal"] },
         { id: "w2", name: "bussinet", icon: "briefcase", style: "plain", color: "ansi3", roots: ["D:\\businet"] },

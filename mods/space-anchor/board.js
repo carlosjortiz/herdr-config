@@ -111,11 +111,27 @@ function lineageIndex() {
     subs: shared("subspaces") ?? {},
     spaceWs: shared("space.workspace") ?? {},
     workspaces: Array.isArray(shared("workspaces")) ? shared("workspaces") : [],
+    placeOf: new Map(list.map((x) => [x.s.id, x.at])),
     colors: shared("space.colors") ?? {},
     types: shared("space.types") ?? {},
     worktrees: new Set(list.filter((x) => /\\\.worktrees\\/.test(x.at)).map((x) => x.s.id)),
     memo: new Map(),
   };
+}
+
+// A top space's workspace, picked as the sidebar picks it (own() in my-spaces): one chosen from the menu,
+// else the workspace whose root folder holds its place (the deepest root), else the one it was seen in.
+// Only menu picks and first sightings are stored, so the stored map alone misses every root match.
+function workspaceOf(top, ix) {
+  const byId = (id) => ix.workspaces.find((w) => w.id === id) ?? null;
+  const stored = ix.spaceWs[top.id];
+  if (stored?.manual && byId(stored.ws)) return byId(stored.ws);
+  const at = ix.placeOf.get(top.id) ?? "";
+  let rule = null;
+  for (const w of ix.workspaces) for (const root of w.roots ?? []) {
+    if (under(at, root) && norm(root).length > (rule?.depth ?? -1)) rule = { w, depth: norm(root).length };
+  }
+  return rule?.w ?? byId(stored?.ws);
 }
 
 // Where a folder belongs in Herdr, as the sidebar shows it: the space of this computer whose place
@@ -137,7 +153,7 @@ function belonging(cwd, ix) {
       if (main) chain = [...main.chain, best.s];
     }
     const top = chain[0];
-    out = { top, chain, workspace: ix.workspaces.find((w) => w.id === ix.spaceWs[top.id]?.ws) ?? null };
+    out = { top, chain, workspace: workspaceOf(top, ix) };
   }
   ix.memo.set(key, out);
   return out;
