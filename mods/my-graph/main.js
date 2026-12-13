@@ -192,11 +192,19 @@ export default class Graph extends View {
     // The commit clicked, and what was read of it: { hash, message, files, tree } once loaded.
     this.selected = null; this.detail = null;
     this.handle = cx.focus_handle();
+    // The reload icon turns while the history loads, and at least one full turn so a quick reload
+    // shows too: eight frames, each 45° further (icons/refresh-N.svg).
+    this.spin = 0; this.spinUntil = 0;
+    cx.timer.every(80, (cx) => {
+      if (!this.loading && Date.now() >= this.spinUntil && this.spin === 0) return;
+      this.spin = (this.spin + 1) % 8;
+      cx.notify();
+    });
     this.load(cx);
   }
 
   load(cx) {
-    this.loading = true;
+    this.loading = true; this.spinUntil = Date.now() + 640;
     cx.spawn(async (cx) => {
       try {
         const where = await repository();
@@ -389,7 +397,7 @@ export default class Graph extends View {
         .child(div().min_w(0).truncate().text_color(t.muted).child(branch ? `${name} / ${branch}` : name))
         .child(div().flex_1())
         .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
-        .child(this.button(t, "reload", "refresh", "Reload", (_e, cx) => this.load(cx)))
+        .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
       .child(h_flex().flex_1().min_h(0)
