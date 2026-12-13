@@ -8,6 +8,7 @@ import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
+import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons } from "./remote.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const LIMIT = 3000;
@@ -37,6 +38,14 @@ const when = (ms) => {
   return `${pad2(d.getDate())} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+
+// Where the branch stands against its remote (remote.js). Null on a detached HEAD.
+async function branchState(root, on, branch) {
+  if (branch === "detached HEAD") return null;
+  const status = await exec("git", [...READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"], { cwd: root, on });
+  const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((e) => e.slice(3)) : [];
+  return branchSync(root, on, branch, dirty).catch(() => null);
+}
 
 // The repository to show: the one in the props, else the one of the focused pane's folder.
 async function repository() {
@@ -210,7 +219,8 @@ export default class Graph extends View {
         const where = await repository();
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
-        const { commits, limited, origin } = await history(where.root, where.on);
+        const [{ commits, limited, origin }, sync] = await Promise.all([history(where.root, where.on), branchState(where.root, where.on, where.branch)]);
+        this.sync = sync;
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
         this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.origin = origin;
         this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
@@ -220,6 +230,15 @@ export default class Graph extends View {
         this.error = null;
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { this.loading = false; cx.notify(); }
+      // The branch's pull request: the one known (the Changes panel asks too), else asked of gh at the
+      // fetch's pace.
+      const key = prKey(this.root, this.branch), asked = prs.get(key);
+      if (this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= FETCH_EVERY) {
+        prs.set(key, { url: asked?.url ?? null, at: Date.now() });
+        const url = await branchPr(this.root, this.on).catch(() => null);
+        prs.set(key, { url, at: Date.now() });
+        if (url !== (asked?.url ?? null)) cx.notify();
+      }
       // The pictures of the authors of the latest commits.
       if (!this.origin) return;
       const git = (args) => exec("git", [...READ, ...args], { cwd: this.root, on: this.on });
@@ -266,6 +285,19 @@ export default class Graph extends View {
 
   deselect(cx) {
     this.selected = null; this.detail = null;
+    cx.notify();
+  }
+
+  // Pull, push, publish or open the PR (remote.js); then the history and the counts load again.
+  remote(action, cx) {
+    if (!this.root || this.syncing) return;
+    const { root, on, branch } = this;
+    this.syncing = action; this.note = null;
+    cx.spawn(async (cx) => {
+      try { await runRemote(action, { root, on, branch }); }
+      catch (e) { this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
+      finally { this.syncing = null; if (action !== "pr") this.load(cx); cx.notify(); }
+    });
     cx.notify();
   }
 
@@ -397,6 +429,12 @@ export default class Graph extends View {
         .child(div().min_w(0).truncate().text_color(t.muted).child(branch ? `${name} / ${branch}` : name))
         .child(div().flex_1())
         .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
+        .when(Boolean(this.note), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.ansi1).child(this.note)))
+        // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
+        .child(syncButtons({
+          sync: this.sync, pr: prs.get(prKey(root, branch))?.url, syncing: this.syncing, busy: this.loading, t,
+          icon, onAction: (action, cx) => this.remote(action, cx),
+        }))
         .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
