@@ -7,6 +7,7 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
+import * as fs from "fs/promises";
 import { layout, parseRefs, chips } from "./lanes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -68,18 +69,24 @@ function host(url) {
   return null;
 }
 
-// Authors' pictures from the repository's host, downloaded once into AVATARS: image() reads only from
-// the app's folder. The index (localStorage) maps an email to its file, or to null with the time
-// asked when the host has none, asked again after a week.
-const AVATARS = "data/my-graph/avatars", RETRY = 7 * 86400000;
-const avatarIndex = () => { try { return JSON.parse(localStorage.getItem("avatars") ?? "{}"); } catch { return {}; } };
-const fileName = (email) => {
+// Authors' pictures from the repository's host, downloaded once into AVATARS (image() reads only from
+// the app's folder), one file per email. Known ones are kept for every graph open in this run; a file
+// already on disk counts. An author the host has no picture for is asked again after a day.
+const AVATARS = "data/my-graph/avatars", RETRY = 86400000;
+const avatars = globalThis[Symbol.for("herdr.myGraph.avatars")] ??= new Map(); // email → file | { none: time }
+const avatarFile = (email) => {
   let h = 0x811c9dc5;
   for (let i = 0; i < email.length; i++) h = Math.imul(h ^ email.toLowerCase().charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(36) + ".png";
+  return `${AVATARS}/${(h >>> 0).toString(36)}.png`;
 };
-async function avatarUrl(origin, email, hash) {
+const onDisk = (file) => fs.exists(`${appHome()}/${file}`).catch(() => false);
+
+async function avatarUrl(origin, email, git) {
   if (origin.kind === "github") {
+    // GitHub knows only commits it has: ask about the author's latest one on a remote.
+    const pushed = await git(["log", "--remotes", "-F", `--author=<${email}>`, "-1", "--format=%H"]);
+    const hash = pushed.code === 0 ? pushed.stdout.trim() : "";
+    if (!hash) return null;
     const r = await exec("gh", ["api", `repos/${origin.slug}/commits/${hash}`, "--jq", ".author.avatar_url // empty"], { timeout: 20000 });
     const url = r.code === 0 ? r.stdout.trim() : "";
     return url ? `${url}${url.includes("?") ? "&" : "?"}s=96` : null;
@@ -87,20 +94,22 @@ async function avatarUrl(origin, email, hash) {
   const r = await fetch(`https://${origin.host}/api/v4/avatar?email=${encodeURIComponent(email)}&size=96`);
   return r.ok ? (await r.json()).avatar_url ?? null : null;
 }
-// Fetches the pictures the index lacks, one per email (`authors`: email → a commit of theirs), all at
-// once, and calls `arrived` after each one saved.
-async function fetchAvatars(origin, authors, arrived) {
-  const now = Date.now(), index = avatarIndex();
-  const missing = [...authors].filter(([email]) => !index[email] && (index[email] === undefined || now - (index[`${email}@at`] ?? 0) >= RETRY));
-  await Promise.all(missing.map(async ([email, hash]) => {
-    const url = await avatarUrl(origin, email, hash).catch(() => null), file = `${AVATARS}/${fileName(email)}`;
-    const saved = url && (await exec("curl", ["-sfL", "--create-dirs", "-o", `${appHome()}/${file}`, url], { timeout: 20000 })).code === 0;
-    // Read again: the others save as they finish.
-    const fresh = avatarIndex();
-    fresh[email] = saved ? file : null;
-    if (saved) delete fresh[`${email}@at`]; else fresh[`${email}@at`] = now;
-    localStorage.setItem("avatars", JSON.stringify(fresh));
-    if (saved) arrived();
+
+// Finds the pictures of these authors that aren't known yet, all at once, and calls `arrived` after
+// each one that shows.
+async function fetchAvatars(origin, emails, git, arrived) {
+  const now = Date.now();
+  await Promise.all([...emails].map(async (email) => {
+    const known = avatars.get(email);
+    if (typeof known === "string" || (known && now - known.none < RETRY)) return;
+    const file = avatarFile(email);
+    if (!await onDisk(file)) {
+      const url = await avatarUrl(origin, email, git).catch(() => null);
+      const saved = url && (await exec("curl", ["-sfL", "--create-dirs", "-o", `${appHome()}/${file}`, url], { timeout: 20000 })).code === 0;
+      if (!saved) { avatars.set(email, { none: now }); return; }
+    }
+    avatars.set(email, file);
+    arrived();
   }));
 }
 
@@ -208,18 +217,17 @@ export default class Graph extends View {
         this.error = null;
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { this.loading = false; cx.notify(); }
-      // The pictures of the authors of the latest commits, one commit each to ask the host about.
+      // The pictures of the authors of the latest commits.
       if (!this.origin) return;
-      const authors = new Map();
-      for (const c of this.commits.slice(0, 500)) if (!authors.has(c.email)) authors.set(c.email, c.hash);
-      await fetchAvatars(this.origin, authors, () => cx.notify()).catch(() => {});
+      const git = (args) => exec("git", [...READ, ...args], { cwd: this.root, on: this.on });
+      await fetchAvatars(this.origin, new Set(this.commits.slice(0, 500).map((c) => c.email)), git, () => cx.notify()).catch(() => {});
     });
   }
 
   // An author's picture, else their initials on the lane's color.
   avatar(c, size, color, t) {
-    const file = avatarIndex()[c.email];
-    if (file) return image(file).size(size).flex_none().rounded_full();
+    const file = avatars.get(c.email);
+    if (typeof file === "string") return image(file).size(size).flex_none().rounded_full();
     return div().size(size).flex_none().rounded_full().flex().items_center().justify_center().bg(`${color}33`).border_1().border_color(`${color}99`)
       .text_size(Math.round(size * 0.34)).font_semibold().text_color(t.foreground).child(initials(c.author));
   }
