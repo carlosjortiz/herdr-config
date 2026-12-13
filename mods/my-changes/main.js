@@ -3,6 +3,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, 
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
 import { boardRead } from "./board-client.js";
 import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
+import { branchSync, fetchedAt, FETCH_EVERY, prs, prKey, branchPr, REMOTE, runRemote, syncButtons } from "./remote.js";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 
@@ -154,53 +155,6 @@ async function repoTotals(root, on) {
 const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-// Where the branch stands against its remote, from what git already knows (no fetch): the commits
-// to push (ahead) and to pull (behind), whether it has an upstream, and whether it is the main branch.
-// With commits to pull, also whether the pull would conflict: an uncommitted file (in dirty, the
-// repo-relative paths) that the remote also changed, or, when both sides have commits, a merge that
-// conflicts (git merge-tree exits 1, and touches neither the work tree nor the index).
-async function branchSync(root, on, branch, dirty = []) {
-  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-  const main = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
-  const name = main.code === 0 ? main.stdout.trim().replace(/^origin\//, "") : null;
-  const isMain = name ? branch === name : branch === "main" || branch === "master";
-  const counts = await git(["rev-list", "--left-right", "--count", "HEAD...@{u}"]);
-  if (counts.code !== 0) return { upstream: false, ahead: 0, behind: 0, conflict: false, isMain };
-  const [ahead, behind] = counts.stdout.trim().split(/\s+/).map(Number);
-  let conflict = false;
-  if (behind > 0 && dirty.length > 0) {
-    const theirs = await git(["diff", "--name-only", "HEAD...@{u}"]);
-    const changed = new Set(theirs.code === 0 ? theirs.stdout.split("\n").filter(Boolean) : []);
-    conflict = dirty.some((path) => changed.has(path));
-  }
-  if (!conflict && behind > 0 && ahead > 0) {
-    conflict = (await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", "@{u}"])).code === 1;
-  }
-  return { upstream: true, ahead, behind, conflict, isMain };
-}
-
-// When each repository last fetched, so the pull count learns about new commits on the remote.
-// Kept across panels and folder changes: one quiet fetch per repository every five minutes.
-const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??= new Map();
-const FETCH_EVERY = 5 * 60 * 1000;
-
-// The pull request of each repository's branch, asked of gh at the fetch's pace and at once on a branch
-// not asked yet: { url, at }, url null when the branch has none (or gh can't tell).
-const prs = globalThis[Symbol.for("herdr.myChanges.prs")] ??= new Map();
-const prKey = (root, branch) => `${root}\n${branch}`;
-async function branchPr(root, on) {
-  const r = await exec("gh", ["pr", "view", "--json", "url"], { cwd: root, on, timeout: 30000 });
-  return r.code === 0 ? JSON.parse(r.stdout).url ?? null : null;
-}
-
-// The remote actions of the commits header: how the icon moves while one runs (the arrow goes the
-// way the commits travel; the PR icon, with no way to go, pulses), and the name in an error.
-const REMOTE = {
-  pull: { motion: ["top", { from: -2, to: 2, period: 700 }], name: "Pull" },
-  push: { motion: ["top", { from: 2, to: -2, period: 700 }], name: "Push" },
-  publish: { motion: ["top", { from: 2, to: -2, period: 700 }], name: "Publish" },
-  pr: { motion: ["opacity", { from: 0.3, to: 1, period: 900 }], name: "PR" },
-};
 
 export default class Changes extends View {
   init(_props, cx) {
@@ -382,32 +336,14 @@ export default class Changes extends View {
     });
   }
 
-  // Pull (fast-forward only: a branch that went its own way fails and says so), push, publish the
-  // branch to its remote, or open its PR in the browser. One runs at
-  // a time, and the panel reloads when it ends.
+  // A remote action (remote.js): one runs at a time, and the panel reloads when it ends.
   remote(action, cx) {
     if (!this.root || this.syncing || this.busy) return;
     const root = this.root, on = this.on, context = this.context, branch = this.branch;
     this.syncing = action; this.note = null;
     cx.spawn(async (cx) => {
-      const run = async (command, args, timeout = 120000) => {
-        const r = await exec(command, args, { cwd: root, on, timeout });
-        if (r.code === 0) return r;
-        // Git adds hints around the error: keep the fatal or error line, else the last one.
-        const lines = (r.stderr || r.stdout).trim().split(/\r?\n/);
-        throw new Error(lines.filter((l) => /^(fatal|error):/.test(l)).pop() ?? lines.pop());
-      };
-      try {
-        if (action === "pull") await run("git", ["pull", "--ff-only"]);
-        else if (action === "push") await run("git", ["push"]);
-        else if (action === "publish") {
-          const remotes = (await run("git", ["remote"])).stdout.split(/\r?\n/).filter(Boolean);
-          const name = remotes.includes("origin") ? "origin" : remotes[0];
-          if (!name) throw new Error("this repository has no remote");
-          await run("git", ["push", "-u", name, branch]);
-        } else if (action === "pr") await run("gh", ["pr", "view", "--web"], 30000);
-        if (action !== "pr") fetchedAt.set(root, Date.now());
-      } catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
+      try { await runRemote(action, { root, on, branch }); }
+      catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
       finally { this.syncing = null; this.refresh(cx, true); cx.notify(); }
     });
     cx.notify();
@@ -707,25 +643,12 @@ export default class Changes extends View {
     cx.notify();
   }
 
-  // The branch against its remote: pull when the remote has commits you lack, push when you have
-  // commits it lacks (publish when the branch has no upstream yet), and its PR once it has one.
+  // Pull, push, publish and PR (remote.js).
   syncButtons(t) {
-    const sync = this.sync, idle = !this.syncing && !this.busy;
-    const button = (action, icon, label, color) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
-      .text_size(11.5).text_color(this.syncing === action ? t.foreground : t.muted)
-      .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
-      .on_click((_e, cx) => this.remote(action, cx))
-      .child(div().relative().flex_none()
-        .when(this.syncing === action, (e) => e.loop(...REMOTE[action].motion))
-        .child(svg("mods/my-changes/icons/" + icon + ".svg").size(13).when(Boolean(color), (e) => e.text_color(color))))
-      .child(div().child(label));
-    // The arrows take the colors of the Changes button in the tab bar (my-tabs): pull is red when it would
-    // conflict, push is red while a pull must come first.
-    return h_flex().flex_none().gap(2).items_center()
-      .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), sync.conflict ? t.ansi1 : t.ansi2)))
-      .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), sync.behind ? t.ansi1 : t.ansi2)))
-      .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
-      .when(Boolean(sync?.upstream && !sync.isMain && prs.get(prKey(this.root, this.branch))?.url), (e) => e.child(button("pr", "pull-request", "PR")));
+    return syncButtons({
+      sync: this.sync, pr: prs.get(prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.busy, t,
+      icon: (name) => `mods/my-changes/icons/${name}.svg`, onAction: (action, cx) => this.remote(action, cx),
+    });
   }
 
   render(cx) {
