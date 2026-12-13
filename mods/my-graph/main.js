@@ -5,10 +5,11 @@
 // command palette's mod.open), it shows the repository of the focused pane's folder.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input } from "gpui-base";
 import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
 import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons } from "./remote.js";
+import { git, ongoing } from "./actions.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const LIMIT = 3000;
@@ -200,6 +201,10 @@ export default class Graph extends View {
     this.commits = []; this.rows = []; this.width = 1; this.paths = []; this.error = null; this.loading = true;
     // The commit clicked, and what was read of it: { hash, message, files, tree } once loaded.
     this.selected = null; this.detail = null;
+    // The right-click menu ({ x, y, items }), the question asked before an action ({ title, detail,
+    // ok, danger, input, then }), the action running (its label), and the operation git stopped half
+    // way (actions.js).
+    this.menu = null; this.ask = null; this.busy = null; this.op = null;
     this.handle = cx.focus_handle();
     // The reload icon turns while the history loads, and at least one full turn so a quick reload
     // shows too: eight frames, each 45° further (icons/refresh-N.svg).
@@ -219,8 +224,10 @@ export default class Graph extends View {
         const where = await repository();
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
-        const [{ commits, limited, origin }, sync] = await Promise.all([history(where.root, where.on), branchState(where.root, where.on, where.branch)]);
-        this.sync = sync;
+        const [{ commits, limited, origin }, sync, op] = await Promise.all([
+          history(where.root, where.on), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
+        ]);
+        this.sync = sync; this.op = op;
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
         this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.origin = origin;
         this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
@@ -269,8 +276,9 @@ export default class Graph extends View {
     });
   }
 
-  select(hash, cx) {
-    this.selected = this.selected === hash ? null : hash;
+  select(hash, cx, keep = false) {
+    if (keep && this.selected === hash) { cx.notify(); return; }
+    this.selected = this.selected === hash && !keep ? null : hash;
     this.detail = null;
     cx.notify();
     const c = this.commits[this.byHash.get(hash)];
@@ -299,6 +307,80 @@ export default class Graph extends View {
       finally { this.syncing = null; if (action !== "pr") this.load(cx); cx.notify(); }
     });
     cx.notify();
+  }
+
+  // Runs an action's git commands in order. The history loads again after; a failure shows in the bar.
+  act(label, commands, cx) {
+    if (this.busy || !this.root) return;
+    const { root, on } = this;
+    this.busy = label; this.note = null; this.menu = null; this.ask = null;
+    cx.spawn(async (cx) => {
+      try { for (const args of commands) await git(root, on, args); }
+      catch (e) { this.note = `${label} failed: ${e.message ?? e}`; }
+      finally { this.busy = null; this.load(cx); }
+    });
+    cx.notify();
+  }
+
+  // Asks before an action: a question, a text to type when `input` is given ({ value, placeholder }),
+  // and the button. `then(text, cx)` runs on yes, with the text typed (null without a field).
+  confirm({ title, detail, input, ok, danger }, then, cx) {
+    let field = null;
+    if (input) {
+      field = InputState.new({ value: input.value ?? "", placeholder: input.placeholder ?? "" });
+      if (input.value) field.set_selected_range({ start: 0, end: input.value.length });
+      field.on("submit", (_e, cx) => this.answer(cx));
+      field.focus();
+    }
+    this.menu = null;
+    this.ask = { title, detail, ok: ok ?? "OK", danger: Boolean(danger), input: field, then };
+    cx.notify();
+  }
+
+  answer(cx) {
+    const ask = this.ask;
+    const text = ask?.input ? ask.input.value().trim() : null;
+    if (!ask || (ask.input && !text)) return;
+    this.ask = null;
+    ask.then(text, cx);
+    cx.notify();
+  }
+
+  // A right-click's menu: over the Refs column, the actions on that commit's branches; elsewhere, the
+  // commit's own. An item is { label, run(cx), danger, disabled, sep } or { header } (sep: a line above).
+  openMenu(hash, x, cx) {
+    const c = this.commits[this.byHash?.get(hash)];
+    if (!c || this.busy) return;
+    const refs = x < COLS.refs && c.chips.some((ch) => ch.kind !== "tag");
+    this.menuFor = refs ? this.branchMenu(c) : this.commitMenu(c);
+    this.select(hash, cx, true);
+  }
+
+  commitMenu(c) {
+    return [
+      { label: "Copy Revision Number", run: (cx) => { cx.write_to_clipboard(c.hash); this.menu = null; cx.notify(); } },
+      { label: "Checkout Revision", sep: true, run: (cx) => this.confirm({ title: `Check out ${c.short}?`, detail: "HEAD will point at this commit, on no branch (detached HEAD).", ok: "Checkout" },
+        (_text, cx) => this.act("Checkout", [["checkout", "--detach", c.hash]], cx), cx) },
+    ];
+  }
+
+  // A remote branch checks out as a local branch that tracks it.
+  branchMenu(c) {
+    return c.chips.filter((ch) => ch.kind !== "tag" && ch.label !== "HEAD").flatMap((ch, i) => {
+      const remote = ch.kind === "remote", name = ch.label;
+      return [
+        { header: name, sep: i > 0 },
+        { label: "Checkout", disabled: ch.head, run: (cx) => this.act("Checkout", [remote ? ["switch", "--track", name] : ["switch", name]], cx) },
+      ];
+    });
+  }
+
+  // Continue or abort the operation git stopped half way. Continue waits for the conflicts to go.
+  goOn(cx) { this.act(`${this.op.name} continue`, [this.op.next], cx); }
+  goBack(cx) {
+    const op = this.op;
+    this.confirm({ title: `Abort the ${op.name.toLowerCase()}?`, detail: "Everything goes back to how it was before it started.", ok: "Abort", danger: true },
+      (_text, cx) => this.act(`${op.name} abort`, [op.back], cx), cx);
   }
 
   // Reopens the dialog as a window that stays open until closed, where it was last dropped.
@@ -406,6 +488,57 @@ export default class Graph extends View {
         .child(Scrollbar.vertical("detail-body").absolute().inset_0()));
   }
 
+  // The right-click menu, where it was pressed, kept inside the graph. A press beside it closes it.
+  menuView(t) {
+    const m = this.menu, W = 240, rowH = 28, headH = 24;
+    const height = 8 + m.items.reduce((n, it) => n + (it.header ? headH : rowH) + (it.sep ? 9 : 0), 0);
+    const x = Math.max(4, Math.min(m.x, (this.box?.w ?? 9999) - W - 4)), y = Math.max(4, Math.min(m.y, (this.box?.h ?? 9999) - height - 4));
+    const close = (_e, cx) => { this.menu = null; cx.stop_propagation(); cx.notify(); };
+    return div().absolute().inset_0()
+      .child(div().id("menu-away").absolute().inset_0().on_mouse_down("left", close).on_mouse_down("right", close))
+      .child(v_flex().id("menu").absolute().left(x).top(y).w(W).p(4).rounded(8).bg(t.popover ?? t.raised).border_1().border_color(t.border)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .children(m.items.map((it, i) => v_flex()
+          .when(Boolean(it.sep), (e) => e.child(div().h(1).mx(4).my(4).bg(t.border)))
+          .child(it.header
+            ? div().h(headH).px(8).flex().items_center().text_size(11).text_color(t.dim).truncate().child(it.header)
+            : h_flex().id(`menu-${i}`).h(rowH).px(8).items_center().rounded(5).text_size(12.5)
+              .text_color(it.disabled ? t.dim : it.danger ? t.ansi1 : t.foreground)
+              .when(!it.disabled, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => it.run(cx)))
+              .child(it.label)))));
+  }
+
+  // The question before an action, over the graph: its text, a field when it asks for one, and the
+  // buttons. Enter answers yes, Esc no.
+  askView(t) {
+    const a = this.ask;
+    const button = (id, label, primary, onClick) => div().id(id).h(30).px(14).flex().items_center().rounded(7).cursor_pointer()
+      .when(primary, (e) => e.bg(a.danger ? t.ansi1 : t.solid).text_color(a.danger ? t.background : t.solid_foreground))
+      .when(!primary, (e) => e.border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .on_click(onClick).child(label);
+    return div().id("ask").absolute().inset_0().flex().items_center().justify_center().bg(`${t.background}b3`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(v_flex().w(440).p(18).gap(12).rounded(10).bg(t.surface).border_1().border_color(t.border)
+        .child(div().text_size(14).font_semibold().child(a.title))
+        .when(Boolean(a.detail), (e) => e.child(div().text_size(12.5).text_color(t.muted).child(a.detail)))
+        .when(Boolean(a.input), (e) => e.child(Input.new(a.input).h(32).px(8).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background).text_size(12.5)))
+        .child(h_flex().gap(8).justify_end()
+          .child(button("ask-no", "Cancel", false, (_e, cx) => { this.ask = null; cx.notify(); }))
+          .child(button("ask-yes", a.ok, true, (_e, cx) => this.answer(cx)))));
+  }
+
+  // The operation git stopped half way, under the bar: what it is, its conflicts, Continue and Abort.
+  opView(t) {
+    const op = this.op, n = op.conflicts.length;
+    return h_flex().h(34).flex_none().px(12).gap(10).items_center().bg(`${t.ansi3}1f`).border_b(1).border_color(t.border).text_size(12.5)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(div().font_semibold().child(`${op.name} in progress`))
+      .child(div().min_w(0).flex_1().truncate().text_color(n ? t.ansi1 : t.muted)
+        .child(n ? `${n} conflicted ${n === 1 ? "file" : "files"}: ${op.conflicts.join(", ")}` : "No conflicts left"))
+      .child(this.textButton(t, "op-continue", "Continue", (_e, cx) => { if (!n) this.goOn(cx); }))
+      .child(this.textButton(t, "op-abort", "Abort", (_e, cx) => this.goBack(cx)));
+  }
+
   render() {
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
     const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
@@ -413,12 +546,24 @@ export default class Graph extends View {
     const name = (root ?? "").split(/[\\/]/).pop();
     const shown = this.selected !== null && Boolean(this.byHash?.has(this.selected));
     const head = (label, w) => div().when(Boolean(w), (e) => e.w(w).flex_none()).when(!w, (e) => e.flex_1().min_w(0)).px(label === "Refs" ? 10 : 8).child(label);
-    return v_flex().id("graph").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5)
+    const zoom = settings().zoom || 1;
+    return v_flex().id("graph").size_full().min_h(0).overflow_hidden().relative().bg(t.background).text_color(t.foreground).text_size(12.5)
       .track_focus(this.handle)
-      // Esc closes the details first, then the dialog.
+      .on_size_change((size) => { this.box = { w: size.width / zoom, h: size.height / zoom }; })
+      // A right-click on a row (on_item_secondary_click) chose the menu; here it learns where to open.
+      .on_mouse_down("right", (e, cx) => {
+        if (!this.menuFor) return;
+        const at = e.local_position ?? { x: e.position.x - (e.bounds?.x ?? 0), y: e.position.y - (e.bounds?.y ?? 0) };
+        this.menu = { x: at.x / zoom, y: at.y / zoom, items: this.menuFor };
+        this.menuFor = null;
+        cx.notify();
+      })
+      // Esc closes the question, the menu, the details, then the dialog, in that order.
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
-        if (this.selected) this.deselect(cx);
+        if (this.ask) { this.ask = null; cx.notify(); }
+        else if (this.menu) { this.menu = null; cx.notify(); }
+        else if (this.selected) this.deselect(cx);
         else if (overlay) closeOverlay(overlay);
         cx.stop_propagation();
       })
@@ -430,6 +575,7 @@ export default class Graph extends View {
         .child(div().flex_1())
         .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
         .when(Boolean(this.note), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.ansi1).child(this.note)))
+        .when(Boolean(this.busy), (e) => e.child(div().flex_none().text_size(11).text_color(t.muted).child(`${this.busy}…`)))
         // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
         .child(syncButtons({
           sync: this.sync, pr: prs.get(prKey(root, branch))?.url, syncing: this.syncing, busy: this.loading, t,
@@ -438,6 +584,7 @@ export default class Graph extends View {
         .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
+      .when(Boolean(this.op), (e) => e.child(this.opView(t)))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().flex_1().min_w(0).h_full()
           .child(h_flex().h(30).flex_none().items_center().text_color(t.muted).text_size(12).border_b(1).border_color(t.border)
@@ -449,10 +596,16 @@ export default class Graph extends View {
             .child(v_virtual_list("graph-rows", this.commits.length, ROW, (i) => this.commits[i].hash,
               (range) => this.commits.slice(range.start, range.end).map((_c, k) => this.row(range.start + k, t, mono, graphWidth)))
               .on_item_click((hash, cx) => this.select(hash, cx))
+              .on_item_secondary_click((hash, e, cx) => {
+                const x = e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : 0);
+                this.openMenu(hash, x / zoom, cx);
+              })
               .size_full())
             .child(Scrollbar.vertical("graph-rows").absolute().inset_0())
             .when(!this.commits.length, (e) => e.child(div().absolute().inset_0().p(16).text_color(t.dim)
               .child(this.error ?? (this.loading ? "Loading history…" : "No commits"))))))
-        .when(shown, (e) => e.child(this.panel(t, mono))));
+        .when(shown, (e) => e.child(this.panel(t, mono))))
+      .when(Boolean(this.menu), (e) => e.child(this.menuView(t)))
+      .when(Boolean(this.ask), (e) => e.child(this.askView(t)));
   }
 }
