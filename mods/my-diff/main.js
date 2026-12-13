@@ -5,7 +5,8 @@
 // Keep (moves it to a tab) and ✕; in a tab the pane's header names it.
 // Props: { root, on, hasHead, branch, path, files: [{ path, status, fresh, binary }], overlay? }.
 // With commit: { hash, parent, short } it shows what that commit changed instead (the git graph opens
-// it so): its first parent's version against the commit's, read only. With fill, it fills the dialog
+// it so): its first parent's version against the commit's, read only. With hash null it compares
+// the commit in parent against the files as they are now (Show Diff with Local). With fill, it fills the dialog
 // it opens in, which sets the size, instead of sizing itself.
 
 import { View, div, svg } from "gpui-kit";
@@ -121,7 +122,8 @@ async function loadCommitFile({ root, on, commit }, file, ignore) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
   const { hash, parent } = commit, base = { hash: parent ? parent.slice(0, 7) : "empty", live: file };
   const flags = ["--no-ext-diff", "--no-textconv", "--no-color", "-U1", ...ignore];
-  const diff = await git(parent ? ["diff", ...flags, parent, hash, "--", file.path] : ["show", "--format=", ...flags, hash, "--", file.path]);
+  const diff = await git(!hash ? ["diff", ...flags, parent, "--", file.path]
+    : parent ? ["diff", ...flags, parent, hash, "--", file.path] : ["show", "--format=", ...flags, hash, "--", file.path]);
   if (diff.code !== 0) throw new Error(diff.stderr.trim() || "git diff failed");
   const { hunks } = parseDiff(diff.stdout);
   if (!hunks.length) return { ...base, note: /^Binary files/m.test(diff.stdout) ? "Binary file changed" : "No text differences" };
@@ -131,7 +133,7 @@ async function loadCommitFile({ root, on, commit }, file, ignore) {
   };
   const [oldLines, newLines] = await Promise.all([
     file.status === "A" || !parent ? [] : show(parent),
-    file.status === "D" ? [] : show(hash),
+    file.status === "D" ? [] : hash ? show(hash) : readTextFile(`${root}/${file.path}`, { on }).then(linesOf, () => null),
   ]);
   return { ...base, oldLines, newLines, hunks };
 }

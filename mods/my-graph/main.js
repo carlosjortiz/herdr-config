@@ -383,12 +383,53 @@ export default class Graph extends View {
     this.select(hash, cx, true);
   }
 
+  // The commit's actions, IntelliJ's. A merge commit is cherry-picked or reverted against its first
+  // parent. Undo Commit is for the last commit while it is not pushed.
   commitMenu(c) {
+    const ask = (q, then) => (cx) => this.confirm(q, then, cx);
+    const head = this.commits.find((x) => x.chips.some((ch) => ch.head))?.hash ?? this.commits[0]?.hash;
+    const merge = c.parents.length > 1 ? ["-m", "1"] : [];
+    const pushed = this.sync?.upstream && this.sync.ahead === 0;
+    const reset = (mode, what) => ({ label: `Reset to Here (${mode})`, danger: mode === "hard",
+      run: ask({ title: `Reset ${this.branch} to ${c.short} (${mode})?`, detail: what, ok: "Reset", danger: mode === "hard" }, (_t, cx) => this.act("Reset", [["reset", `--${mode}`, c.hash]], cx)) });
     return [
       { label: "Copy Revision Number", run: (cx) => { cx.write_to_clipboard(c.hash); this.menu = null; cx.notify(); } },
-      { label: "Checkout Revision", sep: true, run: (cx) => this.confirm({ title: `Check out ${c.short}?`, detail: "HEAD will point at this commit, on no branch (detached HEAD).", ok: "Checkout" },
-        (_text, cx) => this.act("Checkout", [["checkout", "--detach", c.hash]], cx), cx) },
+      { label: "Show Diff with Local", run: (cx) => this.diffWithLocal(c, cx) },
+      { label: "Checkout Revision", sep: true, run: ask({ title: `Check out ${c.short}?`, detail: "HEAD will point at this commit, on no branch (detached HEAD).", ok: "Checkout" },
+        (_t, cx) => this.act("Checkout", [["checkout", "--detach", c.hash]], cx)) },
+      { label: "Cherry-Pick", sep: true, disabled: c.hash === head, run: (cx) => this.act("Cherry-pick", [["cherry-pick", ...merge, c.hash]], cx) },
+      { label: "Revert Commit", run: ask({ title: `Revert ${c.short}?`, detail: "A new commit undoes its changes.", ok: "Revert" }, (_t, cx) => this.act("Revert", [["revert", "--no-edit", ...merge, c.hash]], cx)) },
+      { label: "Undo Commit", disabled: c.hash !== head || !c.parents.length || pushed,
+        run: ask({ title: `Undo ${c.short}?`, detail: "The commit goes away and its changes stay, uncommitted.", ok: "Undo" }, (_t, cx) => this.act("Undo commit", [["reset", "--soft", "HEAD~1"]], cx)) },
+      { header: `Reset ${this.branch} to here`, sep: true },
+      reset("soft", "Commits after it go away; their changes stay staged."),
+      reset("mixed", "Commits after it go away; their changes stay, unstaged."),
+      reset("keep", "Commits after it go away; your uncommitted changes stay, and it stops if they would be overwritten."),
+      reset("hard", "Commits after it AND every uncommitted change are lost."),
+      { label: "New Branch…", sep: true, run: ask({ title: `New branch at ${c.short}`, input: { placeholder: "Branch name" }, ok: "Create" }, (name, cx) => this.act("New branch", [["switch", "-c", name, c.hash]], cx)) },
+      { label: "New Tag…", run: ask({ title: `New tag at ${c.short}`, input: { placeholder: "Tag name" }, ok: "Create" }, (name, cx) => this.act("New tag", [["tag", name, c.hash]], cx)) },
     ];
+  }
+
+  // The commit against the files as they are now, in the diff window: every tracked file that differs.
+  diffWithLocal(c, cx) {
+    this.menu = null;
+    const { root, on } = this;
+    cx.spawn(async (cx) => {
+      const out = await git(root, on, ["diff", "--name-status", "--no-renames", "-z", c.hash]).catch((e) => { this.note = `Diff failed: ${e.message}`; return null; });
+      const parts = out?.split("\0") ?? [], files = [];
+      for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) files.push({ path: parts[i + 1], status: parts[i][0] });
+      if (out !== null && !files.length) this.note = `No differences with ${c.short}`;
+      if (files.length) {
+        const dialog = props()?.mode !== "window";
+        openOverlay({
+          kind: dialog ? "dialog" : "window", key: "my-diff", mod: "my-diff", ...(dialog ? { width: 0.8, height: 0.85 } : {}),
+          props: { root, on, path: files[0].path, fill: dialog, files, commit: { hash: null, parent: c.hash, short: "local" } },
+        });
+      }
+      cx.notify();
+    });
+    cx.notify();
   }
 
   // The actions on each branch of a commit, IntelliJ's: those that act on the current branch are
