@@ -152,12 +152,15 @@ function belonging(cwd, ix) {
   return out;
 }
 
-// Where a card belongs: space › subspace (a worktree by its branch), after `lead` when given. The
-// workspace is the card's corner badge. A folder no space holds shows as a path.
-function lineageRow(t, cwd, ix, lead = null) {
+// Where card `card` belongs: space › subspace (a worktree by its branch), after `lead` when given. A
+// space's name goes to that space. The workspace is the card's corner badge. A folder no space holds
+// shows as a path.
+function lineageRow(t, card, cwd, ix, lead = null) {
   const b = cwd ? belonging(cwd, ix) : null;
   const sep = () => div().flex_none().text_color(t.border).child("›");
-  const parts = b ? b.chain.map((sp) => h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
+  const parts = b ? b.chain.map((sp) => h_flex().id(`${card}-space-${sp.id}`).gap(4).items_center().min_w(0).text_color(t.muted)
+    .cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip(`Go to ${sp.name}`)
+    .on_click((_e, cx) => { cx.stop_propagation(); run("space.select", { id: sp.id }); })
     .when(ix.worktrees.has(sp.id), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
     .child(div().min_w(0).truncate().child(sp.name))) : [div().min_w(0).truncate().child(shortFolder(cwd))];
   return h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim)
@@ -228,7 +231,7 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
-      .child(div().flex_1().min_w(0).child(ix ? lineageRow(t, task.cwd, ix, id) : id))
+      .child(div().flex_1().min_w(0).child(ix ? lineageRow(t, `anchor-task-${task.id}`, task.cwd, ix, id) : id))
       .when(Boolean(mark), (el) => el.child(mark))
       .when(Boolean(ws), (el) => el.child(ws)))
     .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
@@ -275,7 +278,7 @@ function looseCard(t, { entry, agent, pane }, { ix }) {
     .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
       .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
       .child(div().flex_1().min_w(0).truncate().child(work)))
-    .when(Boolean(ix), (el) => el.child(lineageRow(t, entry?.cwd ?? pane?.cwd, ix)));
+    .when(Boolean(ix), (el) => el.child(lineageRow(t, id, entry?.cwd ?? pane?.cwd, ix)));
 }
 
 // The board: the agents with no task in one row that scrolls sideways, then the tasks in a column per

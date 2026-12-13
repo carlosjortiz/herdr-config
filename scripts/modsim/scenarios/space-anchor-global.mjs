@@ -1,5 +1,5 @@
 // space-anchor as the global board (props { global: true }) in the layout's work-stack: tasks of two
-// workspaces, each card saying where it belongs (style B); the filter; Esc back to work; and focusing
+// workspaces, each card saying where it belongs, its space names going to that space; the filter; Esc back to work; and focusing
 // another pane while it shows brings the work area back.
 import { agent, ok, pane, program, space, tab } from "./lib.mjs";
 
@@ -52,6 +52,7 @@ export default {
     await sim.mount(View, { global: true });
     await sim.advance(1500);
     sim.snapshot("shown");
+    await sim.click("anchor-task-P8TC-space-spC");
     await sim.click("anchor-task-P8TC-id");
     sim.set({ ...sim.state, focused: { ...sim.state.focused, pane: "p2", space: "spR" } });
     await sim.advance(700);
