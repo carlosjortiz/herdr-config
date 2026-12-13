@@ -4,11 +4,14 @@
 // The Changes panel opens it in a window (double-click a file) under a bar with the file's name,
 // Keep (moves it to a tab) and ✕; in a tab the pane's header names it.
 // Props: { root, on, hasHead, branch, path, files: [{ path, status, fresh, binary }], overlay? }.
+// With commit: { hash, parent, short } it shows what that commit changed instead (the git graph opens
+// it so): its first parent's version against the commit's, read only. With fill, it fills the dialog
+// it opens in, which sets the size, instead of sizing itself.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, settings, props, run, closeOverlay, shared, setShared } from "herdr";
-import { fileDiff, applyHunks, splittable, ownsPicks, picksOf, setPicks, pickState } from "./hunks.js";
+import { fileDiff, parseDiff, applyHunks, splittable, ownsPicks, picksOf, setPicks, pickState } from "./hunks.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
 const READ = ["--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -110,6 +113,27 @@ async function loadFile({ root, on }, listed, ignore) {
   const fresh = xy === "??", conflict = xy.includes("U") || xy === "AA" || xy === "DD";
   const file = { ...listed, hasHead, fresh, status: conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M" };
   return { ...await readDiff(git, root, on, file, hasHead, ignore), hash, live: file };
+}
+
+// A file as one commit changed it: its version in the commit's first parent against its version in
+// the commit (a root commit: against nothing). `hash` names the parent, the left side.
+async function loadCommitFile({ root, on, commit }, file, ignore) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
+  const { hash, parent } = commit, base = { hash: parent ? parent.slice(0, 7) : "empty", live: file };
+  const flags = ["--no-ext-diff", "--no-textconv", "--no-color", "-U1", ...ignore];
+  const diff = await git(parent ? ["diff", ...flags, parent, hash, "--", file.path] : ["show", "--format=", ...flags, hash, "--", file.path]);
+  if (diff.code !== 0) throw new Error(diff.stderr.trim() || "git diff failed");
+  const { hunks } = parseDiff(diff.stdout);
+  if (!hunks.length) return { ...base, note: /^Binary files/m.test(diff.stdout) ? "Binary file changed" : "No text differences" };
+  const show = async (rev) => {
+    const r = await git(["show", `${rev}:${file.path}`]);
+    return r.code === 0 ? linesOf(r.stdout) : null;
+  };
+  const [oldLines, newLines] = await Promise.all([
+    file.status === "A" || !parent ? [] : show(parent),
+    file.status === "D" ? [] : show(hash),
+  ]);
+  return { ...base, oldLines, newLines, hunks };
 }
 
 const sameDiff = (a, b) => Boolean(a) && JSON.stringify([a.hash, a.note, a.clean, a.live, a.hunks?.map((h) => [h.header, h.key]), a.newLines])
@@ -248,7 +272,7 @@ export default class Diff extends View {
     if (!quiet) { this.data = null; this.note = "Loading…"; this.open = new Map(); this.cursor = -1; this.confirm = null; }
     cx.spawn(async (cx) => {
       try {
-        const data = await loadFile(p, file, ignore);
+        const data = p.commit ? await loadCommitFile(p, file, ignore) : await loadFile(p, file, ignore);
         if (this.loading !== loading || (quiet && sameDiff(this.data, data))) return;
         if (quiet) { this.open = new Map(); this.cursor = -1; this.confirm = null; }
         this.data = data; this.note = data.note ?? null;
@@ -270,8 +294,9 @@ export default class Diff extends View {
   // the file or Git's folder changes, and every 10 s for what the watch can't see (another machine,
   // a worktree whose Git folder lies outside the repository).
   follow(cx) {
-    const { root, on } = props() ?? {};
-    if (!root) return;
+    const { root, on, commit } = props() ?? {};
+    // A commit never changes.
+    if (!root || commit) return;
     cx.timer.every(10000, (cx) => this.load(cx, true));
     if (on) return;
     // Windows reports `\\?\D:\…` paths: compare them with forward slashes, no prefix, any case.
@@ -309,7 +334,8 @@ export default class Diff extends View {
 
   // ── Picks: whole file or some hunks, shared with the Changes panel ──
 
-  canPick() { return ownsPicks(props()?.root); }
+  // A commit's diff is read only: nothing to pick or revert.
+  canPick() { return !props()?.commit && ownsPicks(props()?.root); }
   canSplit() { return this.canPick() && splittable(this.file()) && prefs().ignore === "none" && Boolean(this.data?.hunks); }
   pick() { return picksOf(props()?.root)[this.files[this.index].path]; }
 
@@ -666,10 +692,10 @@ export default class Diff extends View {
     const gutterWidth = this.gutterLayout(size).width;
 
     return v_flex().id("diff").min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12)
-      .when(!overlay, (e) => e.size_full())
+      .when(!overlay || Boolean(p.fill), (e) => e.size_full())
       // In a window the diff sets its own size (the window fits it), so the grip can resize it, and a
       // press outside closes it.
-      .when(Boolean(overlay), (e) => e.w(this.size.w).h(this.size.h)
+      .when(Boolean(overlay), (e) => e.when(!p.fill, (e) => e.w(this.size.w).h(this.size.h))
         .on_mouse_down_out(() => { if (!this.resizing) closeOverlay(overlay); })
         .on_window_mouse_move((m, cx) => this.resize(m, cx))
         .on_window_mouse_up("left", () => { if (this.resizing) { this.resizing = null; setShared(SIZE, this.size); } }))
@@ -682,7 +708,7 @@ export default class Diff extends View {
       .when(Boolean(overlay), (e) => e.child(h_flex().h(32).flex_none().px(12).gap(8).items_center().bg(t.surface).border_b(1).border_color(t.border)
         .child(svg(icon("file")).size(14).flex_none().text_color(t.muted))
         .child(div().min_w(0).truncate().font_semibold().child(name))
-        .child(div().flex_none().text_color(t.dim).child("git diff"))
+        .child(div().flex_none().text_color(t.dim).when(Boolean(p.commit), (e) => e.font_family(mono)).child(p.commit ? p.commit.short : "git diff"))
         .child(div().flex_1())
         .child(this.button(t, "keep", "↗ keep", () => { run("tab.new", { mod: "my-diff", name, props: { ...p, path: file.path } }); closeOverlay(overlay); }))
         .child(this.button(t, "close", "✕", () => closeOverlay(overlay)))))
@@ -704,7 +730,7 @@ export default class Diff extends View {
         .child(this.tool(t, "collapse", collapse ? "unfold" : "fold", true, (cx) => this.setPref("collapse", !collapse, cx)))
         .child(div().flex_1())
         .child(div().flex_none().text_size(11.5).text_color(t.muted)
-          .child(`${marks.length} ${marks.length === 1 ? "difference" : "differences"}, ${picked} included`))))
+          .child(`${marks.length} ${marks.length === 1 ? "difference" : "differences"}${p.commit ? "" : `, ${picked} included`}`))))
       // Which version each side shows.
       .child(stop(h_flex().id("sides").h(28).flex_none().gap(0).items_center().text_size(11.5).border_b(1).border_color(t.border).bg(t.surface)
         .child(h_flex().flex_1().min_w(0).px(10).gap(6).items_center()
@@ -714,7 +740,7 @@ export default class Diff extends View {
         .when(split, (e) => e.child(div().w(gutterWidth).flex_none()))
         .child(h_flex().when(split, (e) => e.flex_1()).when(!split, (e) => e.flex_none()).min_w(0).px(10).gap(8).items_center()
           .when(Boolean(pickBox), (e) => e.child(pickBox))
-          .child(div().text_color(t.muted).child("Current version")))
+          .child(div().text_color(t.muted).when(Boolean(p.commit), (e) => e.font_family(mono).text_color(t.foreground)).child(p.commit ? p.commit.short : "Current version")))
         // Over the overview strip.
         .child(div().w(12).flex_none())))
       // The rows, one scroll for both sides, and the overview of where the differences are.
@@ -767,7 +793,7 @@ export default class Diff extends View {
       .child(stop(h_flex().id("footer").h(24).flex_none().px(10).gap(6).items_center().justify_end().border_t(1).border_color(t.border)
         .text_size(11).text_color(t.muted)
         .when(Boolean(p.branch), (e) => e.child(svg(icon("git-branch")).size(12)).child(div().child(p.branch)))
-        .when(Boolean(overlay), (e) => e.child(div().id("grip").size(16).flex_none().mr(-6).flex().items_center().justify_center()
+        .when(Boolean(overlay) && !p.fill, (e) => e.child(div().id("grip").size(16).flex_none().mr(-6).flex().items_center().justify_center()
           .cursor_nwse_resize().text_color(t.dim).hover((s) => s.text_color(t.foreground))
           .on_mouse_down("left", (m, cx) => { this.resizing = { x: m.position.x, y: m.position.y, ...this.size }; cx.stop_propagation(); })
           .child(svg(icon("grip")).size(12))))));
