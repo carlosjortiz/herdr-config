@@ -1,0 +1,326 @@
+// The history of every branch of a repository as a graph, laid out like Zed's git graph: the refs,
+// the graph, then each commit's message, date, author and hash. A click on a commit opens its details
+// on the right. The Changes panel opens it as a dialog; its ↗ reopens it as a window that stays open.
+// Props: { root, on, branch, mode: "dialog" | "window", overlay }. Opened without a root (the
+// command palette's mod.open), it shows the repository of the focused pane's folder.
+
+import { View, div, svg, PathBuilder } from "gpui-kit";
+import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces } from "herdr";
+import { layout, parseRefs, chips } from "./lanes.js";
+
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+const LIMIT = 3000;
+const icon = (name) => `mods/my-graph/icons/${name}.svg`;
+
+// The graph's geometry, in px: row height, the gap between lanes, the first lane's x, the node's
+// radius and the radius of a bend.
+const ROW = 26, LANE = 14, PAD = 12, NODE = 4, BEND = 6, MAX_LANES = 20;
+const laneX = (col) => PAD + col * LANE;
+// The table's fixed columns, and the details panel.
+const COLS = { refs: 200, date: 136, author: 160, hash: 76 }, PANEL = 380;
+
+// Each lane keeps one color. Saturated, as in Zed: the theme's terminal colors are too pale for lines.
+const PALETTE = ["#3b8eea", "#c3e04b", "#f07f2f", "#e0569b", "#23b89a", "#a25ef0", "#f2bf3b", "#e5484d", "#4cc38a", "#22b8d8", "#8b7cf6", "#d9774b"];
+const laneColor = (i) => PALETTE[i % PALETTE.length];
+// What a file's icon color says: new green, modified yellow, deleted red.
+const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, T: (t) => t.ansi3 };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const pad2 = (n) => String(n).padStart(2, "0");
+const when = (ms) => {
+  const d = new Date(ms);
+  return `${pad2(d.getDate())} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+
+// The repository to show: the one in the props, else the one of the focused pane's folder.
+async function repository() {
+  const p = props() ?? {};
+  let { root, on = null, branch } = p;
+  if (!root) {
+    const f = focused(), space = spaces().find((s) => s.active);
+    const cwd = panes().find((x) => x.pane === f?.pane)?.cwd || f?.cwd || space?.folder;
+    if (!cwd) return null;
+    on = space?.machine ?? null;
+    const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
+    if (top.code !== 0) return null;
+    root = top.stdout.trim();
+  }
+  if (!branch) {
+    const head = await exec("git", [...READ, "symbolic-ref", "--short", "-q", "HEAD"], { cwd: root, on });
+    branch = head.code === 0 ? head.stdout.trim() : "detached HEAD";
+  }
+  return { root, on, branch };
+}
+
+// The web page of a commit, when origin lives on GitHub.
+function githubBase(url) {
+  const m = /github\.com[:/]([^/]+\/[^/]+?)(\.git)?\/?$/.exec(url.trim());
+  return m ? `https://github.com/${m[1]}` : null;
+}
+
+// Every branch's commits, newest first, with what the table shows of each.
+async function history(root, on) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 60000 });
+  const [remotes, origin, log] = await Promise.all([
+    git(["remote"]),
+    git(["remote", "get-url", "origin"]),
+    git(["log", "--all", "--date-order", "-n", String(LIMIT), "--format=%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ct%x00%s"]),
+  ]);
+  if (log.code !== 0) throw new Error(log.stderr.trim() || "git log failed");
+  const names = remotes.code === 0 ? remotes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const commits = log.stdout.split("\n").filter(Boolean).map((line) => {
+    const [hash, short, parents, refs, author, email, time, subject] = line.split("\0");
+    return { hash, short, parents: parents ? parents.split(" ") : [], chips: chips(parseRefs(refs, names)), author, email, at: Number(time) * 1000, subject };
+  });
+  return { commits, limited: commits.length >= LIMIT, web: origin.code === 0 ? githubBase(origin.stdout) : null };
+}
+
+// A commit's message and the files it changed (a merge: against its first parent).
+async function details(root, on, c) {
+  const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 30000 });
+  const range = c.parents.length ? [c.parents[0], c.hash] : ["--root", c.hash];
+  const [body, numstat, status] = await Promise.all([
+    git(["show", "-s", "--format=%B", c.hash]),
+    git(["diff-tree", "-r", "--no-commit-id", "--no-renames", "-z", "--numstat", ...range]),
+    git(["diff-tree", "-r", "--no-commit-id", "--no-renames", "-z", "--name-status", ...range]),
+  ]);
+  const files = new Map();
+  const st = status.stdout.split("\0");
+  for (let i = 0; i + 1 < st.length; i += 2) if (st[i]) files.set(st[i + 1], { path: st[i + 1], status: st[i][0], add: 0, del: 0 });
+  for (const entry of numstat.stdout.split("\0")) {
+    const [a, d, ...parts] = entry.split("\t"), f = files.get(parts.join("\t"));
+    if (f) { f.add = Number(a) || 0; f.del = Number(d) || 0; }
+  }
+  return { message: body.code === 0 ? body.stdout.trim() : c.subject, files: [...files.values()] };
+}
+
+// The files as rows of a tree: each folder once, above its files, indented by depth.
+function treeRows(files) {
+  const rows = [], seen = new Set();
+  for (const f of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
+    const parts = f.path.split("/");
+    for (let d = 0; d < parts.length - 1; d++) {
+      const folder = parts.slice(0, d + 1).join("/");
+      if (!seen.has(folder)) { seen.add(folder); rows.push({ folder: true, name: parts[d], depth: d, key: folder }); }
+    }
+    rows.push({ folder: false, name: parts.at(-1), depth: parts.length - 1, key: f.path, file: f });
+  }
+  return rows;
+}
+
+// The strokes of one row's graph cell: one path per color, then the node.
+function rowPaths(row, refs) {
+  const mid = ROW / 2, byColor = new Map();
+  const stroke = (color) => {
+    if (!byColor.has(color)) byColor.set(color, PathBuilder.stroke(1.75));
+    return byColor.get(color);
+  };
+  for (const l of row.lines) {
+    if (l.kind === "pass") { stroke(l.color).move_to(laneX(l.col), 0).line_to(laneX(l.col), ROW); continue; }
+    const from = laneX(l.from), to = laneX(l.to), dir = Math.sign(to - from);
+    if (l.kind === "in") {
+      // Down its own lane, then across into the node.
+      if (!dir) { stroke(l.color).move_to(from, 0).line_to(from, mid - NODE); continue; }
+      stroke(l.color).move_to(from, 0).line_to(from, mid - BEND).curve_to(from + dir * BEND, mid, from, mid).line_to(to - dir * NODE, mid);
+    } else {
+      // Out of the node, across to the parent's lane, then down it.
+      if (!dir) { stroke(l.color).move_to(from, mid + NODE).line_to(from, ROW); continue; }
+      stroke(l.color).move_to(from + dir * NODE, mid).line_to(to - dir * BEND, mid).curve_to(to, mid + BEND, to, mid).line_to(to, ROW);
+    }
+  }
+  const x = laneX(row.col), paths = [...byColor].map(([color, b]) => ({ path: b.build(), color }));
+  // A commit with refs is tied to its chips by a dotted line from the cell's left edge.
+  if (refs) paths.push({ path: PathBuilder.stroke(1).dash_array([2, 3]).move_to(0, mid).line_to(x - NODE - 2, mid).build(), color: row.color });
+  const ring = PathBuilder.stroke(1.75).move_to(x + NODE, mid).arc_to(NODE, NODE, 0, false, true, x - NODE, mid).arc_to(NODE, NODE, 0, false, true, x + NODE, mid).build();
+  paths.push({ path: ring, color: row.color });
+  return paths;
+}
+
+export default class Graph extends View {
+  init(_props, cx) {
+    this.commits = []; this.rows = []; this.width = 1; this.paths = []; this.error = null; this.loading = true;
+    // The commit clicked, and what was read of it: { hash, message, files, tree } once loaded.
+    this.selected = null; this.detail = null;
+    this.handle = cx.focus_handle();
+    this.load(cx);
+  }
+
+  load(cx) {
+    this.loading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const where = await repository();
+        if (!where) throw new Error("Not a git repository");
+        Object.assign(this, where);
+        const { commits, limited, web } = await history(where.root, where.on);
+        const { rows, width } = layout(commits);
+        this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.web = web;
+        this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
+        // Each row's strokes are built the first time it shows.
+        this.paths = [];
+        if (this.selected && !this.byHash.has(this.selected)) { this.selected = null; this.detail = null; }
+        this.error = null;
+      } catch (e) { this.error = String(e?.message ?? e); }
+      finally { this.loading = false; cx.notify(); }
+    });
+  }
+
+  select(hash, cx) {
+    this.selected = this.selected === hash ? null : hash;
+    this.detail = null;
+    cx.notify();
+    const c = this.commits[this.byHash.get(hash)];
+    if (!this.selected || !c) return;
+    cx.spawn(async (cx) => {
+      const d = await details(this.root, this.on, c).catch(() => ({ message: c.subject, files: [] }));
+      if (this.selected !== hash) return;
+      this.detail = { hash, ...d, tree: treeRows(d.files) };
+      cx.notify();
+    });
+  }
+
+  deselect(cx) {
+    this.selected = null; this.detail = null;
+    cx.notify();
+  }
+
+  // Reopens the dialog as a window that stays open until closed, where it was last dropped.
+  popOut() {
+    const { overlay } = props() ?? {};
+    const p = { root: this.root, on: this.on, branch: this.branch, mode: "window" };
+    openOverlay({ kind: "window", key: "my-graph", mod: "my-graph", width: 0.9, height: 0.85, props: p });
+    if (overlay) closeOverlay(overlay);
+  }
+
+  // A bar button: a press on it must not start dragging the window.
+  button(t, id, iconName, tip, onClick) {
+    return div().id(id).size(24).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(onClick)
+      .child(svg(icon(iconName)).size(14));
+  }
+
+  // A ref's chip in the table: the lane's color, a branch or tag icon, the name, a cloud when the
+  // branch is on the remote too, and how many more refs the commit has.
+  chip(c, more, color, t, mono) {
+    return h_flex().min_w(0).h(20).px(6).gap(4).items_center().rounded(4).border_1().border_color(`${color}99`).bg(`${color}26`)
+      .font_family(mono).text_size(11.5).text_color(t.foreground)
+      .child(svg(icon(c.head ? "check" : c.kind === "tag" ? "tag" : "git-branch")).size(11).flex_none().text_color(color))
+      .when(c.head, (e) => e.child(div().flex_none().child("HEAD")).child(div().flex_none().text_color(t.muted).child("→")))
+      .child(div().min_w(0).truncate().child(c.label))
+      .when(c.synced, (e) => e.child(svg(icon("cloud")).size(11).flex_none().text_color(t.muted)))
+      .when(more > 0, (e) => e.child(div().flex_none().pl(4).border_l(1).border_color(`${color}66`).text_color(t.muted).child(`+${more}`)));
+  }
+
+  row(i, t, mono, graphWidth) {
+    const c = this.commits[i], r = this.rows[i], color = laneColor(r.color);
+    const [first] = c.chips;
+    return h_flex().id(c.hash).h(ROW).w_full().items_center().text_size(12.5)
+      .when(this.selected === c.hash, (e) => e.bg(t.selected)).when(this.selected !== c.hash, (e) => e.hover((s) => s.bg(t.hover)))
+      .child(h_flex().w(COLS.refs).h_full().flex_none().pl(8).items_center().overflow_hidden()
+        .when(Boolean(first), (e) => e.child(this.chip(first, c.chips.length - 1, color, t, mono))
+          .child(div().flex_1().min_w(4).h_full().relative()
+            .child(window.paint_path(PathBuilder.stroke(1).dash_array([2, 3]).move_to(2, ROW / 2).line_to("100%", ROW / 2).build(), color).absolute().top(0).left(0).size_full()))))
+      .child(div().w(graphWidth).h_full().flex_none().relative().overflow_hidden()
+        .children((this.paths[i] ??= rowPaths(r, c.chips.length > 0)).map((p) => window.paint_path(p.path, laneColor(p.color)).absolute().top(0).left(0).size_full())))
+      .child(div().flex_1().min_w(0).px(10).truncate().child(c.subject))
+      .child(div().w(COLS.date).flex_none().px(8).truncate().text_color(t.muted).child(when(c.at)))
+      .child(div().w(COLS.author).flex_none().px(8).truncate().text_color(t.muted).child(c.author))
+      .child(div().w(COLS.hash).flex_none().px(8).font_family(mono).text_size(11.5).text_color(t.muted).child(c.short));
+  }
+
+  // The selected commit, as in Zed: who and when, its refs, email, hash and GitHub page, the full
+  // message, then the files it changed with their line counts.
+  panel(t, mono) {
+    const i = this.byHash.get(this.selected), c = this.commits[i], color = laneColor(this.rows[i].color), d = this.detail;
+    const add = d ? d.files.reduce((n, f) => n + f.add, 0) : 0, del = d ? d.files.reduce((n, f) => n + f.del, 0) : 0;
+    const line = (iconName, text, id) => h_flex().id(id).min_w(0).gap(8).items_center().text_size(12).text_color(t.muted)
+      .child(svg(icon(iconName)).size(13).flex_none()).child(div().min_w(0).truncate().child(text));
+    // Here every ref gets its own chip: the table's merged ones come apart.
+    const refChips = c.chips.flatMap((ch) => ch.names.map((name, k) => h_flex().h(20).px(6).gap(4).items_center().rounded(4)
+      .border_1().border_color(`${color}99`).bg(`${color}26`).font_family(mono).text_size(11.5)
+      .child(svg(icon(ch.head && k === 0 ? "check" : ch.kind === "tag" ? "tag" : "git-branch")).size(11).flex_none().text_color(color))
+      .when(ch.head && k === 0, (e) => e.child(div().child("HEAD")).child(div().text_color(t.muted).child("→")))
+      .child(div().child(name))));
+    return v_flex().id("detail").w(PANEL).h_full().flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.surface)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("detail-body").absolute().inset_0().overflow_y_scroll().p(14).gap(12)
+          .child(h_flex().justify_end().child(this.button(t, "detail-close", "close", "Close details", (_e, cx) => this.deselect(cx))))
+          .child(v_flex().items_center().gap(4).mt(-18)
+            .child(div().size(44).rounded_full().flex().items_center().justify_center().bg(`${color}33`).border_1().border_color(`${color}99`)
+              .text_size(15).font_semibold().child(initials(c.author)))
+            .child(div().mt(4).text_size(13.5).font_semibold().child(c.author))
+            .child(div().text_size(12).text_color(t.muted).child(when(c.at)))
+            .when(refChips.length > 0, (e) => e.child(h_flex().mt(6).flex_wrap().justify_center().gap(4).children(refChips))))
+          .child(v_flex().gap(6)
+            .child(line("mail", c.email, "detail-email"))
+            .child(line("hash", c.hash, "detail-hash"))
+            .when(Boolean(this.web), (e) => e.child(line("external", "View on GitHub", "detail-web").cursor_pointer()
+              .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => cx.open_url(`${this.web}/commit/${c.hash}`)))))
+          .child(div().h(1).flex_none().bg(t.border))
+          .child(v_flex().gap(6)
+            .child(div().text_size(12).text_color(t.muted).child("Message"))
+            .child(div().text_size(13).child(d ? d.message : c.subject)))
+          .child(div().h(1).flex_none().bg(t.border))
+          .child(h_flex().gap(8).items_center().text_size(12)
+            .child(div().text_color(t.muted).child(d ? `${d.files.length} Changed ${d.files.length === 1 ? "File" : "Files"}` : "Loading files…"))
+            .child(div().flex_1())
+            .when(Boolean(d), (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))))
+          .when(Boolean(d), (e) => e.child(v_flex().gap(1).children(d.tree.map((r) => h_flex().id("tree-" + r.key).h(24).flex_none().pl(4 + r.depth * 16).pr(4).gap(6).items_center().rounded(5)
+            .hover((s) => s.bg(t.hover))
+            .child(svg(icon(r.folder ? "folder" : "file")).size(13).flex_none().text_color(r.folder ? t.dim : KIND[r.file.status]?.(t) ?? t.muted))
+            .child(div().flex_1().min_w(0).truncate().text_size(12.5).when(r.folder, (e) => e.text_color(t.muted)).child(r.name))
+            .when(!r.folder && r.file.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${r.file.add}`)))
+            .when(!r.folder && r.file.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${r.file.del}`))))))))
+        .child(Scrollbar.vertical("detail-body").absolute().inset_0()));
+  }
+
+  render() {
+    const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
+    const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
+    const graphWidth = PAD * 2 + (Math.min(this.width, MAX_LANES) - 1) * LANE;
+    const name = (root ?? "").split(/[\\/]/).pop();
+    const shown = this.selected !== null && Boolean(this.byHash?.has(this.selected));
+    const head = (label, w) => div().when(Boolean(w), (e) => e.w(w).flex_none()).when(!w, (e) => e.flex_1().min_w(0)).px(label === "Refs" ? 10 : 8).child(label);
+    return v_flex().id("graph").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(12.5)
+      .track_focus(this.handle)
+      // Esc closes the details first, then the dialog.
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        if (this.selected) this.deselect(cx);
+        else if (overlay) closeOverlay(overlay);
+        cx.stop_propagation();
+      })
+      // The bar: in a window, the part that drags it.
+      .child(h_flex().h(34).flex_none().px(12).gap(8).items_center().bg(t.surface).border_b(1).border_color(t.border)
+        .child(svg(icon("git-graph")).size(14).flex_none().text_color(t.muted))
+        .child(div().font_semibold().child("Git graph"))
+        .child(div().min_w(0).truncate().text_color(t.muted).child(branch ? `${name} / ${branch}` : name))
+        .child(div().flex_1())
+        .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
+        .child(this.button(t, "reload", "refresh", "Reload", (_e, cx) => this.load(cx)))
+        .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.button(t, "pop-out", "pop-out", "Open as a window", () => this.popOut())))
+        .when(Boolean(overlay), (e) => e.child(this.button(t, "close", "close", "Close", () => closeOverlay(overlay)))))
+      .child(h_flex().flex_1().min_h(0)
+        .child(v_flex().flex_1().min_w(0).h_full()
+          .child(h_flex().h(30).flex_none().items_center().text_color(t.muted).text_size(12).border_b(1).border_color(t.border)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .child(head("Refs", COLS.refs)).child(head("Graph", graphWidth)).child(head("Description")).child(head("Date", COLS.date))
+            .child(head("Author", COLS.author)).child(head("Commit", COLS.hash)))
+          .child(div().flex_1().min_h(0).relative()
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .child(v_virtual_list("graph-rows", this.commits.length, ROW, (i) => this.commits[i].hash,
+              (range) => this.commits.slice(range.start, range.end).map((_c, k) => this.row(range.start + k, t, mono, graphWidth)))
+              .on_item_click((hash, cx) => this.select(hash, cx))
+              .size_full())
+            .child(Scrollbar.vertical("graph-rows").absolute().inset_0())
+            .when(!this.commits.length, (e) => e.child(div().absolute().inset_0().p(16).text_color(t.dim)
+              .child(this.error ?? (this.loading ? "Loading history…" : "No commits"))))))
+        .when(shown, (e) => e.child(this.panel(t, mono))));
+  }
+}
