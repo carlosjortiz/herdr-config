@@ -45,6 +45,24 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+// A side panel floated over the work area as a popup (a click beside it or Esc closes it), where the
+// panel would stand: its width, under the tab bar, down to the status bar. Window sizes are window px,
+// the layout's are script px. Before the window can be measured it opens at the pointer. The panel goes
+// in as a layout block: a popup of a bare mod takes its content's height, and Changes, whose cards share
+// the height they are given, collapses to nothing. The popup's frame fills the gaps between those cards.
+function floatPanel(root, id) {
+  const size = (nodeId) => find(root, nodeId)?.size?.px ?? 0;
+  const pad = find(root, "work-body")?.padding ?? 0;
+  const width = size("panel") || 368, zoom = settings().zoom ?? 1;
+  let at = "pointer", height = 520;
+  try {
+    const view = globalThis.window.viewport_size();
+    at = { x: view.width - (width + pad) * zoom, y: (size("tabs") + pad) * zoom };
+    height = view.height / zoom - size("tabs") - size("status") - 2 * pad;
+  } catch {}
+  openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", width, height, at });
+}
+
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
@@ -63,6 +81,8 @@ export default class Tabs extends View {
         // A shell tab that shows itself loading until the prompt appears (session-loader).
         else if (c === "new_tab") run("tab.new", { mod: "session-loader" });
         else if (c === "close_pane") closeFocusedPane();
+        // A side panel floated over the work area, as the anchor tab's buttons open it.
+        else if (c === "float_files" || c === "float_changes") floatPanel(layout(), c.slice(6));
         else if (c === "recent_tab" || c === "recent_tab_back") {
           const space = spaces().find(p => p.active);
           const id = space && this.recent.step(space, c === "recent_tab" ? 1 : -1);
@@ -122,7 +142,8 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    // Closed because this tab can't show the space's choice (Tasks off a Claude tab): keep the choice.
+    // Closed because this tab can't show the space's choice (Tasks off a Claude tab, any panel on the
+    // anchor tab): keep the choice.
     const stored = this.panels[space.id] ?? null;
     if (now === null && stored && !enabled.includes(stored)) return;
     if (stored === now) return;
@@ -185,8 +206,11 @@ export default class Tabs extends View {
     // Tasks (the agent task board) shows on a tab that holds a Claude session, before the panels the
     // welcome enables.
     const claude = panes().some(p => p.tab === selected && p.program?.key === "claude");
-    const enabled = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])];
-    this.syncPanel(space, panel, body, enabled);
+    const offered = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])];
+    // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
+    // its choice for the other tabs) and its buttons float the panel over the board instead.
+    const onAnchor = anchored.has(selected);
+    this.syncPanel(space, panel, body, onAnchor ? [] : offered);
     // After its label, the Changes button shows what waits in the repository you look at (my-changes
     // shares it): ± for uncommitted changes, ↓ for commits to pull (red when the pull would conflict),
     // then ↑ for commits to push (red while a pull must come first).
@@ -199,12 +223,13 @@ export default class Tabs extends View {
     ].map(layers => div().relative().size(12).flex_none()
       .children(layers.map(([icon, color]) => svg(icon).absolute().size(12).text_color(color))));
     const panelButton = (id, label, icon, status = []) => {
-      const on = panel && !panel.hidden && body?.active === id;
+      const on = !onAnchor && panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
-          if (on) run("layout.hide", { id: "panel" });
+          if (onAnchor) floatPanel(root, id);
+          else if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14).flex_none())
         .child(label)
@@ -217,9 +242,9 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "my-new-menu", kind: "popup", width: 250, height: 512 })))
-      .when(enabled.includes("tasks"), el => el.child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg")))
-      .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
-      .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
+      .when(offered.includes("tasks"), el => el.child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg")))
+      .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+      .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
