@@ -1,7 +1,7 @@
 // The task board that the anchor tab and the global board both draw, so the two never drift: the tasks
 // in a column per stage, and above them the open agents that work on no task. boardItems() joins
-// `board agents`' answer with Herdr's live agents and panes; taskBoard() draws them. On the global board
-// each card also says where it belongs (style B), and a filter narrows the cards.
+// `board agents`' answer with Herdr's live agents and panes; taskBoard() draws them. Each card says where
+// it belongs (style B); the global board adds its workspace, and a filter narrows the cards.
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { panes, agents, terminals, spaces, run, home, shared, openOverlay } from "herdr";
@@ -162,7 +162,7 @@ function lineageRow(t, card, cwd, ix, lead = null) {
     .cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip(`Go to ${sp.name}`)
     .on_click((_e, cx) => { cx.stop_propagation(); run("space.select", { id: sp.id }); })
     .when(ix.worktrees.has(sp.id), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
-    .child(div().min_w(0).truncate().child(sp.name))) : [div().min_w(0).truncate().child(shortFolder(cwd))];
+    .child(div().min_w(0).truncate().child(sp.name))) : cwd ? [div().min_w(0).truncate().child(shortFolder(cwd))] : [];
   return h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim)
     .children((lead ? [lead, ...parts] : parts).flatMap((part, i) => (i ? [sep(), part] : [part])));
 }
@@ -209,11 +209,11 @@ function chip(t, id, icon, label, color, url) {
     .child(label);
 }
 
-// A task, as a GitHub card: a header with its stage, where it belongs (on the global board), its id and
+// A task, as a GitHub card: a header with its stage, its id and where it belongs, its workspace (on the global board),
 // the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
 // pull request, the session working on it, its branch (or how it ended) and the session's steps, and
 // why it is paused. What was written about it is read in the dialog, not cut short here.
-function taskCard(t, { task, entry, agent }, { now, ix }) {
+function taskCard(t, { task, entry, agent }, { now, ix, global }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
     ? `${task.pr ? "PR merged" : task.merged ? `merged into ${task.merged}` : "done"} · ${age(now - (task.doneAt ?? now))}`
@@ -221,7 +221,7 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
   const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
   const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
   const focus = entry?.terminal ?? null;
-  const ws = workspaceCorner(t, `anchor-task-${task.id}`, task.cwd, ix);
+  const ws = global ? workspaceCorner(t, `anchor-task-${task.id}`, task.cwd, ix) : null;
   const id = div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
     .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
     .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
@@ -231,7 +231,7 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
-      .child(div().flex_1().min_w(0).child(ix ? lineageRow(t, `anchor-task-${task.id}`, task.cwd, ix, id) : id))
+      .child(div().flex_1().min_w(0).child(lineageRow(t, `anchor-task-${task.id}`, task.cwd, ix, id)))
       .when(Boolean(mark), (el) => el.child(mark))
       .when(Boolean(ws), (el) => el.child(ws)))
     .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
@@ -256,9 +256,8 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
       .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
 }
 
-// An open agent with no task: its name and status, its steps and what it works on, and on the global
-// board where it works.
-function looseCard(t, { entry, agent, pane }, { ix }) {
+// An open agent with no task: its name and status, its steps and what it works on, and where it works.
+function looseCard(t, { entry, agent, pane }, { ix, global }) {
   const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
   const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
   const mark = agent ? agentMark(t, agent.status) : null;
@@ -266,8 +265,8 @@ function looseCard(t, { entry, agent, pane }, { ix }) {
   const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
   const focus = entry?.terminal ?? agent?.address ?? null;
   const id = `anchor-loose-${focus ?? entry?.sessionId}`;
-  const ws = workspaceCorner(t, id, entry?.cwd ?? pane?.cwd, ix);
-  return v_flex().id(id).w(250).h(ix ? 74 : 54).flex_none().px(10).py(8).gap(4).justify_center()
+  const ws = global ? workspaceCorner(t, id, entry?.cwd ?? pane?.cwd, ix) : null;
+  return v_flex().id(id).w(250).h(74).flex_none().px(10).py(8).gap(4).justify_center()
     .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
     .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
     .child(h_flex().gap(7).items_center().min_w(0)
@@ -278,15 +277,15 @@ function looseCard(t, { entry, agent, pane }, { ix }) {
     .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
       .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
       .child(div().flex_1().min_w(0).truncate().child(work)))
-    .when(Boolean(ix), (el) => el.child(lineageRow(t, id, entry?.cwd ?? pane?.cwd, ix)));
+    .child(lineageRow(t, id, entry?.cwd ?? pane?.cwd, ix));
 }
 
 // The board: the agents with no task in one row that scrolls sideways, then the tasks in a column per
-// stage. A column with none says so in one box, not an empty column. `global` adds where each card
-// belongs and narrows the cards by `filter`.
+// stage. A column with none says so in one box, not an empty column. `global` adds each card's
+// workspace and narrows the cards by `filter`.
 export function taskBoard(t, { tasks, loose }, { global = false, filter = "", now = Date.now() } = {}) {
   // Herdr's spaces are read once for every card's place on this render.
-  const ix = global ? lineageIndex() : null;
+  const ix = lineageIndex();
   if (global) {
     tasks = tasks.filter((x) => matches(filter, `${x.task.title} ${x.task.id}`, x.task.cwd, ix));
     loose = loose.filter((x) => matches(filter, x.entry?.name ?? x.agent?.title ?? "", x.entry?.cwd ?? x.pane?.cwd, ix));
@@ -301,7 +300,7 @@ export function taskBoard(t, { tasks, loose }, { global = false, filter = "", no
         .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
       .child(mine.length
         ? div().flex_1().min_h(0).relative()
-          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => taskCard(t, x, { now, ix }))))
+          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => taskCard(t, x, { now, ix, global }))))
           .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
         : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
           .text_size(12).text_color(t.dim).child(empty));
@@ -310,8 +309,8 @@ export function taskBoard(t, { tasks, loose }, { global = false, filter = "", no
     .when(loose.length > 0, (el) => el
       .child(heading(t, `NO TASK · ${loose.length}`))
       // A fixed height: a scrolling row takes all the height it is given.
-      .child(div().flex_none().h(global ? 86 : 66).w_full().min_w(0)
-        .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => looseCard(t, x, { ix }))))))
+      .child(div().flex_none().h(86).w_full().min_w(0)
+        .child(h_flex().id("anchor-loose").h_full().w_full().items_start().gap(10).overflow_x_scrollbar().children(loose.map((x) => looseCard(t, x, { ix, global }))))))
     .child(heading(t, `TASKS · ${tasks.length}`))
     .child(h_flex().id("anchor-columns").flex_1().min_h(0).gap(12).items_stretch().children(COLUMNS.map(column)));
 }
