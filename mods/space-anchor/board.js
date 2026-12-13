@@ -58,6 +58,23 @@ const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b
 // A top-level space's type icon replaces its letter (my-spaces' TYPE_ICONS, read from shared "space.types").
 const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
 
+// A workspace's mark, as the sidebar draws it under the list. Kept in step with badge() in the workspace mod.
+const WS_COLORS = { ...MARK, neutral: null };
+function workspaceBadge(t, w, size) {
+  const tint = WS_COLORS[w.color] ?? null;
+  if (!/^[a-z0-9-]+$/.test(w.icon ?? "")) return div().flex_none().text_size(size * 0.6).child(w.icon || [...(w.name || "?")][0].toUpperCase());
+  const icon = svg(`mods/workspace/icons/${w.icon}.svg`);
+  if (w.style === "plain") return icon.size(size * 0.7).flex_none().text_color(tint ?? t.foreground);
+  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).items_center().justify_center().bg(tint ?? t.hover)
+    .child(icon.size(size * 0.6).text_color(tint ? "#ffffff" : t.foreground));
+}
+
+// The workspace a card belongs to, in its top right corner (global board only).
+function workspaceCorner(t, id, cwd, ix) {
+  const w = ix && cwd ? belonging(cwd, ix)?.workspace : null;
+  return w ? div().id(`${id}-ws`).flex_none().tooltip(w.name || "Workspace").child(workspaceBadge(t, w, 18)) : null;
+}
+
 function stageIcon(t, stage, size = 13) {
   const color = (COLUMNS.find(([key]) => key === stage) ?? COLUMNS[0])[2];
   return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
@@ -120,7 +137,7 @@ function belonging(cwd, ix) {
       if (main) chain = [...main.chain, best.s];
     }
     const top = chain[0];
-    out = { top, chain, workspace: ix.workspaces.find((w) => w.id === ix.spaceWs[top.id]?.ws)?.name ?? null };
+    out = { top, chain, workspace: ix.workspaces.find((w) => w.id === ix.spaceWs[top.id]?.ws) ?? null };
   }
   ix.memo.set(key, out);
   return out;
@@ -143,7 +160,7 @@ function lineageRow(t, cwd, ix) {
     .when(ix.worktrees.has(sp.id), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
     .child(div().min_w(0).truncate().child(sp.name)));
   return row.child(avatar)
-    .when(Boolean(b.workspace), (el) => el.child(div().flex_none().child(b.workspace)).child(sep()))
+    .when(Boolean(b.workspace?.name), (el) => el.child(div().flex_none().child(b.workspace.name)).child(sep()))
     .children(parts.flatMap((part, i) => (i ? [sep(), part] : [part])));
 }
 
@@ -152,7 +169,7 @@ function matches(filter, text, cwd, ix) {
   const words = fold(filter).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const b = cwd ? belonging(cwd, ix) : null;
-  const hay = fold([text, b?.workspace, ...(b?.chain ?? []).map((x) => x.name), cwd].filter(Boolean).join(" "));
+  const hay = fold([text, b?.workspace?.name, ...(b?.chain ?? []).map((x) => x.name), cwd].filter(Boolean).join(" "));
   return words.every((w) => hay.includes(w));
 }
 
@@ -201,13 +218,15 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
   const steps = entry?.total ? `${entry.done}/${entry.total}` : null;
   const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
   const focus = entry?.terminal ?? null;
+  const ws = workspaceCorner(t, `anchor-task-${task.id}`, task.cwd, ix);
   // The card opens the task: its issue when it has one, else the task itself; the id always the task.
   return v_flex().id(`anchor-task-${task.id}`).p(10).gap(7).rounded(8).border(1).border_color(t.border).bg(t.raised)
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
       .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
-      .when(Boolean(mark), (el) => el.child(mark)))
+      .when(Boolean(mark), (el) => el.child(mark))
+      .when(Boolean(ws), (el) => el.child(ws)))
     .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(5).flex_wrap().min_w(0)
       .when(Boolean(task.issue), (row) => row.child(chip(t, `anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
       .when(Boolean(task.pr), (row) => row.child(chip(t, `anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg",
@@ -244,13 +263,16 @@ function looseCard(t, { entry, agent, pane }, { ix }) {
   // A request with no plan yet has no goal: what the agent is doing stands in for it.
   const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
   const focus = entry?.terminal ?? agent?.address ?? null;
-  return v_flex().id(`anchor-loose-${focus ?? entry?.sessionId}`).w(250).h(ix ? 74 : 54).flex_none().px(10).py(8).gap(4).justify_center()
+  const id = `anchor-loose-${focus ?? entry?.sessionId}`;
+  const ws = workspaceCorner(t, id, entry?.cwd ?? pane?.cwd, ix);
+  return v_flex().id(id).w(250).h(ix ? 74 : 54).flex_none().px(10).py(8).gap(4).justify_center()
     .rounded(8).border(1).border_dashed().border_color(t.border).bg(t.raised)
     .when(Boolean(focus), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => run("pane.focus", { terminal: focus })))
     .child(h_flex().gap(7).items_center().min_w(0)
       .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 12)))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(name))
-      .when(Boolean(mark), (row) => row.child(mark)))
+      .when(Boolean(mark), (row) => row.child(mark))
+      .when(Boolean(ws), (row) => row.child(ws)))
     .child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
       .when(Boolean(entry?.total), (row) => row.child(div().flex_none().text_color(t.muted).child(`${entry.done}/${entry.total}`)))
       .child(div().flex_1().min_w(0).truncate().child(work)))

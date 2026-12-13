@@ -37,7 +37,10 @@ export default {
       "space.colors": { spH: "ansi4", spC: "ansi3" },
       "space.types": { spC: "devspace" },
       "space.workspace": { spH: { ws: "w1" }, spC: { ws: "w2" } },
-      workspaces: [{ id: "w1", name: "personal", roots: ["D:\\personal"] }, { id: "w2", name: "bussinet", roots: ["D:\\businet"] }],
+      workspaces: [
+        { id: "w1", name: "personal", icon: "user", style: "filled", color: "ansi4", roots: ["D:\\personal"] },
+        { id: "w2", name: "bussinet", icon: "briefcase", style: "plain", color: "ansi3", roots: ["D:\\businet"] },
+      ],
     },
   },
   exec(a) {
