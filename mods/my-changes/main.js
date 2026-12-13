@@ -827,9 +827,11 @@ export default class Changes extends View {
           .child(div().flex_1())
           // Pull, Push and PR show only when there is something to do.
           .child(this.syncButtons(t))
-          // Will open the branch graph; shown only for now.
+          // The history of every branch as a graph (my-graph), in a dialog that can become a window.
           .child(div().id("git-graph").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
             .text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+            .tooltip("Git graph")
+            .on_click(() => { if (this.root) openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: this.root, on: this.on, branch: this.branch, mode: "dialog" } }); })
             .child(svg("mods/my-changes/icons/git-graph.svg").size(14))))
         .child(div().flex_1().min_h(0).relative()
           .child(v_flex().id("session-commits").absolute().inset_0().overflow_y_scroll().p(6)
