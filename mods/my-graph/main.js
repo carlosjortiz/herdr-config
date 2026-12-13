@@ -279,6 +279,15 @@ export default class Graph extends View {
       .child(svg(icon(iconName)).size(14));
   }
 
+  // A text button of the bar, as in the other windows (peek, the diff): ↗ keep and ✕.
+  textButton(t, id, label, onClick) {
+    return div().id(id).px(8).py(2).rounded(5).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(onClick)
+      .child(label);
+  }
+
   // A ref's chip in the table: the lane's color, a branch or tag icon, the name, a cloud when the
   // branch is on the remote too, and how many more refs the commit has.
   chip(c, more, color, t, mono) {
@@ -381,8 +390,8 @@ export default class Graph extends View {
         .child(div().flex_1())
         .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
         .child(this.button(t, "reload", "refresh", "Reload", (_e, cx) => this.load(cx)))
-        .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.button(t, "pop-out", "pop-out", "Open as a window", () => this.popOut())))
-        .when(Boolean(overlay), (e) => e.child(this.button(t, "close", "close", "Close", () => closeOverlay(overlay)))))
+        .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
+        .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().flex_1().min_w(0).h_full()
           .child(h_flex().h(30).flex_none().items_center().text_color(t.muted).text_size(12).border_b(1).border_color(t.border)
