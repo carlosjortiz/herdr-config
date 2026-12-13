@@ -222,10 +222,10 @@ function chip(t, id, icon, label, color, url) {
     .child(label);
 }
 
-// A task, the title first: what it is, its stage and the status of the agent on it. Then its issue
-// and pull request, the session working on it, its branch (or how it ended) and the session's steps,
-// why it is paused, and at the bottom where it belongs (on the global board) beside its id in the
-// corner. What was written about it is read in the dialog, not cut short here.
+// A task, as a GitHub card: a header with its stage, where it belongs (on the global board), its id and
+// the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
+// pull request, the session working on it, its branch (or how it ended) and the session's steps, and
+// why it is paused. What was written about it is read in the dialog, not cut short here.
 function taskCard(t, { task, entry, agent }, { now, ix }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
@@ -235,14 +235,21 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
   const waiting = task.session && !task.session.open && OPEN_STAGES.includes(task.stage);
   const focus = entry?.terminal ?? null;
   const ws = workspaceCorner(t, `anchor-task-${task.id}`, task.cwd, ix);
+  const id = div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
+    .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
+    .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
+    .child(task.id);
   // The card opens the task: its issue when it has one, else the task itself; the id always the task.
   return v_flex().id(`anchor-task-${task.id}`).p(10).gap(7).rounded(8).border(1).border_color(t.border).bg(t.raised)
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
-      .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
+      .when(!ix, (el) => el.child(id))
+      .child(div().flex_1().min_w(0).when(Boolean(ix), (el) => el.child(lineageRow(t, task.cwd, ix))))
+      .when(Boolean(ix), (el) => el.child(id))
       .when(Boolean(mark), (el) => el.child(mark))
       .when(Boolean(ws), (el) => el.child(ws)))
+    .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
     .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(5).flex_wrap().min_w(0)
       .when(Boolean(task.issue), (row) => row.child(chip(t, `anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
       .when(Boolean(task.pr), (row) => row.child(chip(t, `anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg",
@@ -261,13 +268,7 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
     .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
       .text_size(11).text_color(t.working)
       .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
-      .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))))
-    .child(h_flex().gap(8).items_center().min_w(0)
-      .child(ix ? div().flex_1().min_w(0).child(lineageRow(t, task.cwd, ix)) : div().flex_1())
-      .child(div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
-        .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
-        .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
-        .child(task.id)));
+      .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
 }
 
 // An open agent with no task: its name and status, its steps and what it works on, and on the global
