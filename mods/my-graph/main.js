@@ -16,13 +16,17 @@ const icon = (name) => `mods/my-graph/icons/${name}.svg`;
 // The graph's geometry, in px: row height, the gap between lanes, the first lane's x, the node's
 // radius and the radius of a bend.
 const ROW = 26, LANE = 14, PAD = 12, NODE = 4, BEND = 6, MAX_LANES = 20;
+// The Graph column is never narrower than its header, even with a single lane.
+const GRAPH_MIN = 64;
 const laneX = (col) => PAD + col * LANE;
 // The table's fixed columns, and the details panel.
 const COLS = { refs: 200, date: 136, author: 160, hash: 76 }, PANEL = 380;
 
 // Each lane keeps one color. Saturated, as in Zed: the theme's terminal colors are too pale for lines.
-const PALETTE = ["#3b8eea", "#c3e04b", "#f07f2f", "#e0569b", "#23b89a", "#a25ef0", "#f2bf3b", "#e5484d", "#4cc38a", "#22b8d8", "#8b7cf6", "#d9774b"];
-const laneColor = (i) => PALETTE[i % PALETTE.length];
+// HEAD's line (color 0) is always the blue one; the other lanes take the rest in turn.
+const HEAD_BLUE = "#3b8eea";
+const PALETTE = ["#c3e04b", "#f07f2f", "#e0569b", "#23b89a", "#a25ef0", "#f2bf3b", "#e5484d", "#4cc38a", "#22b8d8", "#8b7cf6", "#d9774b"];
+const laneColor = (i) => (i === 0 ? HEAD_BLUE : PALETTE[(i - 1) % PALETTE.length]);
 // What a file's icon color says: new green, modified yellow, deleted red.
 const KIND = { A: (t) => t.ansi2, M: (t) => t.ansi3, D: (t) => t.ansi1, T: (t) => t.ansi3 };
 
@@ -155,7 +159,7 @@ export default class Graph extends View {
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
         const { commits, limited, web } = await history(where.root, where.on);
-        const { rows, width } = layout(commits);
+        const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
         this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.web = web;
         this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
         // Each row's strokes are built the first time it shows.
@@ -283,7 +287,7 @@ export default class Graph extends View {
   render() {
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
     const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
-    const graphWidth = PAD * 2 + (Math.min(this.width, MAX_LANES) - 1) * LANE;
+    const graphWidth = Math.max(GRAPH_MIN, PAD * 2 + (Math.min(this.width, MAX_LANES) - 1) * LANE);
     const name = (root ?? "").split(/[\\/]/).pop();
     const shown = this.selected !== null && Boolean(this.byHash?.has(this.selected));
     const head = (label, w) => div().when(Boolean(w), (e) => e.w(w).flex_none()).when(!w, (e) => e.flex_1().min_w(0)).px(label === "Refs" ? 10 : 8).child(label);

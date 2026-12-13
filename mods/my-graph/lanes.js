@@ -7,10 +7,15 @@
 //   { kind: "pass", col, color }          straight through the row
 //   { kind: "in", from, to, color }       down from the top in `from`, then across into the node at `to`
 //   { kind: "out", from, to, color }      out of the node at `from`, across to `to`, then down
+// Colors are ids: 0 is HEAD's line (HEAD and its first parents, down to the root); the other lanes
+// count up from 1 as they open.
 // Returns { rows: [{ col, color, lines }], width }, width the most columns any row uses.
-export function layout(commits) {
+export function layout(commits, head) {
   const lanes = []; // { hash, color } | null
-  let nextColor = 0;
+  let nextColor = 1;
+  const byHash = new Map(commits.map((c) => [c.hash, c]));
+  const headLine = new Set();
+  for (let h = head; h && byHash.has(h) && !headLine.has(h); h = byHash.get(h).parents[0]) headLine.add(h);
   const free = (taken) => {
     for (let i = 0; ; i++) if (!lanes[i] && !taken.has(i)) return i;
   };
@@ -20,7 +25,7 @@ export function layout(commits) {
     lanes.forEach((l, i) => { if (l?.hash === c.hash) ins.push(i); });
     // A tip: nothing below waits for it, so it opens a lane of its own.
     const col = ins.length ? ins[0] : free(new Set());
-    const color = ins.length ? lanes[col].color : nextColor++;
+    const color = headLine.has(c.hash) ? 0 : ins.length ? lanes[col].color : nextColor++;
     const lines = [];
     lanes.forEach((l, i) => {
       if (!l) return;
