@@ -7,7 +7,6 @@
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
-import * as fs from "fs/promises";
 import { layout, parseRefs, chips } from "./lanes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -69,17 +68,16 @@ function host(url) {
   return null;
 }
 
-// Authors' pictures from the repository's host, downloaded once into AVATARS (image() reads only from
-// the app's folder), one file per email. Known ones are kept for every graph open in this run; a file
-// already on disk counts. An author the host has no picture for is asked again after a day.
+// Authors' pictures from the repository's host, downloaded into AVATARS (image() reads only from the
+// app's folder), one file per email, once per run: what is known is kept for every graph opened
+// until Herdr restarts. An author the host has no picture for is asked again after a day.
 const AVATARS = "data/my-graph/avatars", RETRY = 86400000;
-const avatars = globalThis[Symbol.for("herdr.myGraph.avatars")] ??= new Map(); // email → file | { none: time }
+const avatars = globalThis[Symbol.for("herdr.myGraph.avatars.v2")] ??= new Map(); // email → file | { none: time }
 const avatarFile = (email) => {
   let h = 0x811c9dc5;
   for (let i = 0; i < email.length; i++) h = Math.imul(h ^ email.toLowerCase().charCodeAt(i), 0x01000193);
   return `${AVATARS}/${(h >>> 0).toString(36)}.png`;
 };
-const onDisk = (file) => fs.exists(`${appHome()}/${file}`).catch(() => false);
 
 async function avatarUrl(origin, email, git) {
   if (origin.kind === "github") {
@@ -102,13 +100,10 @@ async function fetchAvatars(origin, emails, git, arrived) {
   await Promise.all([...emails].map(async (email) => {
     const known = avatars.get(email);
     if (typeof known === "string" || (known && now - known.none < RETRY)) return;
-    const file = avatarFile(email);
-    if (!await onDisk(file)) {
-      const url = await avatarUrl(origin, email, git).catch(() => null);
-      const saved = url && (await exec("curl", ["-sfL", "--create-dirs", "-o", `${appHome()}/${file}`, url], { timeout: 20000 })).code === 0;
-      if (!saved) { avatars.set(email, { none: now }); return; }
-    }
-    avatars.set(email, file);
+    const file = avatarFile(email), url = await avatarUrl(origin, email, git).catch(() => null);
+    const saved = url && (await exec("curl", ["-sfL", "--create-dirs", "-o", `${appHome()}/${file}`, url], { timeout: 20000 })).code === 0;
+    avatars.set(email, saved ? file : { none: now });
+    if (!saved) return;
     arrived();
   }));
 }
@@ -220,7 +215,7 @@ export default class Graph extends View {
       // The pictures of the authors of the latest commits.
       if (!this.origin) return;
       const git = (args) => exec("git", [...READ, ...args], { cwd: this.root, on: this.on });
-      await fetchAvatars(this.origin, new Set(this.commits.slice(0, 500).map((c) => c.email)), git, () => cx.notify()).catch(() => {});
+      await fetchAvatars(this.origin, new Set(this.commits.slice(0, 500).map((c) => c.email)), git, () => cx.notify());
     });
   }
 
