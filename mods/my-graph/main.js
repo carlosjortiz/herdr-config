@@ -6,7 +6,7 @@
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input } from "gpui-base";
-import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
+import { exec, readTextFile, writeTextFile, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
 import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons } from "./remote.js";
 import { git, ongoing } from "./actions.js";
@@ -46,6 +46,23 @@ async function branchState(root, on, branch) {
   const status = await exec("git", [...READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"], { cwd: root, on });
   const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((e) => e.slice(3)) : [];
   return branchSync(root, on, branch, dirty).catch(() => null);
+}
+
+// Reword and squash rewrite history with a rebase whose todo todo.mjs edits; the message it sets is
+// read from MESSAGE.
+const HOME = appHome().replace(/\\/g, "/").replace(/\/+$/, "");
+const TODO = `${HOME}/mods/my-graph/todo.mjs`, MESSAGE = `${HOME}/data/my-graph/message.txt`;
+async function writeMessage(text) {
+  await writeTextFile(MESSAGE, text, await readTextFile(MESSAGE).catch(() => null));
+}
+
+// Rewrites commits of the current branch with a scripted interactive rebase (todo.mjs): `mode`
+// reword or squash, `hashes` the commits, `base` the oldest one. Merges after it are kept.
+async function rewrite(root, on, mode, hashes, base, message) {
+  await writeMessage(message);
+  const parent = await git(root, on, ["rev-parse", "-q", "--verify", `${base}^`]).catch(() => null);
+  return git(root, on, ["-c", `sequence.editor=node '${TODO}' ${mode} ${hashes.join(",")} '${MESSAGE}'`,
+    "rebase", "-i", "--autostash", ...(mode === "reword" ? ["--rebase-merges"] : []), parent ? parent.trim() : "--root"]);
 }
 
 // Pull: the current branch fast-forwards from its upstream; another one is fetched straight into
@@ -228,6 +245,8 @@ export default class Graph extends View {
     this.menu = null; this.ask = null; this.busy = null; this.op = null;
     // Compare with the current branch: { name, mine, theirs } (the counts once read).
     this.compare = null;
+    // The commits picked with Ctrl/Shift (hashes), the last one clicked, and the keys held at the press.
+    this.multi = new Set(); this.anchor = null; this.mods = null;
     this.handle = cx.focus_handle();
     // The reload icon turns while the history loads, and at least one full turn so a quick reload
     // shows too: eight frames, each 45° further (icons/refresh-N.svg).
@@ -378,8 +397,17 @@ export default class Graph extends View {
   openMenu(hash, x, cx) {
     const c = this.commits[this.byHash?.get(hash)];
     if (!c || this.busy) return;
+    if (this.multi.size > 1 && this.multi.has(hash)) {
+      this.menuFor = [
+        { label: "Copy Revision Numbers", run: (cx) => { cx.write_to_clipboard([...this.multi].join("\n")); this.menu = null; cx.notify(); } },
+        { label: `Squash ${this.multi.size} Commits…`, run: (cx) => this.squash(cx) },
+      ];
+      cx.notify();
+      return;
+    }
     const refs = x < COLS.refs && c.chips.some((ch) => ch.kind !== "tag");
     this.menuFor = refs ? this.branchMenu(c) : this.commitMenu(c);
+    this.multi = new Set();
     this.select(hash, cx, true);
   }
 
@@ -401,6 +429,7 @@ export default class Graph extends View {
       { label: "Revert Commit", run: ask({ title: `Revert ${c.short}?`, detail: "A new commit undoes its changes.", ok: "Revert" }, (_t, cx) => this.act("Revert", [["revert", "--no-edit", ...merge, c.hash]], cx)) },
       { label: "Undo Commit", disabled: c.hash !== head || !c.parents.length || pushed,
         run: ask({ title: `Undo ${c.short}?`, detail: "The commit goes away and its changes stay, uncommitted.", ok: "Undo" }, (_t, cx) => this.act("Undo commit", [["reset", "--soft", "HEAD~1"]], cx)) },
+      { label: "Edit Commit Message…", run: (cx) => this.reword(c, head, cx) },
       { header: `Reset ${this.branch} to here`, sep: true },
       reset("soft", "Commits after it go away; their changes stay staged."),
       reset("mixed", "Commits after it go away; their changes stay, unstaged."),
@@ -409,6 +438,78 @@ export default class Graph extends View {
       { label: "New Branch…", sep: true, run: ask({ title: `New branch at ${c.short}`, input: { placeholder: "Branch name" }, ok: "Create" }, (name, cx) => this.act("New branch", [["switch", "-c", name, c.hash]], cx)) },
       { label: "New Tag…", run: ask({ title: `New tag at ${c.short}`, input: { placeholder: "Tag name" }, ok: "Create" }, (name, cx) => this.act("New tag", [["tag", name, c.hash]], cx)) },
     ];
+  }
+
+  // Checks the commits are on the current branch and whether any is pushed already: the question
+  // before rewriting them warns that the branch will then need a force push.
+  async rewritable(hashes) {
+    const { root, on } = this;
+    for (const h of hashes) {
+      if (await git(root, on, ["merge-base", "--is-ancestor", h, "HEAD"]).then(() => false, () => true)) throw new Error("only commits of the current branch can be rewritten");
+    }
+    const up = await git(root, on, ["rev-parse", "-q", "--verify", "@{u}"]).catch(() => null);
+    if (!up) return false;
+    for (const h of hashes) if (await git(root, on, ["merge-base", "--is-ancestor", h, "@{u}"]).then(() => true, () => false)) return true;
+    return false;
+  }
+
+  // A new message for a commit: the last one is amended (only its message), an older one is
+  // reworded by a rebase.
+  reword(c, head, cx) {
+    this.menu = null;
+    cx.spawn(async (cx) => {
+      let pushed;
+      try { pushed = await this.rewritable([c.hash]); }
+      catch (e) { this.note = `Edit message failed: ${e.message}`; cx.notify(); return; }
+      this.confirm({ title: `Edit the message of ${c.short}`, input: { value: c.subject }, ok: "Save",
+        detail: pushed ? "It is already pushed: the branch will need a force push." : null, danger: pushed },
+      (text, cx) => this.act("Edit message", [c.hash === head
+        ? ["commit", "--amend", "--only", "--no-verify", "-m", text]
+        : (root, on) => rewrite(root, on, "reword", [c.hash], c.hash, text)], cx), cx);
+    });
+    cx.notify();
+  }
+
+  // The commits picked with Ctrl or Shift become one, the oldest's place in history, with the
+  // message typed. They must be on the current branch, with no merge after the oldest.
+  squash(cx) {
+    const picked = [...this.multi].map((h) => this.commits[this.byHash.get(h)]).sort((a, b) => this.byHash.get(b.hash) - this.byHash.get(a.hash));
+    const oldest = picked[0];
+    this.menu = null;
+    cx.spawn(async (cx) => {
+      let pushed;
+      try {
+        pushed = await this.rewritable(picked.map((c) => c.hash));
+        const merges = (await git(this.root, this.on, ["rev-list", "--merges", `${oldest.hash}..HEAD`])).trim();
+        if (merges) throw new Error("there is a merge after the oldest commit");
+      } catch (e) { this.note = `Squash failed: ${e.message}`; cx.notify(); return; }
+      this.confirm({ title: `Squash ${picked.length} commits`, input: { value: oldest.subject }, ok: "Squash",
+        detail: pushed ? "Some are already pushed: the branch will need a force push." : null, danger: pushed },
+      (text, cx) => { this.multi = new Set(); this.act("Squash", [(root, on) => rewrite(root, on, "squash", picked.map((c) => c.hash), oldest.hash, text)], cx); }, cx);
+    });
+    cx.notify();
+  }
+
+  // A click picks one commit; Ctrl adds or removes one from the pick, Shift picks the run from the
+  // last one clicked. Squash works on the pick.
+  click(hash, cx) {
+    const m = this.mods ?? {};
+    if (m.control || m.platform) {
+      if (!this.multi.size && this.selected) this.multi.add(this.selected);
+      this.multi.has(hash) ? this.multi.delete(hash) : this.multi.add(hash);
+      this.anchor = hash; this.selected = this.multi.size === 1 ? [...this.multi][0] : null; this.detail = null;
+      if (this.selected) this.select(this.selected, cx, true); else cx.notify();
+      return;
+    }
+    if (m.shift && (this.anchor ?? this.selected)) {
+      const [a, b] = [this.byHash.get(this.anchor ?? this.selected), this.byHash.get(hash)].sort((x, y) => x - y);
+      this.multi = new Set(this.commits.slice(a, b + 1).map((c) => c.hash));
+      this.selected = null; this.detail = null;
+      cx.notify();
+      return;
+    }
+    this.multi = new Set(); this.anchor = hash;
+    this.select(hash, cx);
   }
 
   // The commit against the files as they are now, in the diff window: every tracked file that differs.
@@ -543,7 +644,8 @@ export default class Graph extends View {
     const c = this.commits[i], r = this.rows[i], color = laneColor(r.color);
     const [first] = c.chips;
     return h_flex().id(c.hash).h(ROW).w_full().items_center().text_size(12.5)
-      .when(this.selected === c.hash, (e) => e.bg(t.selected)).when(this.selected !== c.hash, (e) => e.hover((s) => s.bg(t.hover)))
+      .when(this.selected === c.hash || this.multi.has(c.hash), (e) => e.bg(t.selected))
+      .when(this.selected !== c.hash && !this.multi.has(c.hash), (e) => e.hover((s) => s.bg(t.hover)))
       .child(h_flex().w(COLS.refs).h_full().flex_none().pl(8).items_center().overflow_hidden()
         .when(Boolean(first), (e) => e.child(this.chip(first, c.chips.length - 1, color, t, mono))
           .child(div().flex_1().min_w(4).h_full().relative()
@@ -672,7 +774,7 @@ export default class Graph extends View {
     const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
     const graphWidth = Math.max(GRAPH_MIN, PAD * 2 + (Math.min(this.width, MAX_LANES) - 1) * LANE);
     const name = (root ?? "").split(/[\\/]/).pop();
-    const shown = this.selected !== null && Boolean(this.byHash?.has(this.selected));
+    const shown = this.selected !== null && this.multi.size <= 1 && Boolean(this.byHash?.has(this.selected));
     const head = (label, w) => div().when(Boolean(w), (e) => e.w(w).flex_none()).when(!w, (e) => e.flex_1().min_w(0)).px(label === "Refs" ? 10 : 8).child(label);
     const zoom = settings().zoom || 1;
     return v_flex().id("graph").size_full().min_h(0).overflow_hidden().relative().bg(t.background).text_color(t.foreground).text_size(12.5)
@@ -691,6 +793,7 @@ export default class Graph extends View {
         if (e.key !== "escape") return;
         if (this.ask) { this.ask = null; cx.notify(); }
         else if (this.menu) { this.menu = null; cx.notify(); }
+        else if (this.multi.size) { this.multi = new Set(); cx.notify(); }
         else if (this.compare) this.endCompare(cx);
         else if (this.selected) this.deselect(cx);
         else if (overlay) closeOverlay(overlay);
@@ -722,10 +825,10 @@ export default class Graph extends View {
             .child(head("Refs", COLS.refs)).child(head("Graph", graphWidth)).child(head("Description")).child(head("Date", COLS.date))
             .child(head("Author", COLS.author)).child(head("Commit", COLS.hash)))
           .child(div().flex_1().min_h(0).relative()
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_mouse_down("left", (e, cx) => { this.mods = e.modifiers; cx.stop_propagation(); })
             .child(v_virtual_list("graph-rows", this.commits.length, ROW, (i) => this.commits[i].hash,
               (range) => this.commits.slice(range.start, range.end).map((_c, k) => this.row(range.start + k, t, mono, graphWidth)))
-              .on_item_click((hash, cx) => this.select(hash, cx))
+              .on_item_click((hash, cx) => this.click(hash, cx))
               .on_item_secondary_click((hash, e, cx) => {
                 const x = e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : 0);
                 this.openMenu(hash, x / zoom, cx);
