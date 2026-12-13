@@ -53,13 +53,8 @@ const COLUMNS = [
   ["done", "Done", "done", "Nothing done this week"],
 ];
 
-// A space avatar's color, as my-spaces draws it from shared "space.colors". Kept in step with MARK there.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-// A top-level space's type icon replaces its letter (my-spaces' TYPE_ICONS, read from shared "space.types").
-const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
-
 // A workspace's mark, as the sidebar draws it under the list. Kept in step with badge() in the workspace mod.
-const WS_COLORS = { ...MARK, neutral: null };
+const WS_COLORS = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a", neutral: null };
 function workspaceBadge(t, w, size) {
   const tint = WS_COLORS[w.color] ?? null;
   if (!/^[a-z0-9-]+$/.test(w.icon ?? "")) return div().flex_none().text_size(size * 0.6).child(w.icon || [...(w.name || "?")][0].toUpperCase());
@@ -112,8 +107,6 @@ function lineageIndex() {
     spaceWs: shared("space.workspace") ?? {},
     workspaces: Array.isArray(shared("workspaces")) ? shared("workspaces") : [],
     placeOf: new Map(list.map((x) => [x.s.id, x.at])),
-    colors: shared("space.colors") ?? {},
-    types: shared("space.types") ?? {},
     worktrees: new Set(list.filter((x) => /\\\.worktrees\\/.test(x.at)).map((x) => x.s.id)),
     memo: new Map(),
   };
@@ -159,25 +152,16 @@ function belonging(cwd, ix) {
   return out;
 }
 
-// Where a card belongs, style B: the top space's avatar as the sidebar draws it, then workspace › space ›
-// subspace (a worktree by its branch). A folder no space holds shows as a path.
-function lineageRow(t, cwd, ix) {
+// Where a card belongs: space › subspace (a worktree by its branch), after `lead` when given. The
+// workspace is the card's corner badge. A folder no space holds shows as a path.
+function lineageRow(t, cwd, ix, lead = null) {
   const b = cwd ? belonging(cwd, ix) : null;
-  const row = h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim);
-  if (!b) return row.child(div().min_w(0).truncate().child(shortFolder(cwd)));
-  const color = ix.colors[b.top.id] ?? "ansi6";
-  const type = ix.types[b.top.id];
-  const avatar = h_flex().size(14).flex_none().rounded(4).items_center().justify_center()
-    .bg(color.startsWith("#") ? color : MARK[color] ?? t[color])
-    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(9).text_color("#ffffff")
-      : div().text_size(9).font_semibold().text_color("#ffffff").child([...(b.top.name || "?")][0].toUpperCase()));
   const sep = () => div().flex_none().text_color(t.border).child("›");
-  const parts = b.chain.map((sp) => h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
+  const parts = b ? b.chain.map((sp) => h_flex().gap(4).items_center().min_w(0).text_color(t.muted)
     .when(ix.worktrees.has(sp.id), (el) => el.child(svg("mods/workspace-chrome/git-branch.svg").size(10).flex_none()))
-    .child(div().min_w(0).truncate().child(sp.name)));
-  return row.child(avatar)
-    .when(Boolean(b.workspace?.name), (el) => el.child(div().flex_none().child(b.workspace.name)).child(sep()))
-    .children(parts.flatMap((part, i) => (i ? [sep(), part] : [part])));
+    .child(div().min_w(0).truncate().child(sp.name))) : [div().min_w(0).truncate().child(shortFolder(cwd))];
+  return h_flex().gap(5).items_center().min_w(0).text_size(11).text_color(t.dim)
+    .children((lead ? [lead, ...parts] : parts).flatMap((part, i) => (i ? [sep(), part] : [part])));
 }
 
 // The global board's filter: a task or agent whose title, id or place holds every word.
@@ -244,9 +228,7 @@ function taskCard(t, { task, entry, agent }, { now, ix }) {
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
-      .when(!ix, (el) => el.child(id))
-      .child(div().flex_1().min_w(0).when(Boolean(ix), (el) => el.child(lineageRow(t, task.cwd, ix))))
-      .when(Boolean(ix), (el) => el.child(id))
+      .child(div().flex_1().min_w(0).child(ix ? lineageRow(t, task.cwd, ix, id) : id))
       .when(Boolean(mark), (el) => el.child(mark))
       .when(Boolean(ws), (el) => el.child(ws)))
     .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
