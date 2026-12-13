@@ -49,7 +49,8 @@ function label(tab, lead) {
 // panel would stand: its width, under the tab bar, down to the status bar. Window sizes are window px,
 // the layout's are script px. Before the window can be measured it opens at the pointer. The panel goes
 // in as a layout block: a popup of a bare mod takes its content's height, and Changes, whose cards share
-// the height they are given, collapses to nothing. The popup's frame fills the gaps between those cards.
+// the height they are given, collapses to nothing. No frame: the block's own background, the
+// layout's, shows between those cards as it does around the side panel.
 function floatPanel(root, id) {
   const size = (nodeId) => find(root, nodeId)?.size?.px ?? 0;
   const pad = find(root, "work-body")?.padding ?? 0;
@@ -60,7 +61,7 @@ function floatPanel(root, id) {
     at = { x: view.width - (width + pad) * zoom, y: (size("tabs") + pad) * zoom };
     height = view.height / zoom - size("tabs") - size("status") - 2 * pad;
   } catch {}
-  openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", width, height, at });
+  openOverlay({ layout: { id: "float", type: "block", background: root?.background ?? "canvas", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", frame: "none", width, height, at });
 }
 
 export default class Tabs extends View {
