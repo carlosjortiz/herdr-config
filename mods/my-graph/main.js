@@ -4,9 +4,9 @@
 // Props: { root, on, branch, mode: "dialog" | "window", overlay }. Opened without a root (the
 // command palette's mod.open), it shows the repository of the focused pane's folder.
 
-import { View, div, svg, PathBuilder } from "gpui-kit";
+import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces } from "herdr";
+import { exec, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -58,10 +58,50 @@ async function repository() {
   return { root, on, branch };
 }
 
-// The web page of a commit, when origin lives on GitHub.
-function githubBase(url) {
-  const m = /github\.com[:/]([^/]+\/[^/]+?)(\.git)?\/?$/.exec(url.trim());
-  return m ? `https://github.com/${m[1]}` : null;
+// Where origin lives: { kind: "github", web, slug } or { kind: "gitlab", web, host }, else null.
+function host(url) {
+  const m = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?\/?$/.exec(url.trim());
+  if (!m) return null;
+  const [, name, slug] = m;
+  if (name === "github.com") return { kind: "github", web: `https://github.com/${slug}`, slug };
+  if (name.includes("gitlab")) return { kind: "gitlab", web: `https://${name}/${slug}`, host: name };
+  return null;
+}
+
+// Authors' pictures from the repository's host, downloaded once into AVATARS: image() reads only from
+// the app's folder. The index (localStorage) maps an email to its file, or to null with the time
+// asked when the host has none, asked again after a week.
+const AVATARS = "data/my-graph/avatars", RETRY = 7 * 86400000;
+const avatarIndex = () => { try { return JSON.parse(localStorage.getItem("avatars") ?? "{}"); } catch { return {}; } };
+const fileName = (email) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < email.length; i++) h = Math.imul(h ^ email.toLowerCase().charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36) + ".png";
+};
+async function avatarUrl(origin, email, hash) {
+  if (origin.kind === "github") {
+    const r = await exec("gh", ["api", `repos/${origin.slug}/commits/${hash}`, "--jq", ".author.avatar_url // empty"], { timeout: 20000 });
+    const url = r.code === 0 ? r.stdout.trim() : "";
+    return url ? `${url}${url.includes("?") ? "&" : "?"}s=96` : null;
+  }
+  const r = await fetch(`https://${origin.host}/api/v4/avatar?email=${encodeURIComponent(email)}&size=96`);
+  return r.ok ? (await r.json()).avatar_url ?? null : null;
+}
+// Fetches the pictures the index lacks, one per email (`authors`: email → a commit of theirs), all at
+// once, and calls `arrived` after each one saved.
+async function fetchAvatars(origin, authors, arrived) {
+  const now = Date.now(), index = avatarIndex();
+  const missing = [...authors].filter(([email]) => !index[email] && (index[email] === undefined || now - (index[`${email}@at`] ?? 0) >= RETRY));
+  await Promise.all(missing.map(async ([email, hash]) => {
+    const url = await avatarUrl(origin, email, hash).catch(() => null), file = `${AVATARS}/${fileName(email)}`;
+    const saved = url && (await exec("curl", ["-sfL", "--create-dirs", "-o", `${appHome()}/${file}`, url], { timeout: 20000 })).code === 0;
+    // Read again: the others save as they finish.
+    const fresh = avatarIndex();
+    fresh[email] = saved ? file : null;
+    if (saved) delete fresh[`${email}@at`]; else fresh[`${email}@at`] = now;
+    localStorage.setItem("avatars", JSON.stringify(fresh));
+    if (saved) arrived();
+  }));
 }
 
 // Every branch's commits, newest first, with what the table shows of each.
@@ -78,7 +118,7 @@ async function history(root, on) {
     const [hash, short, parents, refs, author, email, time, subject] = line.split("\0");
     return { hash, short, parents: parents ? parents.split(" ") : [], chips: chips(parseRefs(refs, names)), author, email, at: Number(time) * 1000, subject };
   });
-  return { commits, limited: commits.length >= LIMIT, web: origin.code === 0 ? githubBase(origin.stdout) : null };
+  return { commits, limited: commits.length >= LIMIT, origin: origin.code === 0 ? host(origin.stdout) : null };
 }
 
 // A commit's message and the files it changed (a merge: against its first parent).
@@ -158,9 +198,9 @@ export default class Graph extends View {
         const where = await repository();
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
-        const { commits, limited, web } = await history(where.root, where.on);
+        const { commits, limited, origin } = await history(where.root, where.on);
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
-        this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.web = web;
+        this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.origin = origin;
         this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
         // Each row's strokes are built the first time it shows.
         this.paths = [];
@@ -168,6 +208,34 @@ export default class Graph extends View {
         this.error = null;
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { this.loading = false; cx.notify(); }
+      // The pictures of the authors of the latest commits, one commit each to ask the host about.
+      if (!this.origin) return;
+      const authors = new Map();
+      for (const c of this.commits.slice(0, 500)) if (!authors.has(c.email)) authors.set(c.email, c.hash);
+      await fetchAvatars(this.origin, authors, () => cx.notify()).catch(() => {});
+    });
+  }
+
+  // An author's picture, else their initials on the lane's color.
+  avatar(c, size, color, t) {
+    const file = avatarIndex()[c.email];
+    if (file) return image(file).size(size).flex_none().rounded_full();
+    return div().size(size).flex_none().rounded_full().flex().items_center().justify_center().bg(`${color}33`).border_1().border_color(`${color}99`)
+      .text_size(Math.round(size * 0.34)).font_semibold().text_color(t.foreground).child(initials(c.author));
+  }
+
+  // A file of the selected commit, in the diff window: what the commit changed in it, read only.
+  // Over the graph's dialog it opens as a dialog too, since a window would go under it.
+  openDiff(c, f) {
+    const dialog = props()?.mode !== "window";
+    openOverlay({
+      kind: dialog ? "dialog" : "window", key: "my-diff", mod: "my-diff",
+      ...(dialog ? { width: 0.8, height: 0.85 } : {}),
+      props: {
+        root: this.root, on: this.on, path: f.path, fill: dialog,
+        commit: { hash: c.hash, parent: c.parents[0] ?? null, short: c.short },
+        files: this.detail.files.map((g) => ({ path: g.path, status: g.status })),
+      },
     });
   }
 
@@ -233,7 +301,8 @@ export default class Graph extends View {
         .children((this.paths[i] ??= rowPaths(r, c.chips.length > 0)).map((p) => window.paint_path(p.path, laneColor(p.color)).absolute().top(0).left(0).size_full())))
       .child(div().flex_1().min_w(0).px(10).truncate().child(c.subject))
       .child(div().w(COLS.date).flex_none().px(8).truncate().text_color(t.muted).child(when(c.at)))
-      .child(div().w(COLS.author).flex_none().px(8).truncate().text_color(t.muted).child(c.author))
+      .child(h_flex().w(COLS.author).flex_none().px(8).gap(6).items_center().text_color(t.muted)
+        .child(this.avatar(c, 16, color, t)).child(div().min_w(0).truncate().child(c.author)))
       .child(div().w(COLS.hash).flex_none().px(8).font_family(mono).text_size(11.5).text_color(t.muted).child(c.short));
   }
 
@@ -256,16 +325,15 @@ export default class Graph extends View {
         .child(v_flex().id("detail-body").absolute().inset_0().overflow_y_scroll().p(14).gap(12)
           .child(h_flex().justify_end().child(this.button(t, "detail-close", "close", "Close details", (_e, cx) => this.deselect(cx))))
           .child(v_flex().items_center().gap(4).mt(-18)
-            .child(div().size(44).rounded_full().flex().items_center().justify_center().bg(`${color}33`).border_1().border_color(`${color}99`)
-              .text_size(15).font_semibold().child(initials(c.author)))
+            .child(this.avatar(c, 48, color, t))
             .child(div().mt(4).text_size(13.5).font_semibold().child(c.author))
             .child(div().text_size(12).text_color(t.muted).child(when(c.at)))
             .when(refChips.length > 0, (e) => e.child(h_flex().mt(6).flex_wrap().justify_center().gap(4).children(refChips))))
           .child(v_flex().gap(6)
             .child(line("mail", c.email, "detail-email"))
             .child(line("hash", c.hash, "detail-hash"))
-            .when(Boolean(this.web), (e) => e.child(line("external", "View on GitHub", "detail-web").cursor_pointer()
-              .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => cx.open_url(`${this.web}/commit/${c.hash}`)))))
+            .when(Boolean(this.origin), (e) => e.child(line("external", this.origin.kind === "github" ? "View on GitHub" : "View on GitLab", "detail-web").cursor_pointer()
+              .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => cx.open_url(`${this.origin.web}${this.origin.kind === "github" ? "" : "/-"}/commit/${c.hash}`)))))
           .child(div().h(1).flex_none().bg(t.border))
           .child(v_flex().gap(6)
             .child(div().text_size(12).text_color(t.muted).child("Message"))
@@ -277,6 +345,8 @@ export default class Graph extends View {
             .when(Boolean(d), (e) => e.child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))))
           .when(Boolean(d), (e) => e.child(v_flex().gap(1).children(d.tree.map((r) => h_flex().id("tree-" + r.key).h(24).flex_none().pl(4 + r.depth * 16).pr(4).gap(6).items_center().rounded(5)
             .hover((s) => s.bg(t.hover))
+            // A double-click on a file shows what the commit changed in it.
+            .when(!r.folder, (e) => e.on_click((ev) => { if (ev.click_count === 2) this.openDiff(c, r.file); }))
             .child(svg(icon(r.folder ? "folder" : "file")).size(13).flex_none().text_color(r.folder ? t.dim : KIND[r.file.status]?.(t) ?? t.muted))
             .child(div().flex_1().min_w(0).truncate().text_size(12.5).when(r.folder, (e) => e.text_color(t.muted)).child(r.name))
             .when(!r.folder && r.file.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${r.file.add}`)))
