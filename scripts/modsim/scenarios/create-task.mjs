@@ -2,7 +2,7 @@
 // would: from the global board, Workspace → Space → Issue by typing and ↵, ⌫ on an empty field going
 // back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
-// the issues that share its words; Tab for Backlog; Alt+E and the agent search; the progress line;
+// the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
 // the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step.
 // Each case remounts the dialog; a failed check lands in the result's errors.
 import { ok, space, tab } from "./lib.mjs";
@@ -94,6 +94,8 @@ export default {
     check(text().includes("chip-space") && !text().includes("chip-repo") && text().includes("issue-1072"), "one repo: straight to Issue, the issues listed");
     await type("10");
     check(text().includes("issue-1072") && text().includes("issue-1069") && !text().includes("issue-3\""), "a number lists the issues it starts");
+    const enters = (text().match(/"↵"/g) ?? []).length;
+    check(enters === 3, `every row keeps its ↵ slot, so moving never shifts a row (${enters} for 3 rows)`);
     await key("down");
     let before = closes();
     await key("enter");
@@ -120,10 +122,10 @@ export default {
     check(arg("--text") === "Avisar cuando la exportación tarda" && arg("--stage") === "backlog", "↵ creates from the text in the backlog");
     check(sim.trace.some((e) => e.kind === "notify" && e.n.title === "Task in the backlog") && closes() === before + 1, "a notice, closed");
 
-    // 3. Alt+E (herdr keeps Alt+A): the agent search lists installed agents only; picking Pi runs with Pi's argv.
+    // 3. Alt+A (keys.json binds it for this mod): the agent search lists installed agents only; picking Pi runs with Pi's argv.
     await mount({ space: "spS", overlay: "ov3" });
-    await key("e", { alt: true });
-    check(text().includes("agent-menu") && text().includes("agent-claude") && text().includes("agent-pi") && !text().includes("agent-codex"), "Alt+E lists the installed agents");
+    await key("a", { alt: true });
+    check(text().includes("agent-menu") && text().includes("agent-claude") && text().includes("agent-pi") && !text().includes("agent-codex"), "Alt+A lists the installed agents");
     await type("p", "agentInput");
     check(text().includes("agent-pi") && !text().includes("agent-claude"), "the agent search filters");
     // herdr reports one ↵ twice: the dialog's key and the field's submit. Pi must stay picked.

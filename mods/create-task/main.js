@@ -3,7 +3,8 @@
 // then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
 // moves the pick up to the chips row, ⌫ on an empty field goes back a step. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
-// task from the text. Tab switches To do / Backlog, Alt+E opens the agent picker (Claude Code by
+// task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
+// for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace.
 // scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog
@@ -11,7 +12,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents } from "herdr";
+import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -71,6 +72,13 @@ export default class CreateTask extends View {
     cx.timer.after(50, () => this.input.focus());
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
+    // keys.json's "mod:create-task" commands: alt-a → "agent".
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "agent" && this.phase === "form") this.setAgentOpen(!this.agentOpen, cx);
+      }
+    });
     cx.spawn(async (cx) => {
       try {
         const list = this.installedAgents(await knownAgents());
@@ -302,8 +310,8 @@ export default class CreateTask extends View {
     let done = true;
     if (k === "enter") this.enterOnce(cx, "key");
     else if (this.phase !== "form") done = false;
-    // Alt+E: herdr keeps Alt+A for its own agent launcher.
-    else if (alt && k === "e") this.setAgentOpen(!this.agentOpen, cx);
+    // Alt+A comes as the "agent" command (keys.json); the key itself only where no binding takes it.
+    else if (alt && k === "a") this.setAgentOpen(!this.agentOpen, cx);
     else if (this.agentOpen && k === "escape") this.setAgentOpen(false, cx);
     else if (this.agentOpen && (k === "down" || k === "up")) {
       const n = this.agentRows().length;
@@ -361,7 +369,7 @@ export default class CreateTask extends View {
         .child(div().text_size(12.5).text_color(t.foreground).child(shown.name ?? "Claude Code"))
         .when(shown.key === DEFAULT_AGENT && this.phase === "form", (el) => el.child(div().text_size(12).text_color(t.muted).child("· default")))
         .when(this.phase === "form", (el) => el.child(svg("mods/workspace-chrome/chevron-down.svg").size(10).flex_none().text_color(t.muted))))
-      .when(this.phase === "form", (el) => el.child(this.kbd(t, "Alt+E")))
+      .when(this.phase === "form", (el) => el.child(this.kbd(t, "Alt+A")))
       .child(div().flex_1())
       .when(this.phase === "form", (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.muted).children(
         steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s[0].toUpperCase() + s.slice(1))]))));
@@ -385,23 +393,24 @@ export default class CreateTask extends View {
         .child(`Type to filter${this.agentList.length - rows.length ? ` · ${this.agentList.length - rows.length} hidden` : ""}`));
   }
 
-  row(t, r, i) {
+  row(t, r, i, digits) {
     const on = i === Math.min(this.at, ROWS - 1);
     const badge = { worktree: ["worktree open", t.done], branch: ["has a branch", t.working], new: ["new", t.muted] }[r.badge];
     return h_flex().id(r.id).min_h(40).px(10).gap(10).items_center().rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => r.pick(cx))
       .when(Boolean(r.fresh), (el) => el.child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.foreground)))
-      .when(r.number !== undefined, (el) => el.child(div().w(56).flex_none().text_size(12.5).text_color(t.accent).child(`#${r.number}`)))
+      .when(r.number !== undefined, (el) => el.child(div().w(14 + 8 * digits).flex_none().text_size(12.5).text_color(t.accent).child(`#${r.number}`)))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(r.name))
       .when(Boolean(r.detail), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11.5).text_color(t.muted).child(r.detail)))
       .when(Boolean(r.aside), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(r.aside)))
       .when(Boolean(badge), (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(badge[1]).text_size(11).text_color(badge[1]).child(badge[0])))
-      .when(on, (el) => el.child(this.kbd(t, "↵")));
+      .child(this.kbd(t, "↵").when(!on, (el) => el.invisible()));
   }
 
   form(t) {
     const rows = this.rows().slice(0, ROWS);
+    const digits = Math.max(1, ...rows.filter((r) => r.number !== undefined).map((r) => String(r.number).length));
     const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
     const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: "Issue number, words of its title, or what the task is about" }[this.step];
@@ -414,7 +423,7 @@ export default class CreateTask extends View {
       .child(v_flex().gap(2)
         .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
         .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
-        .when(!loading, (el) => el.children(rows.map((r, i) => this.row(t, r, i)))))
+        .when(!loading, (el) => el.children(rows.map((r, i) => this.row(t, r, i, digits)))))
       .when(this.step === "issue", (el) => el.child(h_flex().gap(8).items_center().text_size(12)
         .child(div().text_color(t.muted).child("Stage"))
         .child(this.stageChip(t, "todo", "To do · start now"))
