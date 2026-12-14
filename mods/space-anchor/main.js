@@ -2,10 +2,11 @@
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
 // close it. On top, the space (its name and where it lives) beside a tile per thing to open in a new
-// tab: a shell and each installed agent, each with a letter key, and New task (the create-task dialog). Below, the tasks of the space's place
+// tab: a shell and each installed agent, each with a letter key. Below, the tasks of the space's place
 // (the folder and what is inside it, as the Tasks panel counts it) in five columns by stage, from
 // backlog to done, each card with the status of the agent working on it; above them, the open agents
-// that work on no task. Under the tiles a search bar (F) drops down the folder's closed sessions to
+// that work on no task. The keys row at the bottom starts with New task (the create-task dialog, with
+// its own letter). Under the tiles a search bar (F) drops down the folder's closed sessions to
 // resume, newest first or best match first for a query. Props: { space }.
 // With props { global: true } it is the global task board instead: the tasks of every place, each card
 // saying where it belongs, shown by the layout's work-stack in place of the work area (my-brand's
@@ -456,6 +457,15 @@ export default class Anchor extends View {
       .when(Boolean(l.key), (el) => el.child(kbd(t, l.key.toUpperCase())));
   }
 
+  // New task, first in the keys row: a button with its letter.
+  taskButton(t, l) {
+    return h_flex().id("anchor-new-task").flex_none().h(30).pl(8).pr(8).gap(8).items_center().rounded(7).border(1)
+      .border_color(t.accent).bg(t.selected).cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => l.open())
+      .child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.foreground))
+      .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(l.name))
+      .when(Boolean(l.key), (el) => el.child(kbd(t, l.key.toUpperCase())));
+  }
+
   // With the anchor's handle on the keyboard, a launcher's letter opens it and F goes to the search;
   // Escape in the search gives the keyboard back.
   key(e, cx, launchers) {
@@ -543,13 +553,14 @@ export default class Anchor extends View {
           .child(div().id("anchor-name").truncate().text_size(26).font_semibold().text_color(t.foreground).tooltip(s.name).child(s.name))
           .child(this.location(t, s, parent)))
         .child(v_flex().flex_1().min_w(0).gap(8).items_end()
-          .child(h_flex().w_full().flex_wrap().justify_end().content_start().gap(8).children(launchers.map((l) => this.tile(t, l))))
+          .child(h_flex().w_full().flex_wrap().justify_end().content_start().gap(8).children(launchers.filter((l) => l.id !== "task").map((l) => this.tile(t, l))))
           .when(Boolean(this.input), (el) => el.child(this.search(t, s)))))
       .child(h_flex().id("anchor-body").flex_1().min_h(0).items_stretch()
         .child(this.tasksView(t, s)))
       .child(h_flex().id("anchor-keys").flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border)
         .text_size(11.5).text_color(t.dim)
-        .child(hint(launchers.filter((l) => l.key).map((l) => l.key.toUpperCase()), "open a new tab"))
+        .children(launchers.filter((l) => l.id === "task").map((l) => this.taskButton(t, l)))
+        .child(hint(launchers.filter((l) => l.key && l.id !== "task").map((l) => l.key.toUpperCase()), "open a new tab"))
         .child(hint(["F"], "search sessions"))
         .child(hint(["Esc"], "leave the search")));
   }

@@ -1,24 +1,44 @@
 // New task dialog: { space } from a space's anchor, { global: true } from the global board.
-// One field takes an issue number (12, #12) or a description of the work; Backlog keeps the task for
-// later, To do starts it now. scripts/create-task.mjs does the work and appends one JSON line per step
-// to a log this dialog reads, so it shows the step under way, then closes once the new session is up.
-// Where the task goes: a space's own folder is fixed; a workspace root's anchor picks one of its
-// spaces, and the global board picks the workspace first.
+// Keyboard first, one step at a time: Workspace, Space, Repo (only when the space has several),
+// then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
+// moves the pick up to the chips row, ⌫ on an empty field goes back a step. In the Issue step a
+// number lists the open issues it starts, words search their titles, and the first row offers a new
+// task from the text. Tab switches To do / Backlog, Alt+E opens the agent picker (Claude Code by
+// default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
+// and starts at Repo or Issue; a workspace root's anchor fixes the workspace.
+// scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog
+// reads, so one line shows the step under way; the dialog closes once the new session is up.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify } from "herdr";
+import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const POLL_MS = 150;
+const ROWS = 7;
+const DEFAULT_AGENT = "claude";
+// The agents new-menu lists per machine ("" = this computer), as the anchor shows them.
+const KNOWN = "new-menu.agents";
+const STEPS = ["workspace", "space", "repo", "issue"];
 
 const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).filter((w) => (w.roots ?? []).length);
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-// An issue number, as typed: 12 or #12.
-const issueIn = (text) => (/^#?\d+$/.test(text.trim()) ? Number(text.trim().replace("#", "")) : null);
+const isNumber = (q) => /^#?\d+$/.test(q.trim());
+
+// Names that start with the query first, then those holding it; the rest drop out.
+function ranked(list, query, nameOf) {
+  const q = fold(query.trim());
+  if (!q) return list;
+  return list
+    .map((it) => ({ it, at: fold(nameOf(it)).indexOf(q) }))
+    .filter((r) => r.at >= 0)
+    .sort((a, b) => (a.at === 0 ? 0 : 1) - (b.at === 0 ? 0 : 1))
+    .map((r) => r.it);
+}
 
 // The spaces of a workspace a task can go to: on this computer, under its roots, not the root itself
 // and not a worktree's (a task's worktree comes from its repo).
@@ -32,72 +52,211 @@ function spacesIn(ws) {
 
 export default class CreateTask extends View {
   init(_props, cx) {
-    this.cx = cx;
     this.phase = "form"; // form | running | ask | exists | error
     this.stage = "todo";
     this.text = "";
-    this.repos = new Map(); // folder -> [{ name, path }] | null while reading
-    this.input = InputState.new({ placeholder: "Issue number, or what the task is about" });
-    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.problem = ""; cx.notify(); });
-    this.input.on("submit", (_e, cx) => this.start(cx));
+    this.at = 0;
+    this.repos = new Map(); // space folder -> [{ name, path }], null while read
+    this.issues = new Map(); // repo path -> [{ number, title, branch, worktree }], null while read
+    this.input = InputState.new({ placeholder: "" });
+    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.at = 0; this.problem = ""; cx.notify(); });
+    this.input.on("submit", (_e, cx) => this.enterOnce(cx, "submit"));
+    this.agentInput = InputState.new({ placeholder: "Search agents" });
+    this.agentInput.on("change", (_e, cx) => { this.agentText = this.agentInput.value(); this.agentAt = 0; cx.notify(); });
+    // A second pick of the same ↵ would land on the unfiltered list: see enterOnce.
+    this.agentInput.on("submit", (_e, cx) => this.enterOnce(cx, "submit"));
+    this.agentText = "";
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.after(50, () => this.input.focus());
+    this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
+    this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
+    cx.spawn(async (cx) => {
+      try {
+        const list = this.installedAgents(await knownAgents());
+        if (list.length) {
+          this.agentList = list;
+          if (!list.some((a) => a.key === this.agent.key)) this.agent = list.find((a) => a.key === DEFAULT_AGENT) ?? list[0];
+          cx.notify();
+        }
+      } catch {}
+    });
+    // Where it opened: a space's own folder fixes workspace and space; a workspace root's, the workspace.
     const p = props() ?? {};
     const own = spaces().find((s) => s.id === p.space);
     const root = own && workspaces().find((w) => w.roots.some((r) => norm(r) === norm(own.folder)));
-    // fixed: the space's folder; workspace: pick a space of it; global: pick the workspace, then a space.
-    this.mode = p.global ? "global" : own && !root ? "fixed" : "workspace";
-    this.workspace = p.global ? workspaces().find((w) => own && w.roots.some((r) => under(own.folder, r))) ?? workspaces()[0] : root ?? null;
-    this.space = this.mode === "fixed" ? own : null;
-    if (this.space) this.loadRepos(this.space.folder, cx);
+    this.locked = new Set();
+    if (!p.global && own && !root) {
+      this.ws = workspaces().find((w) => w.roots.some((r) => under(own.folder, r))) ?? null;
+      this.space = own;
+      this.locked.add("workspace").add("space");
+      this.go("repo", cx);
+    } else if (!p.global && root) {
+      this.ws = root;
+      this.locked.add("workspace");
+      this.go("space", cx);
+    } else this.go("workspace", cx);
+  }
+
+  installedAgents(list) {
+    return (list ?? []).filter((a) => a.installed && a.agent);
   }
 
   close() {
     closeOverlay(props().overlay);
   }
 
+  // Move to a step with an empty field; Repo picks the only repo by itself.
+  go(step, cx) {
+    this.step = step;
+    this.text = "";
+    this.at = 0;
+    this.input.set_value("");
+    if (step === "repo") {
+      const found = this.repos.get(norm(this.space.folder));
+      if (found === undefined) this.loadRepos(this.space.folder, cx);
+      else if (found && found.length === 1) return this.pickRepo(found[0], cx);
+    }
+    if (step === "issue") this.loadIssues(this.repo.path, cx);
+    cx.notify();
+  }
+
+  // The step ⌫ goes back to: the one before, past a Repo step that had one repo, never into a locked one.
+  backTo() {
+    for (let j = STEPS.indexOf(this.step) - 1; j >= 0; j--) {
+      const step = STEPS[j];
+      if (this.locked.has(step)) return null;
+      if (step === "repo" && (this.repos.get(norm(this.space?.folder)) ?? []).length <= 1) continue;
+      return step;
+    }
+    return null;
+  }
+
+  back(cx) {
+    const step = this.backTo();
+    if (step) {
+      if (step === "workspace") { this.ws = null; this.space = null; this.repo = null; }
+      if (step === "space") { this.space = null; this.repo = null; }
+      if (step === "repo") this.repo = null;
+      return this.go(step, cx);
+    }
+  }
+
   loadRepos(folder, cx) {
-    if (this.repos.has(norm(folder))) return;
     this.repos.set(norm(folder), null);
     cx.spawn(async (cx) => {
       const r = await exec("node", [SCRIPT(), "--repos", "--folder", folder], { timeout: 20000 });
       const found = lines(r.stdout).find((e) => e.repos)?.repos ?? [];
       this.repos.set(norm(folder), found);
-      if (this.space && norm(this.space.folder) === norm(folder)) this.repo = found[0] ?? null;
+      if (this.step === "repo" && norm(this.space?.folder) === norm(folder)) {
+        if (found.length === 1) this.pickRepo(found[0], cx);
+        else if (!found.length) this.problem = "This space has no git repository.";
+      }
       cx.notify();
     });
   }
 
-  pickWorkspace(w, cx) {
-    this.workspace = w;
-    this.space = null;
-    this.repo = null;
-    cx.notify();
+  loadIssues(path, cx) {
+    if (this.issues.has(norm(path))) return;
+    this.issues.set(norm(path), null);
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [SCRIPT(), "--issues", "--repo", path], { timeout: 30000 });
+      const found = lines(r.stdout).find((e) => e.issues)?.issues;
+      this.issues.set(norm(path), found ?? []);
+      if (!found) this.issuesProblem = lines(r.stdout).find((e) => e.error)?.error?.output ?? (r.stderr || "Could not list the issues.");
+      cx.notify();
+    });
   }
 
-  pickSpace(s, cx) {
-    this.space = s;
-    this.repo = this.repos.get(norm(s.folder))?.[0] ?? null;
-    this.loadRepos(s.folder, cx);
-    cx.notify();
+  pickRepo(repo, cx) {
+    this.repo = repo;
+    this.go("issue", cx);
   }
 
-  start(cx, existing = false) {
+  // The current step's list, each row { id, name, detail, badge, pick }.
+  rows() {
+    const q = this.text;
+    if (this.step === "workspace")
+      return ranked(workspaces(), q, (w) => w.name).map((w) => ({
+        id: `ws-${w.id}`, name: w.name, detail: w.roots[0], aside: `${spacesIn(w).length} spaces`, pick: (cx) => { this.ws = w; this.go("space", cx); },
+      }));
+    if (this.step === "space")
+      return ranked(this.ws ? spacesIn(this.ws) : [], q, (s) => s.name).map((s) => ({
+        id: `sp-${s.id}`, name: s.name, aside: s.branch ?? "", pick: (cx) => { this.space = s; this.go("repo", cx); },
+      }));
+    if (this.step === "repo")
+      return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
+        id: `repo-${r.name}`, name: r.name, detail: r.path, pick: (cx) => this.pickRepo(r, cx),
+      }));
+    const issues = this.issues.get(norm(this.repo?.path)) ?? [];
+    const issueRow = (it) => ({
+      id: `issue-${it.number}`, number: it.number, name: it.title,
+      badge: it.worktree ? "worktree" : it.branch ? "branch" : "new",
+      pick: (cx) => this.start(cx, { issue: it.number }),
+    });
+    const trimmed = q.trim();
+    if (!trimmed) return issues.slice(0, ROWS).map(issueRow);
+    if (isNumber(trimmed)) {
+      const digits = trimmed.replace("#", "");
+      return issues.filter((it) => String(it.number).startsWith(digits)).map(issueRow);
+    }
+    const words = fold(trimmed).split(/\s+/).filter((w) => w.length > 2);
+    const similar = issues.filter((it) => words.some((w) => fold(it.title).includes(w))).slice(0, ROWS - 1).map(issueRow);
+    return [{ id: "new-text", fresh: true, name: "New task from this text", pick: (cx) => this.start(cx, { text: trimmed }) }, ...similar];
+  }
+
+  agentRows() {
+    return ranked(this.agentList, this.agentText ?? "", (a) => a.name);
+  }
+
+  pickAgent(a, cx) {
+    if (a) this.agent = a;
+    this.setAgentOpen(false, cx);
+  }
+
+  setAgentOpen(open, cx) {
+    this.agentOpen = open;
+    this.agentText = "";
+    this.agentAt = 0;
+    this.agentInput.set_value("");
+    cx.notify();
+    cx.timer.after(30, () => (open ? this.agentInput : this.input).focus());
+  }
+
+  // One ↵ reaches both the dialog's key handler and the focused field's submit: act on the first
+  // report and drop the other one of the same ↵ (until the next tick).
+  enterOnce(cx, from) {
+    if (this.enterFrom && this.enterFrom !== from) return;
+    this.enterFrom = from;
+    cx.timer.after(0, () => { this.enterFrom = null; });
+    this.enter(cx);
+  }
+
+  // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
+  enter(cx) {
+    if (this.phase === "ask") return this.start(cx, this.last, true);
+    if (this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(30, () => this.input.focus()); return; }
+    if (this.phase !== "form") return;
+    if (this.agentOpen) return this.pickAgent(this.agentRows()[this.agentAt ?? 0], cx);
+    const rows = this.rows();
+    const row = rows[Math.min(this.at, rows.length - 1)];
+    if (row) row.pick(cx);
+    else if (this.step === "issue" && isNumber(this.text)) { this.problem = `No open issue ${this.text.trim().replace(/^#?/, "#")} in ${this.repo.name}.`; cx.notify(); }
+  }
+
+  start(cx, what, existing = false) {
     if (this.phase === "running") return;
-    const text = this.text.trim();
-    if (!text) return void (this.problem = "Type an issue number or describe the task.", cx.notify());
-    if (!this.space) return void (this.problem = "Pick a space.", cx.notify());
-    if (!this.repo) return void (this.problem = "This space has no git repository.", cx.notify());
-    const issue = issueIn(text);
+    this.last = what;
     const log = `${appHome()}/data/create-task/run-${Date.now()}.jsonl`;
     const repoSpace = spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
     const args = [SCRIPT(), "--repo", this.repo.path, "--folder", this.space.folder, "--stage", this.stage, "--log", log,
-      ...(issue ? ["--issue", String(issue)] : ["--text", text]),
+      ...(what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
+      "--agent", this.agent.key, ...(this.agent.run ? ["--agent-run", JSON.stringify(this.agent.run)] : []),
       ...(repoSpace ? ["--space", repoSpace.id] : []),
       ...(existing ? ["--existing"] : [])];
     this.phase = "running";
     this.label = "Starting…";
+    this.what = what;
     this.result = null;
     cx.notify();
     let running = true;
@@ -138,62 +297,143 @@ export default class CreateTask extends View {
   }
 
   key(e, cx) {
-    // Enter creates from anywhere in the form, not only from the field (a chip click takes its focus).
-    if (e.key === "enter" && this.phase === "form") this.start(cx);
-    else if (e.key === "enter" && this.phase === "ask") this.start(cx, true);
-    else if (e.key === "enter" && this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(50, () => this.input.focus()); }
-    else return;
-    cx.stop_propagation();
+    const { control, alt, shift } = e.modifiers ?? {};
+    const k = e.key;
+    let done = true;
+    if (k === "enter") this.enterOnce(cx, "key");
+    else if (this.phase !== "form") done = false;
+    // Alt+E: herdr keeps Alt+A for its own agent launcher.
+    else if (alt && k === "e") this.setAgentOpen(!this.agentOpen, cx);
+    else if (this.agentOpen && k === "escape") this.setAgentOpen(false, cx);
+    else if (this.agentOpen && (k === "down" || k === "up")) {
+      const n = this.agentRows().length;
+      this.agentAt = n ? ((this.agentAt ?? 0) + (k === "down" ? 1 : n - 1)) % n : 0;
+      cx.notify();
+    } else if (k === "down" || k === "up") {
+      const n = Math.min(this.rows().length, ROWS);
+      this.at = n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0;
+      cx.notify();
+    } else if (k === "tab" && !control && !alt) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
+    else if (k === "backspace" && !shift && this.renderedText === "" && !this.agentOpen) this.back(cx);
+    else done = false;
+    if (done) cx.stop_propagation();
   }
 
-  chip(t, id, label, on, pick) {
-    return h_flex().id(id).h(24).px(10).items_center().rounded(5).border(1).flex_none()
-      .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
+  // ---------- drawing ----------
+
+  kbd(t, text) {
+    return div().flex_none().px(4).rounded(4).border(1).border_color(t.border).text_size(10.5).text_color(t.muted).child(text);
+  }
+
+  agentIcon(t, a, size) {
+    if (a?.icon) return a.tint ? svg(a.icon).size(size).flex_none().text_color(t.muted) : image(a.icon).size(size).flex_none();
+    return div().size(size).flex_none().rounded(4).bg(t.border);
+  }
+
+  lock(t) {
+    return svg("mods/create-task/lock.svg").size(11).flex_none().text_color(t.dim);
+  }
+
+  chips(t) {
+    const chip = (step, label, value, extra) => h_flex().id(`chip-${step}`).h(28).px(10).gap(8).items_center().rounded(7).border(1)
+      .border_color(t.border).bg(t.background).text_size(12.5).flex_none()
+      .when(this.locked.has(step), (el) => el.child(this.lock(t)))
+      .child(div().text_color(t.muted).child(label))
+      .child(div().text_color(t.foreground).child(value))
+      .when(Boolean(extra), (el) => el.child(div().text_color(t.muted).child(extra)));
+    const list = [];
+    if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name));
+    if (this.space) list.push(chip("space", "Space", this.space.name, this.space.branch ? `· ${this.space.branch}` : ""));
+    if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
+    if (this.phase === "running" && this.what?.issue) list.push(chip("issue", "Issue", `#${this.what.issue}`, this.stage === "todo" ? "To do" : "Backlog"));
+    return list.length ? h_flex().flex_wrap().gap(8).children(list) : null;
+  }
+
+  header(t) {
+    const shown = this.agent ?? {};
+    const steps = STEPS.filter((s) => s !== "repo" || (this.repos.get(norm(this.space?.folder)) ?? []).length > 1);
+    return h_flex().gap(10).items_center()
+      .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child("New task"))
+      .child(h_flex().id("agent-button").h(28).px(9).gap(7).items_center().rounded(7).border(1).flex_none()
+        .border_color(this.agentOpen ? t.accent : t.border).bg(this.agentOpen ? t.selected : t.background)
+        .when(this.phase === "form", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.setAgentOpen(!this.agentOpen, cx)))
+        .child(this.agentIcon(t, shown, 15))
+        .child(div().text_size(12.5).text_color(t.foreground).child(shown.name ?? "Claude Code"))
+        .when(shown.key === DEFAULT_AGENT && this.phase === "form", (el) => el.child(div().text_size(12).text_color(t.muted).child("· default")))
+        .when(this.phase === "form", (el) => el.child(svg("mods/workspace-chrome/chevron-down.svg").size(10).flex_none().text_color(t.muted))))
+      .when(this.phase === "form", (el) => el.child(this.kbd(t, "Alt+E")))
+      .child(div().flex_1())
+      .when(this.phase === "form", (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.muted).children(
+        steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s[0].toUpperCase() + s.slice(1))]))));
+  }
+
+  agentMenu(t) {
+    const rows = this.agentRows();
+    return v_flex().id("agent-menu").absolute().top(52).left(96).w(320).p(6).gap(2).rounded(9).border(1).border_color(t.border).bg(t.popover).shadow_lg()
+      .child(h_flex().h(34).px(10).gap(8).items_center().rounded(7).border(1).border_color(t.accent).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.muted))
+        .child(Input.new(this.agentInput).flex_1().h_full().text_size(13).text_color(t.foreground)))
+      .children(rows.map((a, i) => h_flex().id(`agent-${a.key}`).h(36).px(10).gap(10).items_center().rounded(6)
+        .when(i === (this.agentAt ?? 0), (el) => el.bg(t.selected))
+        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pickAgent(a, cx))
+        .child(this.agentIcon(t, a, 16))
+        .child(div().text_size(13).text_color(t.foreground).child(a.name))
+        .when(a.key === DEFAULT_AGENT, (el) => el.child(div().text_size(11).text_color(t.muted).child("default")))
+        .when(a.key === this.agent?.key, (el) => el.child(div().flex_1()).child(div().text_size(12).text_color(t.accent).child("✓")))))
+      .when(!rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child("No installed agent matches.")))
+      .child(div().pt(6).px(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
+        .child(`Type to filter${this.agentList.length - rows.length ? ` · ${this.agentList.length - rows.length} hidden` : ""}`));
+  }
+
+  row(t, r, i) {
+    const on = i === Math.min(this.at, ROWS - 1);
+    const badge = { worktree: ["worktree open", t.done], branch: ["has a branch", t.working], new: ["new", t.muted] }[r.badge];
+    return h_flex().id(r.id).min_h(40).px(10).gap(10).items_center().rounded(7)
       .when(on, (el) => el.bg(t.selected))
-      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { pick(cx); this.input.focus(); })
-      .child(label);
-  }
-
-  row(t, label, body) {
-    return h_flex().gap(8).items_start().text_size(12)
-      .child(div().w(70).flex_none().pt(4).text_color(t.dim).child(label))
-      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(6).child(body));
-  }
-
-  where(t) {
-    const rows = [];
-    if (this.mode === "global")
-      rows.push(this.row(t, "Workspace", h_flex().flex_wrap().gap(6).children(workspaces().map((w) =>
-        this.chip(t, `ws-${w.id}`, w.name, this.workspace?.id === w.id, (cx) => this.pickWorkspace(w, cx))))));
-    if (this.mode === "fixed") rows.push(this.row(t, "Space", div().pt(4).text_color(t.foreground).child(this.space.name)));
-    else {
-      const list = this.workspace ? spacesIn(this.workspace) : [];
-      rows.push(this.row(t, "Space", list.length
-        ? h_flex().flex_wrap().gap(6).children(list.map((s) => this.chip(t, `sp-${s.id}`, s.name, this.space?.id === s.id, (cx) => this.pickSpace(s, cx))))
-        : div().pt(4).text_color(t.dim).child("No spaces open in this workspace.")));
-    }
-    if (this.space) {
-      const found = this.repos.get(norm(this.space.folder));
-      rows.push(this.row(t, "Repo", found === null || found === undefined ? div().pt(4).text_color(t.dim).child("…")
-        : !found.length ? div().pt(4).text_color(t.blocked).child("No git repository here.")
-        : found.length === 1 ? div().pt(4).text_color(t.foreground).child(found[0].name)
-        : h_flex().flex_wrap().gap(6).children(found.map((r) => this.chip(t, `repo-${r.name}`, r.name, this.repo?.path === r.path, (cx) => { this.repo = r; cx.notify(); })))));
-    }
-    return v_flex().gap(8).children(rows);
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => r.pick(cx))
+      .when(Boolean(r.fresh), (el) => el.child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.foreground)))
+      .when(r.number !== undefined, (el) => el.child(div().w(56).flex_none().text_size(12.5).text_color(t.accent).child(`#${r.number}`)))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(r.name))
+      .when(Boolean(r.detail), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11.5).text_color(t.muted).child(r.detail)))
+      .when(Boolean(r.aside), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(r.aside)))
+      .when(Boolean(badge), (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(badge[1]).text_size(11).text_color(badge[1]).child(badge[0])))
+      .when(on, (el) => el.child(this.kbd(t, "↵")));
   }
 
   form(t) {
-    const issue = issueIn(this.text);
-    const what = !this.text.trim() ? "" : issue ? `Issue #${issue}` : "A new task from this description: Claude names it, and its session starts with it.";
+    const rows = this.rows().slice(0, ROWS);
+    const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
+      || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
+    const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: "Issue number, words of its title, or what the task is about" }[this.step];
+    const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.", issue: this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
+    const back = this.backTo();
     return v_flex().gap(12)
-      .child(this.where(t))
-      .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(t.input).bg(t.background).text_color(t.foreground))
-      .when(Boolean(what), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(what)))
-      .child(this.row(t, "Stage", h_flex().gap(6)
-        .child(this.chip(t, "stage-todo", "To do · start now", this.stage === "todo", (cx) => { this.stage = "todo"; cx.notify(); }))
-        .child(this.chip(t, "stage-backlog", "Backlog · later", this.stage === "backlog", (cx) => { this.stage = "backlog"; cx.notify(); }))))
-      .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)));
+      .child(v_flex().gap(6)
+        .child(div().text_size(11.5).text_color(t.muted).child(label))
+        .child(Input.new(this.input).h(38).px(12).items_center().rounded(8).border(1).border_color(this.agentOpen ? t.input : t.accent).bg(t.background).text_size(14).text_color(t.foreground)))
+      .child(v_flex().gap(2)
+        .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
+        .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
+        .when(!loading, (el) => el.children(rows.map((r, i) => this.row(t, r, i)))))
+      .when(this.step === "issue", (el) => el.child(h_flex().gap(8).items_center().text_size(12)
+        .child(div().text_color(t.muted).child("Stage"))
+        .child(this.stageChip(t, "todo", "To do · start now"))
+        .child(this.stageChip(t, "backlog", "Backlog · later"))
+        .child(this.kbd(t, "Tab"))))
+      .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
+      .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
+        .child("↑↓ choose")
+        .child(this.step === "issue" ? "↵ create" : "↵ select")
+        .when(Boolean(back), (el) => el.child(`⌫ back to ${back}`))
+        .child("Esc close"));
+  }
+
+  stageChip(t, id, label) {
+    const on = this.stage === id;
+    return h_flex().id(`stage-${id}`).h(26).px(10).items_center().rounded(6).border(1).flex_none()
+      .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.stage = id; cx.notify(); cx.timer.after(30, () => this.input.focus()); })
+      .child(label);
   }
 
   outcome(t) {
@@ -212,15 +452,21 @@ export default class CreateTask extends View {
 
   render(cx) {
     const t = theme();
-    const footer = { form: "↵ create · esc cancel", running: "", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
+    this.renderedText = this.text;
+    const footer = { running: "Esc hides it; the work goes on", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
+    const issue = this.what?.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === this.what.issue);
     return v_flex().id("create-task").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .w_full().p(16).gap(12).bg(t.popover).text_size(13)
-      .child(div().font_semibold().text_color(t.foreground).child("New task"))
+      .relative().w_full().p(20).gap(13).bg(t.popover).text_size(13)
+      .child(this.header(t))
+      .when(Boolean(this.chips(t)), (el) => el.child(this.chips(t)))
       .when(this.phase === "form", (el) => el.child(this.form(t)))
-      .when(this.phase === "running", (el) => el.child(h_flex().gap(10).items_center().py(6)
-        .child(div().text_color(t.accent).child(div().frames(SPINNER, 90)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(this.label))))
+      .when(this.phase === "running", (el) => el
+        .when(Boolean(issue || this.what?.text), (e2) => e2.child(div().text_size(13).text_color(t.muted).child(issue ? issue.title : this.what.text)))
+        .child(h_flex().gap(12).items_center().p(14).rounded(9).border(1).border_color(t.border).bg(t.background)
+          .child(div().text_color(t.accent).child(div().frames(SPINNER, 90)))
+          .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.foreground).child(this.label))))
       .when(["ask", "exists", "error"].includes(this.phase), (el) => el.child(this.outcome(t)))
-      .when(Boolean(footer), (el) => el.child(h_flex().justify_end().text_size(11).text_color(t.dim).child(footer)));
+      .when(Boolean(footer), (el) => el.child(h_flex().justify_end().pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted).child(footer)))
+      .when(Boolean(this.agentOpen) && this.phase === "form", (el) => el.child(this.agentMenu(t)));
   }
 }

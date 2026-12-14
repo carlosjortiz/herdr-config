@@ -16,6 +16,11 @@
 //   --log <file>  also append each line printed to this file (the modal reads it while the run goes on)
 //   --repos       print the code repositories of --folder as JSON and stop: its repos/* checkouts
 //                 (a devspace), else the repository it is in
+//   --issues      print the open issues of --repo as JSON and stop, each with the branch and the
+//                 worktree it already has (the dialog's list)
+//   --agent <key> --agent-run '<json argv>'  the agent the session runs (default: Claude Code). Claude
+//                 gets --name and its first message as arguments; another agent gets herdr's tab name
+//                 and first message (tab.new task)
 //
 // Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
@@ -312,6 +317,24 @@ function reposOf(folder) {
   return dirs.map((dir) => ({ name: dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), path: worktrees(dir)[0]?.path ?? dir }));
 }
 
+// The repo's open issues, newest first, each with the branch made for it (`<type>/<n>-...` or
+// `story/<n>`, local or on origin) and the worktree holding that branch, from what git knows now.
+function openIssues(main) {
+  const list = json(run("gh", ["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title"], { cwd: main }));
+  const refs = (tryGit(main, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin") || "")
+    .toString().split(/\r?\n/).map((r) => r.replace(/^origin\//, "")).filter((r) => r && r !== "HEAD" && r !== "origin");
+  const trees = worktrees(main);
+  const byIssue = new Map();
+  for (const ref of refs) {
+    const m = /^[a-z]+\/(\d+)(?:-|$)/.exec(ref);
+    if (m && !byIssue.has(Number(m[1]))) byIssue.set(Number(m[1]), ref);
+  }
+  return list.sort((a, b) => b.number - a.number).map(({ number, title }) => {
+    const branch = byIssue.get(number) ?? null;
+    return { number, title, branch, worktree: (branch && trees.find((w) => w.branch === branch)?.path) || null };
+  });
+}
+
 // ---------- the run ----------
 
 function main() {
@@ -321,7 +344,8 @@ function main() {
       issue: { type: "string" }, text: { type: "string" }, stage: { type: "string", default: "todo" },
       existing: { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false },
       background: { type: "boolean", default: false },
-      log: { type: "string" }, repos: { type: "boolean", default: false },
+      log: { type: "string" }, repos: { type: "boolean", default: false }, issues: { type: "boolean", default: false },
+      agent: { type: "string", default: "claude" }, "agent-run": { type: "string" },
     },
   });
   if (opts.log) {
@@ -331,6 +355,11 @@ function main() {
   if (opts.repos) {
     if (!opts.folder) fail("give --folder <space folder>");
     emit({ repos: reposOf(opts.folder) });
+    return 0;
+  }
+  if (opts.issues) {
+    if (!opts.repo) fail("give --repo <checkout>");
+    emit({ issues: openIssues(worktrees(opts.repo)[0]?.path ?? opts.repo) });
     return 0;
   }
   const text = opts.text?.trim();
@@ -429,9 +458,13 @@ function main() {
   let space = null;
   if (now) {
     step("session", "Opening the session…");
-    const argv = ["claude", "--name", session, ...(firstPrompt ? [firstPrompt] : [])];
+    // Claude takes its session name and first message as arguments; another agent gets them from herdr.
+    const claude = opts.agent === "claude";
+    const tab = claude
+      ? { argv: ["claude", "--name", session, ...(firstPrompt ? [firstPrompt] : [])] }
+      : { argv: opts["agent-run"] ? json(opts["agent-run"]) : [opts.agent], name: session, ...(firstPrompt ? { task: firstPrompt } : {}) };
     space = story && opts.space ? opts.space : openSpace(path, !opts.background);
-    run("herdr-app", ["do", "tab.new", JSON.stringify({ space, folder: path, argv, focus: !opts.background })]);
+    run("herdr-app", ["do", "tab.new", JSON.stringify({ space, folder: path, ...tab, focus: !opts.background })]);
   }
 
   emit({ done: { task, title, branch, path, space, warnings } });
