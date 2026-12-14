@@ -28,6 +28,10 @@
 //   project      { owner, number, scope }  the GitHub project ("org" or "user")
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
+//   start        { command, from, to }     the task waits in todo, and its issue in status's `to`, until
+//                                          a prompt in its session opens with `command` (/aa:mode):
+//                                          then the status field goes to `to` (from empty or `from`)
+//                                          and the task to progress (--on-prompt, a UserPromptSubmit hook)
 //   sprint       { field }                 the current iteration when the item has none
 //   storyPoints  { prefix, scale }         a `<prefix><n>` label when the issue has none
 //   story        { field, value }          an issue whose field (or issue type) is `value` is a story:
@@ -185,15 +189,7 @@ function completeIssue(main, issue, settings, points) {
   const field = (name) => board?.fields.nodes.find((f) => f.name === name);
   const set = (alias, f, value) =>
     parts.push(`${alias}: updateProjectV2ItemFieldValue(input: {projectId: "${board.id}", itemId: "${itemId}", fieldId: "${f.id}", value: ${value}}) { clientMutationId }`);
-  if (board && settings.status) {
-    const name = settings.status.field ?? "Status";
-    const now = issue.values[name];
-    if (!now || (settings.status.from ?? []).includes(now)) {
-      const option = field(name)?.options?.find((o) => o.name === settings.status.to);
-      if (option) set("status", field(name), `{singleSelectOptionId: "${option.id}"}`);
-      else warnings.push(`no ${name} option "${settings.status.to}" in the project`);
-    }
-  }
+  if (board && settings.status) setStatus(issue, settings.status, set, warnings);
   if (board && settings.sprint && !issue.values[settings.sprint.field ?? "Sprint"]) {
     const name = settings.sprint.field ?? "Sprint";
     const today = new Date().toISOString().slice(0, 10);
@@ -204,6 +200,22 @@ function completeIssue(main, issue, settings, points) {
     if (sprint) set("sprint", field(name), `{iterationId: "${sprint.id}"}`);
     else warnings.push(`no current ${name} in the project`);
   }
+  return [...warnings, ...mutate(main, parts)];
+}
+
+// Set the status field to `rule.to` when it is empty or in `rule.from`.
+function setStatus(issue, { field: name = "Status", from = [], to }, set, warnings) {
+  const now = issue.values[name];
+  if (now && !from.includes(now)) return;
+  const field = issue.board.fields.nodes.find((f) => f.name === name);
+  const option = field?.options?.find((o) => o.name === to);
+  if (option) set("status", field, `{singleSelectOptionId: "${option.id}"}`);
+  else warnings.push(`no ${name} option "${to}" in the project`);
+}
+
+// Send the mutations in one request. Returns warnings.
+function mutate(main, parts) {
+  const warnings = [];
   if (!parts.length) return warnings;
   try {
     const out = execFileSync("gh", ["api", "graphql", "-f", `query=mutation { ${parts.join("\n")} }`], { cwd: main, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -335,6 +347,37 @@ function openIssues(main) {
   });
 }
 
+// ---------- the prompt hook ----------
+
+// A prompt in the session of a task that waits for `start.command` and opens with it moves the task's
+// issue to `start.to`. The board moves the task itself. Reads the UserPromptSubmit input from stdin.
+function onPrompt() {
+  const input = json(readFileSync(0, "utf8"));
+  const command = String(input.prompt ?? "").trim().split(/\s+/)[0];
+  if (!command.startsWith("/") || !input.cwd) return [];
+  let settings;
+  try {
+    settings = settingsFor(input.cwd);
+  } catch {
+    return [];
+  }
+  const start = settings.start;
+  if (!start || command !== start.command || !settings.project) return [];
+  const branch = tryGit(input.cwd, "branch", "--show-current");
+  const main = worktrees(input.cwd)[0]?.path;
+  if (typeof branch !== "string" || !main) return [];
+  const task = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
+    .find((t) => t.branch === branch && t.stage !== "done" && t.issue?.number);
+  if (!task) return [];
+  const issue = readIssue(main, task.issue.number, settings);
+  if (!issue.item) return [`issue #${issue.number} is not in project ${settings.project.owner}#${settings.project.number}`];
+  const parts = [];
+  const warnings = [];
+  setStatus(issue, { field: settings.status?.field, ...start }, (alias, f, value) =>
+    parts.push(`${alias}: updateProjectV2ItemFieldValue(input: {projectId: "${issue.board.id}", itemId: "${issue.item.id}", fieldId: "${f.id}", value: ${value}}) { clientMutationId }`), warnings);
+  return [...warnings, ...mutate(main, parts)];
+}
+
 // ---------- the run ----------
 
 function main() {
@@ -452,7 +495,7 @@ function main() {
   const ops = [];
   if ((issue && open?.issue?.number !== number) || (branch && open?.branch !== branch))
     ops.push({ op: "link", id: task, ...(issue ? { issue: String(number) } : {}), ...(branch ? { branch } : {}) });
-  if (now && (!open || open.stage === "backlog")) ops.push({ op: "stage", id: task, stage: "todo" });
+  if (now && (!open || open.stage === "backlog")) ops.push({ op: "stage", id: task, stage: "todo", ...(settings.start ? { startOn: settings.start.command } : {}) });
   if (ops.length) board(["ops", JSON.stringify(ops)]);
 
   let space = null;
@@ -471,7 +514,16 @@ function main() {
   return 0;
 }
 
-try {
+if (process.argv.includes("--on-prompt")) {
+  // A hook never blocks the prompt: what went wrong is shown to the person.
+  let warnings;
+  try {
+    warnings = onPrompt();
+  } catch (error) {
+    warnings = [error instanceof Stop ? error.event.error.output : String(error.stack || error)];
+  }
+  if (warnings.length) process.stdout.write(JSON.stringify({ systemMessage: `create-task: ${warnings.join("; ")}` }) + "\n");
+} else try {
   process.exitCode = main();
 } catch (error) {
   emit(error instanceof Stop ? error.event : { error: { ...current, output: String(error.stack || error) } });
