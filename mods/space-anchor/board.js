@@ -200,6 +200,16 @@ export function boardItems(k, { global = false } = {}) {
   return { tasks, loose };
 }
 
+// The closed session of an open task resumes in a new tab of the space where it ran (the deepest that
+// holds its folder), which comes to the front; with no such space left, in `here`, the anchor's space.
+function resumeTask(task, ix, here) {
+  const { id, cwd, name: title } = task.session;
+  const space = belonging(cwd, ix)?.chain.at(-1)?.id ?? here;
+  const name = (title ?? "session").slice(0, 40);
+  run("tab.new", { name, ...(space ? { space } : {}), mod: "session-loader", props: { agent: "claude", args: ["--resume", id], folder: cwd, name } });
+  if (space) run("space.select", { id: space });
+}
+
 // A chip does its own thing, never the card's: a page (issue, pull request) opens in the browser.
 function chip(t, id, icon, label, color, url) {
   return h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover).text_size(10.5).text_color(t.muted)
@@ -213,7 +223,7 @@ function chip(t, id, icon, label, color, url) {
 // the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
 // pull request, the session working on it, its branch (or how it ended) and the session's steps, and
 // why it is paused. What was written about it is read in the dialog, not cut short here.
-function taskCard(t, { task, entry, agent }, { now, ix, global }) {
+function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
     ? `${task.pr ? "PR merged" : task.merged ? `merged into ${task.merged}` : "done"} · ${age(now - (task.doneAt ?? now))}`
@@ -246,7 +256,8 @@ function taskCard(t, { task, entry, agent }, { now, ix, global }) {
       .when(Boolean(agent?.program?.icon), (row) => row.child(agentIcon(agent.program, t.muted, 11)))
       .child(div().flex_1().min_w(0).truncate().child(entry.name))
       .when(Boolean(steps), (row) => row.child(div().flex_none().child(steps)))))
-    .when(waiting, (el) => el.child(div().text_size(11).text_color(t.dim).child("Its session is closed")))
+    // A closed session keeps its row, marked closed at the end of its name, and resumes where it ran.
+    .when(waiting, (el) => el.child(closedRow(t, task, ix, here)))
     .when(Boolean(where), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
       .when(OPEN_STAGES.includes(task.stage), (row) => row.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
       .child(div().flex_1().min_w(0).truncate().child(where))))
@@ -256,7 +267,23 @@ function taskCard(t, { task, entry, agent }, { now, ix, global }) {
       .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
 }
 
-// An open agent with no task: its name and status, its steps and what it works on, and where it works.
+function closedRow(t, task, ix, here) {
+  const known = (shared("new-menu.agents")?.[""] ?? []).find((a) => a.key === "claude");
+  const kind = known?.icon ? known : { icon: "icons/claude.svg" };
+  const home = belonging(task.session.cwd, ix);
+  const tip = home ? `Session closed · resume it in ${home.chain.at(-1).name}` : `Session closed · no space holds ${shortFolder(task.session.cwd)} now: it resumes here`;
+  const steps = task.steps?.total ? `${task.steps.done}/${task.steps.total}` : null;
+  return h_flex().id(`anchor-task-${task.id}-closed`).gap(6).items_center().min_w(0).text_size(11).text_color(t.muted)
+    .cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip(tip)
+    .on_click((_e, cx) => { cx.stop_propagation(); resumeTask(task, ix, here); })
+    .child(agentIcon(kind, t.muted, 11))
+    .child(div().min_w(0).truncate().child(task.session.name ?? task.session.id))
+    .child(svg("mods/space-anchor/icons/session-closed.svg").size(11).flex_none().text_color(t.dim))
+    .child(div().flex_1())
+    .when(Boolean(steps), (row) => row.child(div().flex_none().child(steps)));
+}
+
+// An open agent with no task:its name and status, its steps and what it works on, and where it works.
 function looseCard(t, { entry, agent, pane }, { ix, global }) {
   const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
   const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
@@ -283,7 +310,7 @@ function looseCard(t, { entry, agent, pane }, { ix, global }) {
 // The board: the agents with no task in one row that scrolls sideways, then the tasks in a column per
 // stage. A column with none says so in one box, not an empty column. `global` adds each card's
 // workspace and narrows the cards by `filter`.
-export function taskBoard(t, { tasks, loose }, { global = false, filter = "", now = Date.now() } = {}) {
+export function taskBoard(t, { tasks, loose }, { global = false, filter = "", now = Date.now(), here = null } = {}) {
   // Herdr's spaces are read once for every card's place on this render.
   const ix = lineageIndex();
   if (global) {
@@ -300,7 +327,7 @@ export function taskBoard(t, { tasks, loose }, { global = false, filter = "", no
         .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
       .child(mine.length
         ? div().flex_1().min_h(0).relative()
-          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => taskCard(t, x, { now, ix, global }))))
+          .child(v_flex().id(`anchor-list-${key}`).absolute().inset_0().overflow_y_scroll().gap(8).children(mine.map((x) => taskCard(t, x, { now, ix, global, here }))))
           .child(Scrollbar.vertical(`anchor-list-${key}`).absolute().inset_0())
         : h_flex().h(56).flex_none().px(10).items_center().justify_center().rounded(8).border(1).border_dashed().border_color(t.border)
           .text_size(12).text_color(t.dim).child(empty));

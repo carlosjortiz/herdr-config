@@ -304,7 +304,7 @@ export default class Anchor extends View {
     if (s?.machine && !this.global) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
     const k = this.kanban;
     const items = k && k.for === this.kanbanKey(s) ? boardItems(k, { global: this.global }) : { tasks: [], loose: [] };
-    return taskBoard(t, items, { global: this.global, filter: this.filter, now: k?.now ?? Date.now() });
+    return taskBoard(t, items, { global: this.global, filter: this.filter, now: k?.now ?? Date.now(), here: s?.id ?? null });
   }
 
   // The closed sessions, newest first, or with a query the ones that match, best first (newest on a tie).
