@@ -1,1 +1,1 @@
-{ "place": "none", "title": "New task" }
+{ "place": "none", "title": "New task", "overlay": { "kind": "dialog", "modal": true, "width": 680 }, "palette": [{ "command": "mod.open", "args": { "name": "create-task" }, "group": "Task", "title": "New task", "words": "create start issue story work" }] }

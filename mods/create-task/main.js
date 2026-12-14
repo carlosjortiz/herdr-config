@@ -6,13 +6,14 @@
 // task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
-// and starts at Repo or Issue; a workspace root's anchor fixes the workspace.
+// and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
+// palette (mod.open, no props), it starts where the focused space is, with nothing locked: ⌫ changes it.
 // scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog
 // reads, so one line shows the step under way; the dialog closes once the new session is up.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand } from "herdr";
+import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand, focused } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -91,17 +92,20 @@ export default class CreateTask extends View {
     });
     // Where it opened: a space's own folder fixes workspace and space; a workspace root's, the workspace.
     const p = props() ?? {};
-    const own = spaces().find((s) => s.id === p.space);
+    // From an anchor the space is given and locked; from the palette it is the focused one, unlocked.
+    const palette = !p.global && !p.space;
+    const own = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
     const root = own && workspaces().find((w) => w.roots.some((r) => norm(r) === norm(own.folder)));
+    const ws = own && (root ?? workspaces().find((w) => w.roots.some((r) => under(own.folder, r))));
     this.locked = new Set();
-    if (!p.global && own && !root) {
-      this.ws = workspaces().find((w) => w.roots.some((r) => under(own.folder, r))) ?? null;
+    if (!p.global && ws && !root) {
+      this.ws = ws;
       this.space = own;
-      this.locked.add("workspace").add("space");
+      if (!palette) this.locked.add("workspace").add("space");
       this.go("repo", cx);
     } else if (!p.global && root) {
       this.ws = root;
-      this.locked.add("workspace");
+      if (!palette) this.locked.add("workspace");
       this.go("space", cx);
     } else this.go("workspace", cx);
   }
@@ -186,7 +190,7 @@ export default class CreateTask extends View {
     const q = this.text;
     if (this.step === "workspace")
       return ranked(workspaces(), q, (w) => w.name).map((w) => ({
-        id: `ws-${w.id}`, name: w.name, detail: w.roots[0], aside: `${spacesIn(w).length} spaces`, pick: (cx) => { this.ws = w; this.go("space", cx); },
+        id: `ws-${w.id}`, name: w.name, detail: w.roots[0], aside: ((n) => `${n} space${n === 1 ? "" : "s"}`)(spacesIn(w).length), pick: (cx) => { this.ws = w; this.go("space", cx); },
       }));
     if (this.step === "space")
       return ranked(this.ws ? spacesIn(this.ws) : [], q, (s) => s.name).map((s) => ({

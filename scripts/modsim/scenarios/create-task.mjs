@@ -3,7 +3,8 @@
 // back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
-// the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step.
+// the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step;
+// from the command palette, the focused space prefilled and unlocked.
 // Each case remounts the dialog; a failed check lands in the result's errors.
 import { ok, space, tab } from "./lib.mjs";
 import { serialize } from "../runtime.mjs";
@@ -181,5 +182,13 @@ export default {
     await type("999");
     await key("enter");
     check(runs().length === n && text().includes("No open issue #999"), "a number with no open issue runs nothing");
+
+    // 7. The command palette (mod.open, no props): the focused space, prefilled but unlocked; ⌫ changes it.
+    await mount({ overlay: "ov9" });
+    check(text().includes("chip-space") && !text().includes("lock.svg") && text().includes("issue-1072"), "prefilled from the focused space, nothing locked");
+    await key("backspace");
+    check(!text().includes("chip-space") && text().includes("sp-spS") && text().includes("chip-workspace"), "⌫ goes back to Space, the workspace kept");
+    await key("backspace");
+    check(text().includes("ws-w1") && !text().includes("chip-workspace"), "⌫ again goes back to Workspace");
   },
 };

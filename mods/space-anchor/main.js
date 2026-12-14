@@ -39,7 +39,7 @@ const SEARCH_H = 32;
 const SEARCH_KEY = "f";
 
 // The New task dialog (mods/create-task): a space's anchor sends its space; the global board picks one.
-const newTask = (p) => openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 600, props: p });
+const newTask = (p) => openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: p });
 
 // The layout's stack that holds the work area and the global board (layouts/my-main.json).
 const WORK_STACK = "work-stack";
