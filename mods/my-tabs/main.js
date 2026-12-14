@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking, appHome } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
 
@@ -112,6 +112,12 @@ export default class Tabs extends View {
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.recent = new RecentTabs();
     if (checking()) return;
+    // Once per app run: resume the Claude sessions of terminals recovered as shells (reboot, logout).
+    const resumed = Symbol.for("my-tabs.claude-resume.v1");
+    if (!globalThis[resumed]) {
+      globalThis[resumed] = true;
+      exec("node", [appHome() + "/scripts/claude-resume.mjs", "resume"], { timeout: 180000 }).catch(() => {});
+    }
     this.keeper = new AnchorKeeper();
     cx.timer.every(1000, () => this.keeper.ensure());
     cx.spawn(async () => {

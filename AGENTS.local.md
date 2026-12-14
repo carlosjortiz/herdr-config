@@ -50,3 +50,7 @@
   (`Stop` -> `scripts/claude-main.mjs free`; `UserPromptSubmit`, `SessionStart` -> `busy`) label the terminal
   `main=free`; `working` + that label reads done, then idle once looked at (`my-agents` lists those in shared
   `main.seen`). `my-pane`, `my-tabs`, `my-spaces` and `space-anchor` each carry a copy of the rule: change them together.
+- `scripts/claude-resume.mjs` brings Claude back after a lost terminal (reboot, logout): the SessionStart hook
+  records `{session, cwd, pid}` in `data/claude-resume/<terminal>.json`, SessionEnd drops it, and my-tabs runs
+  `resume` once per app start, which types the resume command into each terminal whose pid changed. What it
+  did goes to `data/claude-resume/log.txt`.
