@@ -31,8 +31,8 @@ export default {
     await sim.mount(View, {});
     await sim.advance(2000);
     sim.snapshot("loaded");
-    await sim.click("p:P1");
-    await sim.click("done-P1");
+    await sim.click("p:1288");
+    await sim.click("done-1288");
     sim.metric("ms until the item leaves", await sim.until((text) => !text.includes("First thing for later")));
     sim.metric("node reads", sim.trace.filter((e) => e.kind === "exec" && e.args?.[1] === "view").length);
   },

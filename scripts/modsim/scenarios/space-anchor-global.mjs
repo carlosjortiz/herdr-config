@@ -11,8 +11,8 @@ const task = (id, title, stage, cwd, extra = {}) => ({ id, title, detail: null, 
 const answer = {
   now: 1_700_000_000_000, scope: { level: "all", name: "All", node: "*", roots: [] },
   tasks: [
-    task("P4rqr", "Check why the sidebar panels got slower", "backlog", HERDR),
-    task("P8TC", "Escáner e impresora de la oficina", "progress", CAOS, { pause: { reason: "Espera la decisión de Jev" } }),
+    task("1292", "Check why the sidebar panels got slower", "backlog", HERDR),
+    task("1291", "Escáner e impresora de la oficina", "progress", CAOS, { pause: { reason: "Espera la decisión de Jev" } }),
   ],
   agents: [{ sessionId: "S9", terminal: "t2", cwd: CAOS, name: "Resumen de cambios", goal: "goal", stage: "done", activity: null, done: 1, total: 2, blocked: 0, task: null, work: null, updatedAt: 1 }],
 };
@@ -52,8 +52,8 @@ export default {
     await sim.mount(View, { global: true });
     await sim.advance(1500);
     sim.snapshot("shown");
-    await sim.click("anchor-task-P8TC-space-spC");
-    await sim.click("anchor-task-P8TC-id");
+    await sim.click("anchor-task-1291-space-spC");
+    await sim.click("anchor-task-1291-id");
     sim.set({ ...sim.state, focused: { ...sim.state.focused, pane: "p2", space: "spR" } });
     await sim.advance(700);
   },

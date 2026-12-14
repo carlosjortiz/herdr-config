@@ -242,8 +242,8 @@ export default class Tasks extends View {
           this.board(["take", item.id, "--session", current.sessionId], cx, async (r) => {
             const task = /took \S+ as (#\d+)/.exec(r.stdout)?.[1];
             if (!task) return;
-            if (takesMessage(where.terminal)) await hc(["send", where.terminal, "Work on task " + item.id + " (" + task + " on your board): " + item.title]);
-            else notify({ title: "Task taken, not sent", body: "The agent is busy or waiting on you, so nothing was typed. Tell it to work on " + item.id + ".", level: "warning" });
+            if (takesMessage(where.terminal)) await hc(["send", where.terminal, "Work on task #" + item.id + " (" + task + " on your board): " + item.title]);
+            else notify({ title: "Task taken, not sent", body: "The agent is busy or waiting on you, so nothing was typed. Tell it to work on #" + item.id + ".", level: "warning" });
           }))))
         .child(button("origin-" + item.id, "Open its session", () =>
           item.isOpen && item.terminal ? run("pane.focus", { terminal: item.terminal }) : this.resume({ id: item.origin.sessionId, name: item.origin.name }, item.origin.cwd)))
@@ -251,7 +251,7 @@ export default class Tasks extends View {
       return group(key, [
         icon("item", green),
         div().flex_1().min_w(0).truncate().text_size(12.5).child(item.title),
-        div().text_size(10.5).text_color(t.dim).child(item.id),
+        div().text_size(10.5).text_color(t.dim).child("#" + item.id),
       ], below, open);
     };
     const places = new Map();

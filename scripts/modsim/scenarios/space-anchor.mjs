@@ -10,8 +10,8 @@ let finishedAt = Infinity;
 
 // The place's tasks: one in the backlog, and the agent's, in progress until it finishes (its pull request merged).
 const tasks = (done) => [
-  { id: "P7K2", title: "Pause with a reason", detail: null, stage: "backlog", stageAt: 1797000000000, doneAt: null, pause: null, issue: null, pr: null, branch: null, merged: null, session: null },
-  { id: "P2HD", title: "Task entity in board", detail: null, cwd: FOLDER,stage: done ? "done" : "progress", stageAt: 1797000000000, doneAt: done ? 1797001000000 : null, pause: null,
+  { id: "1289", title: "Pause with a reason", detail: null, stage: "backlog", stageAt: 1797000000000, doneAt: null, pause: null, issue: null, pr: null, branch: null, merged: null, session: null },
+  { id: "1290", title: "Task entity in board", detail: null, cwd: FOLDER,stage: done ? "done" : "progress", stageAt: 1797000000000, doneAt: done ? 1797001000000 : null, pause: null,
     issue: { number: 17, url: "https://github.com/o/r/issues/17" }, pr: done ? { number: 57, state: "MERGED", url: "https://github.com/o/r/pull/57" } : null, branch: "feat/17-board-tasks", merged: null,
     session: { id: "b3cbedd8-f143-44f0-a93e-db48b9480827", cwd: FOLDER, open: true, terminal: "t13f" } },
 ];
@@ -48,7 +48,7 @@ export const make = (away, extra = 0) => ((others = extra), {
     if (a.args[1] === "agents") {
       const done = sim.now >= finishedAt;
       const answer = (cwd) => (cwd === FOLDER
-        ? { ...AGENTS, agents: AGENTS.agents.map((x) => ({ ...x, blocked: 0, task: { ...x.task, status: "in_progress" }, stage: done ? "done" : "progress", work: done ? null : "P2HD" })), tasks: tasks(done) }
+        ? { ...AGENTS, agents: AGENTS.agents.map((x) => ({ ...x, blocked: 0, task: { ...x.task, status: "in_progress" }, stage: done ? "done" : "progress", work: done ? null : "1290" })), tasks: tasks(done) }
         : { ...AGENTS, scope: { ...AGENTS.scope, node: cwd, roots: [cwd] }, agents: [], tasks: [] });
       const cwds = a.args.filter((_, i) => a.args[i - 1] === "--cwd");
       return ok(cwds.length > 1 ? { now: sim.now, places: Object.fromEntries(cwds.map((c) => [c, answer(c)])) } : answer(cwds[0]));

@@ -2,7 +2,7 @@
 // The dialog shows them all; its links open their pages, "Go to" closes it and focuses the agent.
 const FOLDER = "D:\\personal\\herdr-config";
 const task = {
-  id: "P2HD", title: "Task entity in board", detail: "First line of what to do.\nSecond line, with the context.", stage: "progress",
+  id: "1290", title: "Task entity in board", detail: "First line of what to do.\nSecond line, with the context.", stage: "progress",
   stageAt: 1_699_999_000_000, doneAt: null, pause: { reason: "Waits on the GitHub issue format another person decides" },
   issue: { number: 17, url: "https://github.com/o/r/issues/17" }, pr: { number: 57, state: "OPEN", url: "https://github.com/o/r/pull/57" },
   branch: "feat/17-board-tasks", merged: null, from: { name: "Planning session", cwd: FOLDER, at: 1_699_996_400_000 },

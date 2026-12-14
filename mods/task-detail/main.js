@@ -60,7 +60,7 @@ export default class TaskDetail extends View {
       .child(h_flex().gap(8).items_center().text_size(12)
         .child(svg(`mods/space-anchor/icons/stage-${task.stage}.svg`).size(14).flex_none().text_color(tint))
         .child(div().font_semibold().text_color(tint).child(stage))
-        .child(div().text_color(t.dim).child(`· ${task.id}`))
+        .child(div().text_color(t.dim).child(`· #${task.id}`))
         .child(div().flex_1())
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_size(16).font_semibold().child(task.title))

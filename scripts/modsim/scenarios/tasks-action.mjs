@@ -7,8 +7,8 @@ const FOLDER = "D:\\personal\\herdr-config";
 const BOARDS = "C:/Users/sim/.agent-board";
 const board = {
   pending: [
-    { id: "P1", title: "First thing for later", detail: "why", origin: { name: "s1", sessionId: "S1", cwd: FOLDER }, isOpen: false, createdAt: 1_699_999_000_000, place: { node: "n", name: "herdr-config" } },
-    { id: "P2", title: "Second thing for later", detail: "why", origin: { name: "s1", sessionId: "S1", cwd: FOLDER }, isOpen: false, createdAt: 1_699_999_000_000, place: { node: "n", name: "herdr-config" } },
+    { id: "1288", title: "First thing for later", detail: "why", origin: { name: "s1", sessionId: "S1", cwd: FOLDER }, isOpen: false, createdAt: 1_699_999_000_000, place: { node: "n", name: "herdr-config" } },
+    { id: "1289", title: "Second thing for later", detail: "why", origin: { name: "s1", sessionId: "S1", cwd: FOLDER }, isOpen: false, createdAt: 1_699_999_000_000, place: { node: "n", name: "herdr-config" } },
   ],
 };
 
@@ -43,11 +43,11 @@ export const make = (wait = 3300) => ({
     await sim.mount(View, {});
     await sim.advance(2000);
     sim.snapshot("loaded");
-    await sim.click("p:P1");
+    await sim.click("p:1288");
     // The timed refresh starts at 6 s and reads the board for 800 ms; the click lands so that its
     // board command ends inside that read.
     await sim.advance(wait);
-    await sim.click("done-P1");
+    await sim.click("done-1288");
     sim.metric("ms until the item leaves", await sim.until((text) => !text.includes("First thing for later")));
     await sim.advance(5000);
     sim.snapshot("settled");

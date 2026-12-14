@@ -235,7 +235,7 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   const id = div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
     .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
     .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
-    .child(task.id);
+    .child("#" + task.id);
   // The card opens the task: its issue when it has one, else the task itself; the id always the task.
   return v_flex().id(`anchor-task-${task.id}`).p(10).gap(7).rounded(8).border(1).border_color(t.border).bg(t.raised)
     .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url ? cx.open_url(task.issue.url) : openTask(task, entry)))

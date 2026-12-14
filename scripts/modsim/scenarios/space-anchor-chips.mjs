@@ -11,11 +11,11 @@ export default {
     await sim.advance(3000);
     const mark = (label) => sim.trace.push({ t: sim.now, kind: "step", label });
     for (const [label, id] of [
-      ["card with an issue", "anchor-task-P2HD"],
-      ["card without an issue", "anchor-task-P7K2"],
-      ["id chip", "anchor-task-P2HD-id"],
-      ["issue chip", "anchor-task-P2HD-issue"],
-      ["agent row", "anchor-task-P2HD-agent"],
+      ["card with an issue", "anchor-task-1290"],
+      ["card without an issue", "anchor-task-1289"],
+      ["id chip", "anchor-task-1290-id"],
+      ["issue chip", "anchor-task-1290-issue"],
+      ["agent row", "anchor-task-1290-agent"],
     ]) {
       mark(label);
       await sim.click(id);

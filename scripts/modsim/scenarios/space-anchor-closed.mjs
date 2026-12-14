@@ -8,7 +8,7 @@ const base = make("tab");
 const closeSession = (answer) => ({
   ...answer,
   agents: [],
-  tasks: (answer.tasks ?? []).map((x) => (x.id === "P2HD" ? { ...x, session: { ...x.session, open: false, terminal: null, name: "Board tasks" } } : x)),
+  tasks: (answer.tasks ?? []).map((x) => (x.id === "1290" ? { ...x, session: { ...x.session, open: false, terminal: null, name: "Board tasks" } } : x)),
 });
 
 export default {
@@ -24,7 +24,7 @@ export default {
     await sim.advance(3000);
     sim.snapshot("closed session on its task");
     sim.trace.push({ t: sim.now, kind: "step", label: "click the closed session" });
-    await sim.click("anchor-task-P2HD-closed");
+    await sim.click("anchor-task-1290-closed");
     sim.trace.push({ t: sim.now, kind: "step", label: "open the search" });
     // The Popover owns the press; its on_open_change calls this.
     sim.view.setSearching(true, sim.cx());

@@ -11,14 +11,14 @@ export const make = (status) => {
   return {
     ...s,
     exec(a, sim) {
-      if (a.args[1] === "take") return ok(`took ${a.args[2]} as #1290\n`);
+      if (a.args[1] === "take") return ok(`took #${a.args[2]} as #1290\n`);
       return s.exec(a, sim);
     },
     async play(sim, View) {
       await sim.mount(View, {});
       await sim.advance(2000);
-      await sim.click("p:P1");
-      await sim.click("work-P1");
+      await sim.click("p:1288");
+      await sim.click("work-1288");
       await sim.advance(2000);
     },
   };
