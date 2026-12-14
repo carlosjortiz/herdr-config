@@ -24,6 +24,32 @@ const DEFAULT_AGENT = "claude";
 const KNOWN = "new-menu.agents";
 const STEPS = ["workspace", "space", "repo", "issue"];
 
+// The sidebar's marks (my-spaces): a workspace's badge, a space's avatar (its color, its type's icon
+// or its first letter). Kept in step with workspaceBadge() and row() there.
+const WS_COLORS = { ansi4: "#5b8def", ansi6: "#22a99a", ansi2: "#3fae6a", ansi3: "#e3814f", ansi1: "#d9649a", ansi5: "#8b7cf6", neutral: null };
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+
+function workspaceBadge(w, size, t) {
+  const tint = WS_COLORS[w.color] ?? null;
+  if (!/^[a-z0-9-]+$/.test(w.icon ?? "")) return div().size(size).flex_none().text_size(size * 0.6).child(w.icon || [...(w.name || "?")][0].toUpperCase());
+  const icon = svg(`mods/workspace/icons/${w.icon}.svg`);
+  if (w.style === "plain") return h_flex().size(size).flex_none().items_center().justify_center().child(icon.size(size * 0.7).text_color(tint ?? t.foreground));
+  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).items_center().justify_center().bg(tint ?? t.raised)
+    .child(icon.size(size * 0.6).text_color(tint ? "#ffffff" : t.foreground));
+}
+
+function spaceAvatar(s, size, t) {
+  const color = (shared("space.colors") ?? {})[s.id] ?? "ansi6";
+  const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+  const type = (shared("space.types") ?? {})[s.id];
+  return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(size * 0.58).font_bold().text_color("#ffffff")
+    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
+}
+
+const subspacesOf = (id) => Object.values(shared("subspaces") ?? {}).filter((parent) => parent === id).length;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -73,11 +99,12 @@ export default class CreateTask extends View {
     cx.timer.after(50, () => this.input.focus());
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
-    // keys.json's "mod:create-task" commands: alt-a → "agent".
+    // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape".
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "agent" && this.phase === "form") this.setAgentOpen(!this.agentOpen, cx);
+        else if (c === "escape") this.escapeOnce(cx, "command");
       }
     });
     cx.spawn(async (cx) => {
@@ -190,11 +217,13 @@ export default class CreateTask extends View {
     const q = this.text;
     if (this.step === "workspace")
       return ranked(workspaces(), q, (w) => w.name).map((w) => ({
-        id: `ws-${w.id}`, name: w.name, detail: w.roots[0], aside: ((n) => `${n} space${n === 1 ? "" : "s"}`)(spacesIn(w).length), pick: (cx) => { this.ws = w; this.go("space", cx); },
+        id: `ws-${w.id}`, name: w.name, mark: (t) => workspaceBadge(w, 20, t), detail: w.roots[0], aside: plural(spacesIn(w).length, "space"),
+        pick: (cx) => { this.ws = w; this.go("space", cx); },
       }));
     if (this.step === "space")
       return ranked(this.ws ? spacesIn(this.ws) : [], q, (s) => s.name).map((s) => ({
-        id: `sp-${s.id}`, name: s.name, aside: s.branch ?? "", pick: (cx) => { this.space = s; this.go("repo", cx); },
+        id: `sp-${s.id}`, name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder,
+        aside: subspacesOf(s.id) ? plural(subspacesOf(s.id), "subspace") : "", pick: (cx) => { this.space = s; this.go("repo", cx); },
       }));
     if (this.step === "repo")
       return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
@@ -242,6 +271,16 @@ export default class CreateTask extends View {
     this.enterFrom = from;
     cx.timer.after(0, () => { this.enterFrom = null; });
     this.enter(cx);
+  }
+
+  // Esc closes the agent menu first, the dialog only when no menu is open. One Esc may come both as
+  // keys.json's command and as the key: act on the first report, as enterOnce does.
+  escapeOnce(cx, from) {
+    if (this.escapeFrom && this.escapeFrom !== from) return;
+    this.escapeFrom = from;
+    cx.timer.after(0, () => { this.escapeFrom = null; });
+    if (this.agentOpen) this.setAgentOpen(false, cx);
+    else this.close();
   }
 
   // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
@@ -313,10 +352,10 @@ export default class CreateTask extends View {
     const k = e.key;
     let done = true;
     if (k === "enter") this.enterOnce(cx, "key");
+    else if (k === "escape") this.escapeOnce(cx, "key");
     else if (this.phase !== "form") done = false;
     // Alt+A comes as the "agent" command (keys.json); the key itself only where no binding takes it.
     else if (alt && k === "a") this.setAgentOpen(!this.agentOpen, cx);
-    else if (this.agentOpen && k === "escape") this.setAgentOpen(false, cx);
     else if (this.agentOpen && (k === "down" || k === "up")) {
       const n = this.agentRows().length;
       this.agentAt = n ? ((this.agentAt ?? 0) + (k === "down" ? 1 : n - 1)) % n : 0;
@@ -403,11 +442,12 @@ export default class CreateTask extends View {
     return h_flex().id(r.id).min_h(40).px(10).gap(10).items_center().rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => r.pick(cx))
+      .when(Boolean(r.mark), (el) => el.child(r.mark(t)))
       .when(Boolean(r.fresh), (el) => el.child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.foreground)))
       .when(r.number !== undefined, (el) => el.child(div().w(14 + 8 * digits).flex_none().text_size(12.5).text_color(t.accent).child(`#${r.number}`)))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(r.name))
-      .when(Boolean(r.detail), (el) => el.child(div().flex_none().max_w(220).truncate().text_size(11.5).text_color(t.muted).child(r.detail)))
-      .when(Boolean(r.aside), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.muted).child(r.aside)))
+      .when(Boolean(r.detail), (el) => el.child(div().flex_none().max_w(240).truncate().text_size(11.5).text_color(t.muted).child(r.detail)))
+      .when(r.aside !== undefined, (el) => el.child(div().w(96).ml(14).flex_none().text_size(11.5).text_color(t.muted).text_right().child(r.aside)))
       .when(Boolean(badge), (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(badge[1]).text_size(11).text_color(badge[1]).child(badge[0])))
       .child(this.kbd(t, "↵").when(!on, (el) => el.invisible()));
   }

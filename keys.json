@@ -81,6 +81,7 @@
     "shift-insert": "terminal.paste"
   },
   "mod:create-task": {
-    "alt-a": "create-task.agent"
+    "alt-a": "create-task.agent",
+    "escape": "create-task.escape"
   }
 }

@@ -47,10 +47,12 @@ export default {
     panes: [], agents: [], focused: { space: "spS", tab: "t2", pane: null },
     shared: {
       workspaces: [
-        { id: "w1", name: "personal", roots: ["D:\\personal"] },
+        { id: "w1", name: "personal", icon: "user", style: "filled", color: "ansi3", roots: ["D:\\personal"] },
         { id: "w2", name: "bussinet", roots: ["D:\\businet"] },
       ],
       "new-menu.agents": { "": AGENTS },
+      subspaces: { spW: "spS", spX: "spS" },
+      "space.types": { spD: "devspace" },
     },
   },
   exec(a) {
@@ -79,6 +81,7 @@ export default {
     // number lists the open issues it starts; ↓ then ↵ creates with the second one.
     await mount({ global: true, overlay: "ov1" });
     check(text().includes("ws-w1") && text().includes("ws-w2") && !text().includes("chip-workspace"), "starts at Workspace, nothing picked");
+    check(text().includes("mods/workspace/icons/user.svg") && text().includes("2 spaces"), "workspaces show their badge and space count (no root, no worktree)");
     await type("bu");
     check(text().includes("ws-w2") && !text().includes("ws-w1"), "typing filters the workspaces");
     await key("enter");
@@ -87,6 +90,7 @@ export default {
     check(text().includes("ws-w1") && !text().includes("chip-workspace"), "⌫ on an empty field goes back to Workspace");
     await type("per");
     await key("enter");
+    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("2 subspaces") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "spaces show their avatar, folder and subspace count");
     await type("sand");
     check(text().includes("sp-spS") && !text().includes("sp-spD") && !text().includes("sp-spW") && !text().includes("sp-spRoot"), "spaces filter; no root, no worktree");
     await key("enter");
@@ -127,6 +131,13 @@ export default {
     await mount({ space: "spS", overlay: "ov3" });
     await key("a", { alt: true });
     check(text().includes("agent-menu") && text().includes("agent-claude") && text().includes("agent-pi") && !text().includes("agent-codex"), "Alt+A lists the installed agents");
+    // One Esc comes as the key and as keys.json's command in the same tick: only the menu closes.
+    let shut = closes();
+    await sim.click("create-task", "on_key_down", { key: "escape", modifiers: {} });
+    sim.view.escapeOnce(sim.cx(), "command");
+    await sim.advance(100);
+    check(!text().includes("agent-menu") && closes() === shut, "Esc closes the agent menu, not the dialog");
+    await key("a", { alt: true });
     await type("p", "agentInput");
     check(text().includes("agent-pi") && !text().includes("agent-claude"), "the agent search filters");
     // herdr reports one ↵ twice: the dialog's key and the field's submit. Pi must stay picked.
@@ -138,6 +149,11 @@ export default {
     await key("enter");
     await sim.advance(400);
     check(arg("--agent") === "pi" && arg("--agent-run") === JSON.stringify(["pi"]) && arg("--issue") === "3", "the run uses Pi");
+
+    // Esc with no menu open closes the dialog.
+    shut = closes();
+    await key("escape");
+    check(closes() === shut + 1, "Esc with no menu closes the dialog");
 
     // 4. A devspace with two repos: a Repo step; ⌫ from Issue goes back to Repo, not past the lock.
     await mount({ space: "spC", overlay: "ov4" });
