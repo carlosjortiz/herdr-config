@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
 
@@ -62,6 +62,29 @@ function floatPanel(root, id) {
     height = view.height / zoom - size("tabs") - size("status") - 2 * pad;
   } catch {}
   openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", frame: "none", width, height, at });
+}
+
+// Whether the folder you look at (where the Changes panel looks: the focused pane's) is in a git
+// repository: asked of git once per folder, and again after a minute (a git init meanwhile). Unknown
+// counts as yes, so the Changes button doesn't blink while git answers.
+const repos = new Map();
+function inRepo(cx) {
+  const space = spaces().find((s) => s.active), f = focused();
+  const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
+  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+  const cwd = pane?.cwd || f?.cwd || space?.folder;
+  if (!cwd) return false;
+  const key = JSON.stringify([on, cwd]), known = repos.get(key);
+  if (!known || (!known.asking && Date.now() - known.at > 60000)) {
+    repos.set(key, { repo: known?.repo ?? null, at: Date.now(), asking: true });
+    cx.spawn(async (cx) => {
+      const r = await exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd, on }).catch(() => null);
+      const repo = r?.code === 0 && r.stdout.trim() === "true";
+      repos.set(key, { repo, at: Date.now(), asking: false });
+      if (repo !== known?.repo) cx.notify();
+    });
+  }
+  return known?.repo ?? true;
 }
 
 export default class Tabs extends View {
@@ -152,7 +175,7 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
@@ -207,7 +230,9 @@ export default class Tabs extends View {
     // Tasks (the agent task board) shows on a tab that holds a Claude session, before the panels the
     // welcome enables.
     const claude = panes().some(p => p.tab === selected && p.program?.key === "claude");
-    const offered = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])];
+    // Changes only where there is a git repository to show.
+    const offered = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])]
+      .filter((id) => id !== "changes" || inRepo(cx));
     // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
     // its choice for the other tabs) and its buttons float the panel over the board instead.
     const onAnchor = anchored.has(selected);

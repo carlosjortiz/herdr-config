@@ -780,12 +780,13 @@ export default class Changes extends View {
           .child(div().flex_1())
           // Pull, Push and PR show only when there is something to do.
           .child(this.syncButtons(t))
-          // The history of every branch as a graph (my-graph), in a dialog that can become a window.
-          .child(div().id("git-graph").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+          // The history of every branch as a graph (my-graph), in a dialog that can become a window:
+          // only once the repository has a commit.
+          .when(Boolean(this.root) && this.lastMessage != null, (e) => e.child(div().id("git-graph").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
             .text_color(t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
             .tooltip("Git graph")
             .on_click(() => { if (this.root) openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: this.root, on: this.on, mode: "dialog" } }); })
-            .child(svg("mods/my-changes/icons/git-graph.svg").size(14))))
+            .child(svg("mods/my-changes/icons/git-graph.svg").size(14)))))
         .child(div().flex_1().min_h(0).relative()
           .child(v_flex().id("session-commits").absolute().inset_0().overflow_y_scroll().p(6)
             .children(this.commits.map((c) => h_flex().id("commit-" + c.hash).h(26).flex_none().px(8).gap(8).items_center().rounded(7)
