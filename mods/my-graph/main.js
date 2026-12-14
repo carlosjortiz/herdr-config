@@ -531,7 +531,7 @@ export default class Graph extends View {
   }
 
   // The row under the bar, as in IntelliJ: the search, then Branch, User, Date and Path, each a list
-  // to pick from, and Clear once one is set.
+  // to pick from, Clear once one is set, and at the end the branch's pull, push and PR.
   filterBar(t) {
     const f = this.filter;
     const authors = [...new Set(this.commits.map((c) => c.author))].sort((a, b) => a.localeCompare(b));
@@ -575,7 +575,12 @@ export default class Graph extends View {
         const reload = f.branch || f.since || f.path;
         this.filter = { text: "", author: null, branch: null, since: null, path: "" };
         if (reload) this.load(cx); else { this.refilter(); cx.notify(); }
-      })));
+      })))
+      // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
+      .child(syncButtons({
+        sync: this.sync, pr: prs.get(prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.loading, t,
+        icon, onAction: (action, cx) => this.remote(action, cx),
+      }));
   }
 
   // A click picks one commit; Ctrl adds or removes one from the pick, Shift picks the run from the
@@ -885,11 +890,6 @@ export default class Graph extends View {
         .when(Boolean(this.limited), (e) => e.child(div().text_size(11).text_color(t.dim).child(`Latest ${LIMIT} commits`)))
         .when(Boolean(this.note), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.ansi1).child(this.note)))
         .when(Boolean(this.busy), (e) => e.child(div().flex_none().text_size(11).text_color(t.muted).child(`${this.busy}…`)))
-        // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
-        .child(syncButtons({
-          sync: this.sync, pr: prs.get(prKey(root, branch))?.url, syncing: this.syncing, busy: this.loading, t,
-          icon, onAction: (action, cx) => this.remote(action, cx),
-        }))
         .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
