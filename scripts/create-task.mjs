@@ -26,7 +26,7 @@
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
 //   base         "origin/develop"          the branch new branches start from
 //   project      { owner, number, scope }  the GitHub project ("org" or "user"); default: the nearest
-//                                          .claude/devspace.config.json (owner, projectNumber, projectScope)
+//                                          .wade/devspace.config.json (owner, projectNumber, projectScope)
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
 //   start        { on }                    the task waits in todo until `on` starts it: a command
@@ -116,9 +116,9 @@ function settingsFor(folder) {
     if (norm(dir) === norm(root) || dirname(dir) === dir) break;
   }
   const settings = Object.assign({}, ...files.map((f) => json(readFileSync(f, "utf8"))));
-  // A devspace names its project in .claude/devspace.config.json.
+  // A devspace names its project in .wade/devspace.config.json.
   for (let dir = resolve(folder); !settings.project; dir = dirname(dir)) {
-    const file = join(dir, ".claude", "devspace.config.json");
+    const file = join(dir, ".wade", "devspace.config.json");
     if (existsSync(file)) {
       const d = json(readFileSync(file, "utf8"));
       if (d.projectNumber) settings.project = { owner: d.owner, number: d.projectNumber, scope: d.projectScope };

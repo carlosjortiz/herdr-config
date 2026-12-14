@@ -399,7 +399,7 @@ export default class Spaces extends View {
       // A detached HEAD has nothing to pull or push.
       const { upstream, ahead, behind, conflict } = branch ? await branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false };
       // A devspace is marked by the config the create-devspace skill seeds at its top.
-      const devspace = (await readTextFile(`${top}/.claude/devspace.config.json`, { on }).catch(() => null)) !== null;
+      const devspace = (await readTextFile(`${top}/.wade/devspace.config.json`, { on }).catch(() => null)) !== null;
       const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       // A failed pull or push shows until the place is looked at again.
