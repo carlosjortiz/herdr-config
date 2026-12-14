@@ -1,7 +1,8 @@
 // Generated from mods/my-changes/remote.js by scripts/sync-remote.py: edit that file.
-// A branch against its remote, shared by the Changes panel and the git graph (mods/my-graph): where it
-// stands (commits to pull and to push), its pull request, the remote actions, and their buttons; and
-// an operation git stopped half way (a merge, rebase, cherry-pick or revert) with its bar.
+// A branch against its remote, shared by the Changes panel, the git graph (mods/my-graph), the tab bar
+// (mods/my-tabs) and the Spaces sidebar (mods/my-spaces): where it stands (commits to pull and to
+// push), its pull request, the remote actions, and their buttons; and an operation git stopped half
+// way (a merge, rebase, cherry-pick or revert) with its bar.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -79,10 +80,32 @@ export async function runRemote(action, { root, on, branch }) {
   if (action !== "pr") fetchedAt.set(root, Date.now());
 }
 
+// Why an arrow shows red wherever it shows: the pull would conflict, or a pull must come before the push.
+const blocked = (action, sync) => (action === "pull" ? sync.conflict : sync.behind > 0);
+
+// An arrow and its count as a button, for the tab bar (my-tabs) and the Spaces sidebar (my-spaces):
+// green, red when blocked or once its action failed (git's error is then its tooltip); the icon moves
+// while the action runs. `run`: { action } while one runs, { action, error } after one failed. The
+// caller sizes it, guards against a second run, and gives the hover color that suits what lies behind.
+export function syncChip({ action, sync, run, size, hover, t, onAction }) {
+  const count = action === "pull" ? sync.behind : sync.ahead;
+  const error = run?.action === action ? run.error : null, idle = !run || Boolean(run.error);
+  const why = blocked(action, sync) ? (action === "pull" ? " · the pull would conflict" : " · pull first") : "";
+  const color = error || why ? t.ansi1 : t.ansi2;
+  return h_flex().id("sync-" + action).flex_none().gap(3).items_center().text_color(color)
+    .tooltip(error ?? `${REMOTE[action].name} ${count} ${count === 1 ? "commit" : "commits"}${why}`)
+    .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(hover)))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); onAction(action, cx); })
+    .child(div().relative().flex_none()
+      .when(!idle && run.action === action, (e) => e.loop(...REMOTE[action].motion))
+      .child(svg(`mods/my-changes/icons/${action}.svg`).size(size).text_color(color)))
+    .child(div().child(String(count)));
+}
+
 // The buttons, shown only when there is something to do: pull when the remote has commits you lack,
 // push when you have commits it lacks (publish when the branch has no upstream yet), and its PR once
-// it has one. The arrows take the colors of the Changes button in the tab bar (my-tabs): pull is red
-// when it would conflict, push is red while a pull must come first.
+// it has one. The arrows take the colors of the chips in the tab bar and the Spaces sidebar.
 // `icon(name)` is the path of an icon in the calling mod's folder: pull, push, pull-request.
 export function syncButtons({ sync, pr, syncing, busy, icon, t, onAction }) {
   const idle = !syncing && !busy;
@@ -96,8 +119,8 @@ export function syncButtons({ sync, pr, syncing, busy, icon, t, onAction }) {
       .child(svg(icon(iconName)).size(13).when(Boolean(color), (e) => e.text_color(color))))
     .child(div().child(label));
   return h_flex().flex_none().gap(2).items_center()
-    .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), sync.conflict ? t.ansi1 : t.ansi2)))
-    .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), sync.behind ? t.ansi1 : t.ansi2)))
+    .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), blocked("pull", sync) ? t.ansi1 : t.ansi2)))
+    .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), blocked("push", sync) ? t.ansi1 : t.ansi2)))
     .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
     .when(Boolean(sync?.upstream && !sync.isMain && pr), (e) => e.child(button("pr", "pull-request", "PR")));
 }

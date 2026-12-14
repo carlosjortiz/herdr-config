@@ -22,7 +22,7 @@
   Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
   copies it into `mods/my-worktree/`.
   And `mods/my-changes/remote.js`, the branch against its remote (pull, push, PR and their buttons):
-  `python scripts/sync-remote.py` copies it into `mods/my-graph/`.
+  `python scripts/sync-remote.py` copies it into `mods/my-graph/`, `mods/my-tabs/` and `mods/my-spaces/`.
   And `mods/tasks/board-client.js`, the board's reads: `python scripts/sync-board-client.py` copies it
   into `mods/space-anchor/` and `mods/my-changes/`.
 - The panels read the board from `board serve` (127.0.0.1:47913), which herdr-core runs as the terminal

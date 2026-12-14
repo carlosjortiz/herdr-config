@@ -3,6 +3,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking, appHome } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
+import { REMOTE, runRemote, syncChip } from "./remote.js";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -111,6 +112,7 @@ export default class Tabs extends View {
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.recent = new RecentTabs();
+    this.syncing = {}; // repository -> its pull or push from the chips: { action }, { action, error, seen }
     if (checking()) return;
     // Once per app run: resume the Claude sessions of terminals recovered as shells (reboot, logout).
     const resumed = Symbol.for("my-tabs.claude-resume.v1");
@@ -163,13 +165,44 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
+  // Pull or push the repository the Changes panel looks at, from its chip: one action per repository
+  // at a time. my-changes' folder watch brings the new totals; a failure stays on its chip until then.
+  remote(action, { root, on, branch }, cx) {
+    if (this.syncing[root] && !this.syncing[root].error) return;
+    this.syncing[root] = { action };
+    cx.spawn(async (cx) => {
+      try { await runRemote(action, { root, on, branch }); delete this.syncing[root]; }
+      catch (e) { this.syncing[root] = { action, error: e.message || `${REMOTE[action].name} failed`, seen: JSON.stringify(shared("changes.totals")) }; }
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   // The side panel is remembered per space: switching shows that space's choice
   // (closed if it never had one), and opening or closing it records it.
-  syncPanel(space, panel, body, enabled) {
+  syncPanel(space, panel, body, enabled, onAnchor) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
     // What the panel may show changes with the space, and with the tab (Tasks only on a Claude tab).
     const context = space.id + "|" + enabled.join(",");
+    // The Spaces sidebar's ± asks for a space's Changes (shared "panel.request"). Once that space is
+    // active it becomes the space's choice and opens, in place of what the switch would restore; on the
+    // anchor tab it floats over the board, and the docked panel closes as usual. A request whose space
+    // never came goes stale.
+    const request = shared("panel.request");
+    if (request?.space === space.id && request.at !== this.requestAt && Date.now() - request.at < 5000) {
+      this.requestAt = request.at;
+      this.panels[space.id] = request.panel;
+      localStorage.setItem("panels", JSON.stringify(this.panels));
+      if (onAnchor) floatPanel(layout(), request.panel);
+      else {
+        this.context = context;
+        this.pending = { want: request.panel, until: Date.now() + 1000 };
+        run("layout.select", { stack: "panel-body", child: request.panel });
+        run("layout.show", { id: "panel" });
+        return;
+      }
+    }
     if (context !== this.context) {
       const first = this.context === undefined;
       this.context = context; this.pending = null;
@@ -258,18 +291,19 @@ export default class Tabs extends View {
     // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
     // its choice for the other tabs) and its buttons float the panel over the board instead.
     const onAnchor = anchored.has(selected);
-    this.syncPanel(space, panel, body, onAnchor ? [] : offered);
-    // After its label, the Changes button shows what waits in the repository you look at (my-changes
-    // shares it): ± for uncommitted changes, ↓ for commits to pull (red when the pull would conflict),
-    // then ↑ for commits to push (red while a pull must come first).
-    // Each icon is a list of layers drawn on top of each other, so ± can have a green + and a red −.
+    this.syncPanel(space, panel, body, onAnchor ? [] : offered, onAnchor);
+    // After its label, the Changes button shows ± (a green + over a red −) when the repository you look
+    // at has uncommitted changes (my-changes shares its totals).
     const totals = shared("changes.totals");
-    const changesStatus = [
-      ...(totals?.files ? [[["mods/my-tabs/plus.svg", t.ansi2], ["mods/my-tabs/minus.svg", t.ansi1]]] : []),
-      ...(totals?.behind ? [[["mods/my-changes/icons/pull.svg", totals.conflict ? t.ansi1 : t.ansi2]]] : []),
-      ...(totals?.ahead ? [[["mods/my-changes/icons/push.svg", totals.behind ? t.ansi1 : t.ansi2]]] : []),
-    ].map(layers => div().relative().size(12).flex_none()
-      .children(layers.map(([icon, color]) => svg(icon).absolute().size(12).text_color(color))));
+    const changesStatus = totals?.files ? [div().relative().size(12).flex_none()
+      .child(svg("mods/my-tabs/plus.svg").absolute().size(12).text_color(t.ansi2))
+      .child(svg("mods/my-tabs/minus.svg").absolute().size(12).text_color(t.ansi1))] : [];
+    // Before the panel buttons (only where Changes shows), a chip for the commits to pull and one for
+    // those to push (remote.js), which run on that repository. A failure shows until its totals change.
+    const mine = totals && this.syncing[totals.root];
+    if (mine?.error && mine.seen !== JSON.stringify(totals)) delete this.syncing[totals.root];
+    const chip = (action) => syncChip({ action, sync: totals, run: this.syncing[totals.root], size: 13, hover: t.hover, t,
+      onAction: (action, cx) => this.remote(action, totals, cx) }).h(26).px(6).rounded(6).text_size(12);
     const panelButton = (id, label, icon, status = []) => {
       const on = !onAnchor && panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
@@ -290,6 +324,9 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "my-new-menu", kind: "popup", width: 250, height: 512 })))
+      .when(offered.includes("changes") && Boolean(totals?.root && (totals.behind || totals.ahead)), el => el.child(h_flex().flex_none().gap(1).items_center()
+        .when(totals.behind > 0, el => el.child(chip("pull")))
+        .when(totals.ahead > 0, el => el.child(chip("push")))))
       .when(offered.includes("tasks"), el => el.child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg")))
       .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))

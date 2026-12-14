@@ -186,13 +186,14 @@ export default class Changes extends View {
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  // The changes of the repository you look at, and its commits to push and to pull, for the Changes
-  // button in the tab bar (my-tabs). Null outside a repository. Set only when they change, since
-  // setting re-renders every mod.
+  // The changes of the repository you look at, its commits to push and to pull, and where it is (so
+  // the tab bar can pull and push it), for the Changes button and the chips beside it in the tab bar
+  // (my-tabs). Null outside a repository. Set only when they change, since setting re-renders every mod.
   shareTotals(files) {
     const totals = files ? {
       files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0),
       ahead: this.sync?.ahead ?? 0, behind: this.sync?.behind ?? 0, conflict: Boolean(this.sync?.conflict),
+      root: this.root, on: this.on ?? null, branch: this.branch,
     } : null;
     if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
   }

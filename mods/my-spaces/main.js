@@ -2,12 +2,14 @@
 // subspaces (added from a space's menu through the subspace dialog, kept in
 // shared "subspaces") under their parent,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now: its branch where unusual, then its uncommitted files (a click opens
+// Changes) and its commits to pull and to push (a click runs them). Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
+import { branchSync, fetchedAt, FETCH_EVERY, REMOTE, runRemote, syncChip } from "./remote.js";
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -50,7 +52,9 @@ const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // The files under a repo's git folder that can move what a place shows: its branch (HEAD), ahead and
 // behind (refs, packed-refs, the upstream in config) and the worktree list. The index, objects and
-// logs change on every git status or commit an agent runs and show nothing here.
+// logs change on every git status or commit an agent runs and show nothing here. The work tree is not
+// watched: its uncommitted files are counted on the other looks (a command or an agent's turn ending,
+// the fallback).
 const SHOWN_GIT = /^(HEAD|config|packed-refs|refs(\/.*)?|worktrees(\/[^/]+(\/(HEAD|gitdir|locked))?)?)$/;
 function movesShown(gitDir, changed) {
   // Nothing listed (a watch given back) or the folder itself (too much changed to list): look again.
@@ -161,7 +165,8 @@ export default class Spaces extends View {
   init(_props, cx) {
     this.scroll = ScrollHandle.new();
     this.revealed = null; // the active space last scrolled into view
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, top, linked }, null: not a repo
+    this.git = {}; // where() -> { name, branch, files, upstream, ahead, behind, conflict, repo, top, linked }, null: not a repo
+    this.syncing = {}; // where() -> its pull or push from a chip: { action } while it runs, { action, error } after it failed
     this.trees = {}; // repo -> its linked worktrees [{ path, branch }], open in a space or not
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -185,6 +190,7 @@ export default class Spaces extends View {
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
     cx.timer.every(250, (cx) => this.followActive(cx));
+    cx.timer.every(30000, (cx) => this.fetchRepos(cx));
   }
 
   checkNew(cx) {
@@ -234,6 +240,59 @@ export default class Spaces extends View {
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
+  }
+
+  // Pull or push the branch of the place at `key` from its chip, one action per place at a time; then
+  // look at it and the rest of its repo again. A failure is set after that look, so it shows until
+  // the next one.
+  remote(key, g, action, cx) {
+    if (this.syncing[key] && !this.syncing[key].error) return;
+    this.syncing[key] = { action };
+    cx.spawn(async (cx) => {
+      let error = null;
+      try { await runRemote(action, { root: g.top, on: JSON.parse(key)[0], branch: g.branch }); }
+      catch (e) { error = e.message || `${REMOTE[action].name} failed`; }
+      const ps = panes();
+      const keys = new Set(this.sameRepo(key, new Set(spaces().map((s) => where(s, ps)))));
+      await Promise.all([...keys].map((k) => this.check(k, cx)));
+      if (error) this.syncing[key] = { action, error };
+      else delete this.syncing[key];
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  // The ± chip goes to its space with the Changes panel open. my-tabs opens it once the space is
+  // active, since its switch would otherwise restore the panel the space last had.
+  openChanges(w) {
+    setShared("panel.request", { space: w.id, panel: "changes", at: Date.now() });
+    selectSpace({ id: w.id });
+  }
+
+  // A quiet fetch per repo every FETCH_EVERY, so behind learns about new commits on the remote: only
+  // repos with an upstream, while the window is in front, one at a time. When each last fetched is
+  // remote.js's fetchedAt by top folder, which the Changes panel shares. A local repo's watch sees the
+  // refs move; a machine's repo is looked at again here.
+  fetchRepos(cx) {
+    if (this.fetching || !window().active) return;
+    const ps = panes(), tops = new Map(); // repo -> the top folders of its places
+    for (const k of new Set(spaces().map((s) => where(s, ps)))) {
+      const g = this.git[k];
+      if (g?.upstream && !this.folded.has(JSON.parse(k)[0])) tops.set(g.repo, [...(tops.get(g.repo) ?? []), g.top]);
+    }
+    const due = [...tops].filter(([, list]) => Date.now() - Math.max(...list.map((top) => fetchedAt.get(top) ?? 0)) >= FETCH_EVERY);
+    if (!due.length) return;
+    this.fetching = true;
+    cx.spawn(async (cx) => {
+      for (const [repo, list] of due) {
+        if (!window().active) break;
+        for (const top of list) fetchedAt.set(top, Date.now());
+        const on = JSON.parse(repo)[0];
+        const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: list[0], on, timeout: 60000 }).catch(() => null);
+        if (on && fetched?.code === 0) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === repo), cx);
+      }
+      this.fetching = false;
+    });
   }
 
   refreshMachines(cx) {
@@ -308,7 +367,7 @@ export default class Spaces extends View {
     });
   }
 
-  // One place's git: branch, ahead/behind, its repo.
+  // One place's git: branch, uncommitted files, where it stands against its remote, its repo.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
@@ -328,17 +387,23 @@ export default class Spaces extends View {
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts, trees] = await Promise.all([
+      const [head, trees, status] = await Promise.all([
         exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
         exec("git", ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"], { cwd, on }),
+        // Counted as the Changes panel counts them; the status writes nothing under .git (no index refresh).
+        exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: top, on }),
       ]);
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
+      const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") : null;
+      const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)) : [];
+      // A detached HEAD has nothing to pull or push.
+      const { upstream, ahead, behind, conflict } = branch ? await branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false };
       // A devspace is marked by the config the create-devspace skill seeds at its top.
       const devspace = (await readTextFile(`${top}/.claude/devspace.config.json`, { on }).catch(() => null)) !== null;
-      const info = { name, devspace, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
+      const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
+      // A failed pull or push shows until the place is looked at again.
+      if (this.syncing[key]?.error) delete this.syncing[key];
       if (trees.code === 0) this.trees[info.repo] = worktrees(trees.stdout);
       if (!on) this.watch(repo, cx);
     } catch {
@@ -456,7 +521,7 @@ export default class Spaces extends View {
     const sp = spaces(), ps = panes();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
-    const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
+    const list = sp.map((w, i) => { const key = where(w, ps); return { w, i, key, g: this.git[key] ?? null }; });
     const firstMain = new Map(); // repo -> the first of its main checkout's spaces
     for (const r of list) if (r.g && !r.g.linked && !firstMain.has(r.g.repo)) firstMain.set(r.g.repo, r);
     const nested = (r) => Boolean(r.g?.linked && firstMain.has(r.g.repo));
@@ -643,7 +708,7 @@ export default class Spaces extends View {
     });
   }
 
-  // Only what's unusual, after the name: "spike \u21912 \u21931". The branch goes when the
+  // Only what's unusual, after the name: "spike ±3 ↓1 ↑2". The branch goes when the
   // name already says it (a worktree is named after its branch), and master/main go:
   // nearly every space is on one. A space renamed away from its repo's folder keeps
   // its branch, master/main included, since the name no longer says where it is.
@@ -654,8 +719,14 @@ export default class Spaces extends View {
     return same(raw) || (!renamed && (raw === "master" || raw === "main")) ? "" : raw;
   }
 
-  // With no branch to show, the tail takes only its arrows' width and the name gets the rest.
-  gitTail(g, where, t) {
+  // After the branch, at the row's right edge, a chip for each thing waiting: the uncommitted files (a
+  // click opens that space's Changes), the commits to pull and those to push (a click runs it). The
+  // chips keep their width and the branch is cut first. With no branch to show, the tail takes only the
+  // chips' width and the name gets the rest. A chip's hover differs from the row's.
+  gitTail(g, where, key, w, t) {
+    const hover = w.active ? t.hover : t.selected;
+    const chip = (action) => syncChip({ action, sync: g, run: this.syncing[key], size: 11, hover, t,
+      onAction: (action, cx) => this.remote(key, g, action, cx) }).px(3).rounded(4);
     return h_flex()
       .when(!where, (el) => el.flex_none())
       .when(Boolean(where), (el) => el.flex_1().min_w(0))
@@ -665,11 +736,21 @@ export default class Spaces extends View {
       .text_size(11.5)
       .text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(g.files > 0, (el) => el.child(h_flex().id("changes").flex_none().gap(3).items_center().px(3).rounded(4)
+        .text_color(t.muted).cursor_pointer().hover((st) => st.bg(hover))
+        .tooltip(`${g.files} uncommitted ${g.files === 1 ? "file" : "files"} · open Changes`)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openChanges(w); })
+        // The Changes button's ± (my-tabs): a green + over a red −.
+        .child(div().relative().size(11).flex_none()
+          .child(svg("mods/my-tabs/plus.svg").absolute().size(11).text_color(t.ansi2))
+          .child(svg("mods/my-tabs/minus.svg").absolute().size(11).text_color(t.ansi1)))
+        .child(div().child(String(g.files)))))
+      .when(g.behind > 0, (el) => el.child(chip("pull")))
+      .when(g.ahead > 0, (el) => el.child(chip("push")));
   }
 
-  row({ w, i, g, tree, depth, kind, type }, t) {
+  row({ w, i, key, g, tree, depth, kind, type }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -678,6 +759,8 @@ export default class Spaces extends View {
     // A worktree goes by its branch: its folder can be named anything.
     const name = kind === "worktree" && g?.branch && g.branch !== "(detached)" ? g.branch : w.name;
     const where = g ? this.shownBranch(g, kind === "worktree", name) : "";
+    // Each chip in the tail takes about 26 px from the name, so the branch keeps some room.
+    const chips = g ? (g.files > 0) + (g.behind > 0) + (g.ahead > 0) : 0;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -726,10 +809,10 @@ export default class Spaces extends View {
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
             .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
-          .child(div().truncate().text_color(kind === "worktree" ? t.dim : t.foreground).when(!where, (el) => el.flex_1().min_w(0)).when(Boolean(where), (el) => el.flex_shrink(0).max_w(150)).child(name))
+          .child(div().truncate().text_color(kind === "worktree" ? t.dim : t.foreground).when(!where, (el) => el.flex_1().min_w(0)).when(Boolean(where), (el) => el.flex_shrink(0).max_w(150 - 26 * chips)).child(name))
           // Made as "Temporary space" (my-menu): no anchor tab, closes with its last tab.
           .when(Boolean((shared("space.temporary") ?? {})[w.id]), el => el.child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none().text_color(t.dim).tooltip("Temporary: closes with its last tab")))
-          .when(Boolean(g), (el) => el.child(this.gitTail(g, where, t))),
+          .when(Boolean(g), (el) => el.child(this.gitTail(g, where, key, w, t))),
       );
   }
 
