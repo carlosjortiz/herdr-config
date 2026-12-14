@@ -506,6 +506,9 @@ export default class Files extends View {
     return out;
   }
 
+  // Floated over the anchor tab (my-tabs), tell it when the popup closed.
+  close() { if (props()?.overlay) globalThis[Symbol.for("herdr.floatPanel.closed.v1")]?.set(props().overlay, Date.now()); }
+
   render(cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);

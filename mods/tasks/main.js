@@ -3,7 +3,7 @@
 // Agents write their boards through that CLI; Claude Code's hooks also report each tool call.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { agents, checking, exec, focused, hc, home, notify, panes, run, spaces, terminals, theme } from "herdr";
+import { agents, checking, exec, focused, hc, home, notify, panes, props, run, spaces, terminals, theme } from "herdr";
 import { boardRead, onBoardChange } from "./board-client.js";
 
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -121,6 +121,9 @@ export default class Tasks extends View {
     const name = (session.name ?? "session").slice(0, 40);
     run("tab.new", { name, mod: "session-loader", props: { agent: "claude", args, folder: cwd, name } });
   }
+
+  // Floated over the anchor tab (my-tabs), tell it when the popup closed.
+  close() { if (props()?.overlay) globalThis[Symbol.for("herdr.floatPanel.closed.v1")]?.set(props().overlay, Date.now()); }
 
   render(cx) {
     const t = theme();

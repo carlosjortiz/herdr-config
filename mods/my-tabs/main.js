@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
 
@@ -45,6 +45,11 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+// The panel floated last, and when each floated panel closed (overlay id -> ms), which the panel
+// mods record in close(): a click beside the popup closes it before the button pressed sees the click.
+let floated = null;
+const floatClosed = globalThis[Symbol.for("herdr.floatPanel.closed.v1")] ??= new Map();
+
 // A side panel floated over the work area as a popup (a click beside it or Esc closes it), where the
 // panel would stand: its width, under the tab bar, down to the status bar. Window sizes are window px,
 // the layout's are script px. Before the window can be measured it opens at the pointer. The panel goes
@@ -61,7 +66,18 @@ function floatPanel(root, id) {
     at = { x: view.width - (width + pad) * zoom, y: (size("tabs") + pad) * zoom };
     height = view.height / zoom - size("tabs") - size("status") - 2 * pad;
   } catch {}
-  openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", frame: "none", width, height, at });
+  floatClosed.clear();
+  floated = { id, overlay: openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", frame: "none", width, height, at }) };
+}
+
+// A press on the button of the panel floated: closes it when it was open until that press (still open, or
+// closed by the press itself), else floats it again.
+function toggleFloat(root, id, pressedAt) {
+  const closedAt = floatClosed.get(floated?.overlay);
+  if (floated?.id === id && !(closedAt < pressedAt - 50)) {
+    closeOverlay(floated.overlay);
+    floated = null;
+  } else floatPanel(root, id);
 }
 
 // Whether the folder you look at (where the Changes panel looks: the focused pane's) is in a git
@@ -252,9 +268,9 @@ export default class Tabs extends View {
       const on = !onAnchor && panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+        .hover(s => s.bg(t.hover)).on_mouse_down("left", (e, cx) => { this.pressedAt = Date.now(); stop(e, cx); })
         .on_click(() => {
-          if (onAnchor) floatPanel(root, id);
+          if (onAnchor) toggleFloat(root, id, this.pressedAt);
           else if (on) run("layout.hide", { id: "panel" });
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14).flex_none())
