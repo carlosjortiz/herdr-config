@@ -3,7 +3,7 @@ import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, 
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
 import { boardRead } from "./board-client.js";
 import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
-import { branchSync, fetchedAt, FETCH_EVERY, prs, prKey, branchPr, REMOTE, runRemote, syncButtons } from "./remote.js";
+import { branchSync, fetchedAt, FETCH_EVERY, prs, prKey, branchPr, REMOTE, runRemote, syncButtons, ongoing, opBar } from "./remote.js";
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 
@@ -159,7 +159,7 @@ const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.a
 export default class Changes extends View {
   init(_props, cx) {
     // The ticked files and picked hunks are shared (hunks.js), so the diff window ticks the same boxes.
-    this.branch = null; this.sync = null; this.picking = false; this.repoTotals = new Map();
+    this.branch = null; this.sync = null; this.op = null; this.picking = false; this.repoTotals = new Map();
     // Folders whose files are hidden: a click on a folder's row folds or unfolds it.
     this.folded = new Set();
     // The file row under the pointer: its discard button shows.
@@ -244,7 +244,7 @@ export default class Changes extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
+      this.context = { key: next, on, dirtyAt: 0 }; this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null; this.op = null;
       this.message = ""; this.input.set_value(""); this.error = null; this.note = null; this.limited = false;
       this.loading = false; this.hovered = null;
     }
@@ -302,15 +302,16 @@ export default class Changes extends View {
         if (scan.error) throw scan.error;
         if (status.code !== 0) throw new Error(status.stderr);
         if (request.urgent && request.after > started) context.catchUp = true;
-        const [{ files, limited, hasHead }, session, sync, last] = await Promise.all([
+        const [{ files, limited, hasHead }, session, sync, last, op] = await Promise.all([
           changedFiles(root, on, status.stdout),
           sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) })),
           head.code === 0 ? branchSync(root, on, branch, changedPaths(status.stdout)).catch(() => null) : null,
           exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on }),
+          ongoing(root, on).catch(() => null),
         ]);
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
-        this.branch = branch; this.sync = sync; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
+        this.branch = branch; this.sync = sync; this.op = op; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
         keepPicks(root, new Set(files.map((f) => f.path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
@@ -345,6 +346,32 @@ export default class Changes extends View {
       try { await runRemote(action, { root, on, branch }); }
       catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
       finally { this.syncing = null; this.refresh(cx, true); cx.notify(); }
+    });
+    cx.notify();
+  }
+
+  // Continue or abort the merge, rebase, cherry-pick or revert git stopped half way (remote.js).
+  // Abort asks on the button itself: its first press turns it into "Confirm abort" for a few seconds.
+  opAction(which, cx) {
+    const op = this.op;
+    if (!op || !this.root || this.busy) return;
+    if (which === "back" && !this.abortArmed) {
+      this.abortArmed = true;
+      cx.timer.after(4000, (cx) => { this.abortArmed = false; cx.notify(); });
+      cx.notify();
+      return;
+    }
+    const root = this.root, on = this.on, context = this.context;
+    this.abortArmed = false; this.busy = true; this.note = null;
+    cx.spawn(async (cx) => {
+      const r = await exec("git", ["-c", "core.editor=true", ...(which === "next" ? op.next : op.back)], { cwd: root, on, timeout: 120000 });
+      if (r.code !== 0 && this.current(context)) {
+        const lines = (r.stderr || r.stdout).trim().split(/\r?\n/);
+        this.note = `${op.name} ${which === "next" ? "continue" : "abort"} failed: ${lines.filter((l) => /^(fatal|error):/.test(l)).pop() ?? lines.pop()}`;
+      }
+      this.busy = false;
+      this.refresh(cx, true);
+      cx.notify();
     });
     cx.notify();
   }
@@ -489,7 +516,7 @@ export default class Changes extends View {
     if (!old || old.repo === path) { cx.notify(); return; }
     old.watch?.pending?.cancel();
     this.context = { key: old.key, on: old.on, dirtyAt: 0, repos: old.repos, repo: path };
-    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null;
+    this.root = null; this.files = []; this.commits = []; this.commitsNote = null; this.branch = null; this.sync = null; this.op = null;
     this.error = null; this.note = null; this.limited = false; this.loading = false; this.hovered = null;
     this.refresh(cx, true);
     cx.notify();
@@ -694,6 +721,9 @@ export default class Changes extends View {
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${this.files.length} files`))
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
         .when(this.files.length > 0, (e) => e.child(this.discardButton("all", t)).child(this.checkbox("check-all", state(this.files.map((f) => f.path)), (cx) => this.toggleAll(cx), t))))
+      // A merge, rebase, cherry-pick or revert stopped half way: what it is, Continue and Abort.
+      .when(Boolean(this.op), (e) => e.child(opBar({ op: this.op, t, onContinue: (cx) => this.opAction("next", cx),
+        onAbort: (cx) => this.opAction("back", cx), abortLabel: this.abortArmed ? "Confirm abort" : "Abort" })))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(folders.flatMap(([folder, files]) => {

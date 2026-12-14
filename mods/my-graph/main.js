@@ -8,8 +8,8 @@ import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popover } from "gpui-base";
 import { exec, readTextFile, writeTextFile, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
-import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons } from "./remote.js";
-import { git, ongoing } from "./actions.js";
+import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons, ongoing, opBar } from "./remote.js";
+import { git } from "./actions.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const LIMIT = 3000;
@@ -244,7 +244,7 @@ export default class Graph extends View {
     this.selected = null; this.detail = null;
     // The right-click menu ({ x, y, items }), the question asked before an action ({ title, detail,
     // ok, danger, input, then }), the action running (its label), and the operation git stopped half
-    // way (actions.js).
+    // way (remote.js).
     this.menu = null; this.ask = null; this.busy = null; this.op = null;
     // Compare with the current branch: { name, mine, theirs } (the counts once read).
     this.compare = null;
@@ -846,18 +846,6 @@ export default class Graph extends View {
       .child(this.textButton(t, "compare-exit", "Exit", (_e, cx) => this.endCompare(cx)));
   }
 
-  // The operation git stopped half way, under the bar: what it is, its conflicts, Continue and Abort.
-  opView(t) {
-    const op = this.op, n = op.conflicts.length;
-    return h_flex().h(34).flex_none().px(12).gap(10).items_center().bg(`${t.ansi3}1f`).border_b(1).border_color(t.border).text_size(12.5)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(div().font_semibold().child(`${op.name} in progress`))
-      .child(div().min_w(0).flex_1().truncate().text_color(n ? t.ansi1 : t.muted)
-        .child(n ? `${n} conflicted ${n === 1 ? "file" : "files"}: ${op.conflicts.join(", ")}` : "No conflicts left"))
-      .child(this.textButton(t, "op-continue", "Continue", (_e, cx) => { if (!n) this.goOn(cx); }))
-      .child(this.textButton(t, "op-abort", "Abort", (_e, cx) => this.goBack(cx)));
-  }
-
   render() {
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
     const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
@@ -905,7 +893,7 @@ export default class Graph extends View {
         .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
-      .when(Boolean(this.op), (e) => e.child(this.opView(t)))
+      .when(Boolean(this.op), (e) => e.child(opBar({ op: this.op, t, onContinue: (cx) => this.goOn(cx), onAbort: (cx) => this.goBack(cx) })))
       .when(Boolean(this.compare), (e) => e.child(this.compareView(t)))
       .child(this.filterBar(t))
       .child(h_flex().flex_1().min_h(0)

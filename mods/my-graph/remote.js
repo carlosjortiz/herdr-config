@@ -1,10 +1,11 @@
 // Generated from mods/my-changes/remote.js by scripts/sync-remote.py: edit that file.
 // A branch against its remote, shared by the Changes panel and the git graph (mods/my-graph): where it
-// stands (commits to pull and to push), its pull request, the remote actions, and their buttons.
+// stands (commits to pull and to push), its pull request, the remote actions, and their buttons; and
+// an operation git stopped half way (a merge, rebase, cherry-pick or revert) with its bar.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec } from "herdr";
+import { exec, readTextFile } from "herdr";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -99,4 +100,44 @@ export function syncButtons({ sync, pr, syncing, busy, icon, t, onAction }) {
     .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), sync.behind ? t.ansi1 : t.ansi2)))
     .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
     .when(Boolean(sync?.upstream && !sync.isMain && pr), (e) => e.child(button("pr", "pull-request", "PR")));
+}
+
+// What a stopped operation is called, the file git keeps while it lasts, and how to go on or back.
+const OPS = [
+  { kind: "rebase", file: "rebase-merge/head-name", name: "Rebase", next: ["rebase", "--continue"], back: ["rebase", "--abort"] },
+  { kind: "rebase", file: "rebase-apply/head-name", name: "Rebase", next: ["rebase", "--continue"], back: ["rebase", "--abort"] },
+  { kind: "merge", file: "MERGE_HEAD", name: "Merge", next: ["commit", "--no-edit"], back: ["merge", "--abort"] },
+  { kind: "cherry-pick", file: "CHERRY_PICK_HEAD", name: "Cherry-pick", next: ["cherry-pick", "--continue"], back: ["cherry-pick", "--abort"] },
+  { kind: "revert", file: "REVERT_HEAD", name: "Revert", next: ["revert", "--continue"], back: ["revert", "--abort"] },
+];
+
+// The operation stopped half way, if any: { kind, name, next, back, conflicts } (next and back: the
+// git arguments that go on and abort; conflicts: the files still unmerged). Null when none is.
+export async function ongoing(root, on) {
+  const dir = await exec("git", ["rev-parse", "--absolute-git-dir"], { cwd: root, on });
+  if (dir.code !== 0) return null;
+  const gitDir = dir.stdout.trim();
+  for (const op of OPS) {
+    if (await readTextFile(`${gitDir}/${op.file}`, { on }).catch(() => null) === null) continue;
+    const u = await exec("git", [...READ, "diff", "--name-only", "--diff-filter=U"], { cwd: root, on });
+    return { ...op, conflicts: u.code === 0 ? u.stdout.split(/\r?\n/).filter(Boolean) : [] };
+  }
+  return null;
+}
+
+// The bar of a stopped operation: what it is, its conflicts, Continue (once none is left) and
+// Abort. `abortLabel` lets a caller ask before aborting by changing the button's word.
+export function opBar({ op, t, onContinue, onAbort, abortLabel = "Abort" }) {
+  const n = op.conflicts.length;
+  const button = (id, label, enabled, color, onClick) => div().id(id).flex_none().px(8).py(2).rounded(5).text_size(12)
+    .text_color(enabled ? color ?? t.foreground : t.dim)
+    .when(enabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .child(label);
+  return h_flex().min_h(34).flex_none().px(12).py(4).gap(8).items_center().bg(`${t.ansi3}1f`).border_b(1).border_color(t.border).text_size(12.5)
+    .child(div().flex_none().font_semibold().child(`${op.name} in progress`))
+    .child(div().min_w(0).flex_1().truncate().text_color(n ? t.ansi1 : t.muted)
+      .child(n ? `${n} conflicted ${n === 1 ? "file" : "files"}: ${op.conflicts.join(", ")}` : "No conflicts left"))
+    .child(button("op-continue", "Continue", !n, null, (_e, cx) => onContinue(cx)))
+    .child(button("op-abort", abortLabel, true, abortLabel === "Abort" ? null : t.ansi1, (_e, cx) => onAbort(cx)));
 }
