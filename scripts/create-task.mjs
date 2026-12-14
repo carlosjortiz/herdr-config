@@ -28,11 +28,11 @@
 //   project      { owner, number, scope }  the GitHub project ("org" or "user")
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
-//   start        { on, from?, to? }        the task waits in todo until `on` starts it: a command
+//   start        { on }                    the task waits in todo until `on` starts it: a command
 //                                          (/aa:mode) a prompt in its session opens with, or the name
-//                                          of the skill that runs `board stage <id> progress`. With
-//                                          `to`, the command also sets the status field to `to` (from
-//                                          empty or `from`): --on-prompt, a UserPromptSubmit hook
+//                                          of the skill that runs `board stage <id> progress`
+//   sync         { field, stages }         read by the board (lib/sync.js), which keeps each task of
+//                                          an issue and its project item in one column
 //   sprint       { field }                 the current iteration when the item has none
 //   storyPoints  { prefix, scale }         a `<prefix><n>` label when the issue has none
 //   story        { field, value }          an issue whose field (or issue type) is `value` is a story:
@@ -348,37 +348,6 @@ function openIssues(main) {
   });
 }
 
-// ---------- the prompt hook ----------
-
-// A prompt in the session of a task that waits for `start.command` and opens with it moves the task's
-// issue to `start.to`. The board moves the task itself. Reads the UserPromptSubmit input from stdin.
-function onPrompt() {
-  const input = json(readFileSync(0, "utf8"));
-  const command = String(input.prompt ?? "").trim().split(/\s+/)[0];
-  if (!command.startsWith("/") || !input.cwd) return [];
-  let settings;
-  try {
-    settings = settingsFor(input.cwd);
-  } catch {
-    return [];
-  }
-  const start = settings.start;
-  if (!start?.to || command !== start.on || !settings.project) return [];
-  const branch = tryGit(input.cwd, "branch", "--show-current");
-  const main = worktrees(input.cwd)[0]?.path;
-  if (typeof branch !== "string" || !main) return [];
-  const task = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
-    .find((t) => t.branch === branch && t.stage !== "done" && t.issue?.number);
-  if (!task) return [];
-  const issue = readIssue(main, task.issue.number, settings);
-  if (!issue.item) return [`issue #${issue.number} is not in project ${settings.project.owner}#${settings.project.number}`];
-  const parts = [];
-  const warnings = [];
-  setStatus(issue, { field: settings.status?.field, ...start }, (alias, f, value) =>
-    parts.push(`${alias}: updateProjectV2ItemFieldValue(input: {projectId: "${issue.board.id}", itemId: "${issue.item.id}", fieldId: "${f.id}", value: ${value}}) { clientMutationId }`), warnings);
-  return [...warnings, ...mutate(main, parts)];
-}
-
 // ---------- the run ----------
 
 function main() {
@@ -515,16 +484,7 @@ function main() {
   return 0;
 }
 
-if (process.argv.includes("--on-prompt")) {
-  // A hook never blocks the prompt: what went wrong is shown to the person.
-  let warnings;
-  try {
-    warnings = onPrompt();
-  } catch (error) {
-    warnings = [error instanceof Stop ? error.event.error.output : String(error.stack || error)];
-  }
-  if (warnings.length) process.stdout.write(JSON.stringify({ systemMessage: `create-task: ${warnings.join("; ")}` }) + "\n");
-} else try {
+try {
   process.exitCode = main();
 } catch (error) {
   emit(error instanceof Stop ? error.event : { error: { ...current, output: String(error.stack || error) } });
