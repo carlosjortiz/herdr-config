@@ -418,7 +418,7 @@ function main() {
   const open = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
     .find((t) => t.stage !== "done" && ((branch && t.branch === branch) || (issue && t.issue?.number === number)));
   const detail = issue ? `Issue #${number}: ${issue.url}` : text;
-  const task = open?.id ?? /as (P\w{4})/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];
+  const task = open?.id ?? /deferred (?:#\d+ )?as #?(\w+)/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];
   if (!task) fail("board defer printed no task id");
   const ops = [];
   if ((issue && open?.issue?.number !== number) || (branch && open?.branch !== branch))

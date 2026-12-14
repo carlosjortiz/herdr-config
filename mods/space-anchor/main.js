@@ -2,7 +2,7 @@
 // closed shell never leaves its space without tabs (Herdr closes a space with its
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
 // close it. On top, the space (its name and where it lives) beside a tile per thing to open in a new
-// tab: a shell and each installed agent, each with a letter key. Below, the tasks of the space's place
+// tab: a shell and each installed agent, each with a letter key, and New task (the create-task dialog). Below, the tasks of the space's place
 // (the folder and what is inside it, as the Tasks panel counts it) in five columns by stage, from
 // backlog to done, each card with the status of the agent working on it; above them, the open agents
 // that work on no task. Under the tiles a search bar (F) drops down the folder's closed sessions to
@@ -13,7 +13,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
-import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout, home } from "herdr";
+import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout, home, openOverlay } from "herdr";
 import { norm, under, fold, age, shortFolder, agentIcon, heading, boardItems, taskBoard } from "./board.js";
 import { boardRead, onBoardChange } from "./board-client.js";
 
@@ -36,6 +36,9 @@ const SEARCH_W = 360;
 const SEARCH_H = 32;
 // The search's key, never a launcher's.
 const SEARCH_KEY = "f";
+
+// The New task dialog (mods/create-task): a space's anchor sends its space; the global board picks one.
+const newTask = (p) => openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 600, props: p });
 
 // The layout's stack that holds the work area and the global board (layouts/my-main.json).
 const WORK_STACK = "work-stack";
@@ -439,6 +442,7 @@ export default class Anchor extends View {
       ...(shared(KNOWN)?.[s.machine ?? ""] ?? []).filter((a) => a.installed && a.agent).map((a) => ({
         id: a.key, name: a.name, icon: agentIcon(a, t.muted, 16), open: () => run("tab.new", { name: a.name, space: s.id, mod: "session-loader", props: { argv: a.run, agent: a.key, name: a.name, ...folder } }),
       })),
+      ...(s.machine ? [] : [{ id: "task", name: "New task", icon: svg("mods/workspace-chrome/plus.svg").size(16).flex_none().text_color(t.muted), open: () => newTask({ space: s.id }) }]),
     ];
     const keys = letters(all.map((l) => l.name));
     return all.map((l, i) => ({ ...l, key: keys[i] }));
@@ -505,6 +509,10 @@ export default class Anchor extends View {
           .border_color(this.typing ? t.accent : t.input).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
           .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.5).text_color(t.foreground))))
+        .child(h_flex().id("board-new-task").flex_none().h(30).px(10).gap(6).items_center().rounded(7).border(1).border_color(t.border).bg(t.raised)
+          .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => newTask({ global: true, space: s?.id }))
+          .child(svg("mods/workspace-chrome/plus.svg").size(12).flex_none().text_color(t.muted))
+          .child(div().text_size(12.5).text_color(t.foreground).child("New task")))
         .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.dim).child(kbd(t, "Esc")).child("back to work")))
       // Stretched: an h_flex centers its children, and the columns' lists fill their box, so a centered
       // board was one card tall.
