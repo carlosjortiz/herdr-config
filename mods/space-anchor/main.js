@@ -5,14 +5,14 @@
 // tab: a shell and each installed agent, each with a letter key. Below, the tasks of the space's place
 // (the folder and what is inside it, as the Tasks panel counts it) in five columns by stage, from
 // backlog to done, each card with the status of the agent working on it; above them, the open agents
-// that work on no task. Beside them the folder's closed sessions to resume, newest first or best match
-// first for a search (F). Props: { space }.
+// that work on no task. Under the tiles a search bar (F) drops down the folder's closed sessions to
+// resume, newest first or best match first for a query. Props: { space }.
 // With props { global: true } it is the global task board instead: the tasks of every place, each card
 // saying where it belongs, shown by the layout's work-stack in place of the work area (my-brand's
 // button). Esc, or focusing any pane, brings the work area back.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout, home } from "herdr";
 import { norm, under, fold, age, shortFolder, agentIcon, heading, boardItems, taskBoard } from "./board.js";
 import { boardRead, onBoardChange } from "./board-client.js";
@@ -31,6 +31,9 @@ const kanbans = globalThis[Symbol.for("herdr.spaceAnchor.kanbans.v1")] ??= { ask
 const ASKED_FOR = 10000;
 // A launcher tile's height; the head fits two rows of them.
 const TILE = 40;
+// The session search under the tiles: its width, and its bar's height, which its drop-down covers.
+const SEARCH_W = 360;
+const SEARCH_H = 32;
 // The search's key, never a launcher's.
 const SEARCH_KEY = "f";
 
@@ -134,6 +137,7 @@ export default class Anchor extends View {
     // The letter keys work while this handle has the keyboard; the search box takes it while you type.
     this.handle = cx.focus_handle();
     this.typing = false;
+    this.searching = false;
     this.paneFocused = false;
     this.initProps = _props ?? null;
     this.shownAt = null;
@@ -320,12 +324,21 @@ export default class Anchor extends View {
     const s = this.space();
     if (!s) return;
     const name = (x.name ?? "session").slice(0, 40);
+    this.searching = false;
     run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: SESSION_AGENT, args: ["--resume", x.id], folder: place(s), name } });
   }
 
-  // A search box over the folder's closed sessions; Enter resumes the first row. The list takes the
-  // rail's height and scrolls.
-  rail(t, s) {
+  // Open or close the session search; closed, the anchor's handle takes the keys back.
+  setSearching(open, cx) {
+    this.searching = open;
+    if (open) this.input.focus();
+    else this.handle.focus();
+    cx.notify();
+  }
+
+  // A search bar over the folder's closed sessions. A click or F drops the list down over the board,
+  // with the field where the bar was; typing narrows it, Enter resumes the first row, Esc closes it.
+  search(t, s) {
     const loaded = !s.machine && this.closedFor === place(s);
     const now = Date.now();
     const rows = loaded ? this.shown() : [];
@@ -338,21 +351,27 @@ export default class Anchor extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
-    return v_flex().id("anchor-resume").w(320).flex_none().pl(20).gap(10).border_l(1).border_color(t.border)
-      .child(h_flex().gap(8).items_center()
-        .child(heading(t, "RESUME")).child(div().flex_1())
-        .when(loaded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`))))
-      .when(Boolean(this.input), (el) => el.child(h_flex().h(32).px(8).gap(8).items_center().rounded(7).border(1)
-        .border_color(this.typing ? t.accent : t.input).bg(t.background)
-        .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
-        .child(kbd(t, this.typing ? "Esc" : "F"))))
-      .child(rows.length
-        ? div().flex_1().min_h(0).relative()
-          .child(v_flex().id("anchor-sessions").absolute().inset_0().pr(12).overflow_y_scroll().gap(1).children(rows.map(row)))
-          .child(Scrollbar.vertical("anchor-sessions").absolute().inset_0())
-        : div().flex_1().px(8).py(6).text_size(12).text_color(t.dim).child(empty))
-      .child(div().px(8).text_size(11).text_color(t.dim).child("Enter resumes the first"));
+    const icon = () => svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim);
+    const query = this.query.trim();
+    const bar = h_flex().id("anchor-search").w(SEARCH_W).h(SEARCH_H).px(8).gap(8).items_center().rounded(7).border(1)
+      .border_color(t.input).bg(t.background).cursor_pointer().hover((st) => st.border_color(t.accent))
+      .child(icon())
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(query ? t.foreground : t.dim).child(query || "Search recent sessions…"))
+      .when(loaded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.closed.length} closed`)))
+      .child(kbd(t, "F"));
+    return Popover.new("anchor-search-pop").anchor("top_right").open(this.searching)
+      .on_open_change((open, cx) => this.setSearching(open, cx))
+      .trigger(bar)
+      .content(v_flex().id("anchor-search-drop").w(SEARCH_W).mt(-SEARCH_H).rounded(7).border(1).border_color(t.accent).bg(t.background)
+        .text_color(t.foreground).shadow_lg()
+        .child(h_flex().h(SEARCH_H - 2).flex_none().px(7).gap(8).items_center().border_b(1).border_color(t.border)
+          .child(icon())
+          .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+          .child(kbd(t, "Esc")))
+        .child(rows.length
+          ? v_flex().id("anchor-sessions").max_h(380).p(4).overflow_y_scroll().gap(1).children(rows.map(row))
+          : div().px(12).py(8).text_size(12).text_color(t.dim).child(empty))
+        .when(rows.length > 0, (el) => el.child(div().px(12).py(6).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Enter resumes the first"))));
   }
 
   // Space, then its workspace › parent spaces; parents are links to their space.
@@ -436,17 +455,16 @@ export default class Anchor extends View {
   // With the anchor's handle on the keyboard, a launcher's letter opens it and F goes to the search;
   // Escape in the search gives the keyboard back.
   key(e, cx, launchers) {
-    if (e.key === "escape" && this.typing) {
+    if (e.key === "escape" && (this.typing || this.searching)) {
       this.typing = false;
-      this.handle.focus();
+      this.setSearching(false, cx);
       cx.stop_propagation();
-      cx.notify();
       return;
     }
     const { control, alt, platform } = e.modifiers;
     if (!this.handle.is_focused() || control || alt || platform || e.is_held) return;
     const launcher = launchers.find((l) => l.key === e.key);
-    if (e.key === SEARCH_KEY) this.input.focus();
+    if (e.key === SEARCH_KEY) this.setSearching(true, cx);
     else if (launcher) launcher.open();
     else return;
     cx.stop_propagation();
@@ -505,21 +523,22 @@ export default class Anchor extends View {
     const parent = parents[parents.length - 1] ?? this.mainSpace(s);
     const launchers = this.launchers(t, s);
     const hint = (keys, text) => h_flex().flex_none().gap(4).items_center().children(keys.map((k) => kbd(t, k))).child(div().pl(2).child(text));
-    // The space and the launchers, then the tasks beside the sessions to resume, which take the
-    // rest of the height, then the keys. The head keeps its height: the tiles wrap into a second row
-    // inside it when the pane is narrow.
+    // The space beside the launchers and the session search under them, then the tasks, which take
+    // the whole width and the rest of the height, then the keys. The head grows when the tiles wrap
+    // into a second row in a narrow pane.
     return v_flex().id("anchor").size_full().p(30).gap(24).bg(t.background)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx, launchers))
-      .child(h_flex().id("anchor-head").flex_none().h(2 * TILE + 8).gap(24).items_start()
+      .child(h_flex().id("anchor-head").flex_none().min_h(2 * TILE + 8).gap(24).items_start()
         .child(v_flex().flex_1().min_w(0).gap(6)
           .child(this.lineage(t, s, parents, parents[0] ?? parent ?? s))
           .child(div().id("anchor-name").truncate().text_size(26).font_semibold().text_color(t.foreground).tooltip(s.name).child(s.name))
           .child(this.location(t, s, parent)))
-        .child(h_flex().flex_1().min_w(0).flex_wrap().justify_end().content_start().gap(8).children(launchers.map((l) => this.tile(t, l)))))
-      .child(h_flex().id("anchor-body").flex_1().min_h(0).gap(24).items_stretch()
-        .child(this.tasksView(t, s))
-        .child(this.rail(t, s)))
+        .child(v_flex().flex_1().min_w(0).gap(8).items_end()
+          .child(h_flex().w_full().flex_wrap().justify_end().content_start().gap(8).children(launchers.map((l) => this.tile(t, l))))
+          .when(Boolean(this.input), (el) => el.child(this.search(t, s)))))
+      .child(h_flex().id("anchor-body").flex_1().min_h(0).items_stretch()
+        .child(this.tasksView(t, s)))
       .child(h_flex().id("anchor-keys").flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border)
         .text_size(11.5).text_color(t.dim)
         .child(hint(launchers.filter((l) => l.key).map((l) => l.key.toUpperCase()), "open a new tab"))
