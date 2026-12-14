@@ -13,6 +13,9 @@
 //   --existing  the issue's branch exists: open it (no new branch, no reset)
 //   --dry-run   read and name, then print the plan; change nothing
 //   --background  open the session without showing it
+//   --log <file>  also append each line printed to this file (the modal reads it while the run goes on)
+//   --repos       print the code repositories of --folder as JSON and stop: its repos/* checkouts
+//                 (a devspace), else the repository it is in
 //
 // Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
@@ -35,7 +38,7 @@
 //   { ask: { branch } }           the branch exists; rerun with --existing to open it   exit 3
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,8 +49,13 @@ const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const BOARD_SESSION = "herdr-create-task";
 const MODEL = "haiku";
 
-const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
-let current = { step: "start", label: "Empezando…" };
+let logFile = null;
+const emit = (event) => {
+  const line = JSON.stringify(event) + "\n";
+  process.stdout.write(line);
+  if (logFile) appendFileSync(logFile, line);
+};
+let current = { step: "start", label: "Starting…" };
 const step = (id, label) => emit((current = { step: id, label }));
 
 class Stop extends Error {
@@ -289,6 +297,21 @@ function openSpace(folder, focus) {
   return made.space;
 }
 
+// The code repositories of a space's folder: its repos/* checkouts (a devspace keeps its code there),
+// else the repository the folder is in. Main checkouts only, as { name, path }.
+function reposOf(folder) {
+  const top = (dir) => {
+    const at = tryGit(dir, "rev-parse", "--show-toplevel");
+    return typeof at === "string" ? at : null;
+  };
+  const inside = join(folder, "repos");
+  const listed = existsSync(inside)
+    ? readdirSync(inside, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(inside, d.name)).filter((dir) => top(dir) && norm(top(dir)) === norm(dir))
+    : [];
+  const dirs = listed.length ? listed : top(folder) ? [top(folder)] : [];
+  return dirs.map((dir) => ({ name: dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), path: worktrees(dir)[0]?.path ?? dir }));
+}
+
 // ---------- the run ----------
 
 function main() {
@@ -298,8 +321,18 @@ function main() {
       issue: { type: "string" }, text: { type: "string" }, stage: { type: "string", default: "todo" },
       existing: { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false },
       background: { type: "boolean", default: false },
+      log: { type: "string" }, repos: { type: "boolean", default: false },
     },
   });
+  if (opts.log) {
+    mkdirSync(dirname(opts.log), { recursive: true });
+    logFile = opts.log;
+  }
+  if (opts.repos) {
+    if (!opts.folder) fail("give --folder <space folder>");
+    emit({ repos: reposOf(opts.folder) });
+    return 0;
+  }
   const text = opts.text?.trim();
   if (!opts.repo) fail("give --repo <checkout>");
   if (!opts.issue === !text) fail("give --issue <n> or --text \"<description>\", one of them");
@@ -308,14 +341,14 @@ function main() {
   if (opts.issue && !Number.isInteger(number)) fail(`--issue ${opts.issue} is not a number`);
   const now = opts.stage === "todo";
 
-  step("config", "Leyendo configuración…");
+  step("config", "Reading settings…");
   const settings = settingsFor(opts.folder ?? opts.repo);
   const main = worktrees(opts.repo)[0]?.path;
   if (!main) fail(`${opts.repo} is not in a git repository`);
 
   let issue = null;
   if (number) {
-    step("read", "Leyendo issue…");
+    step("read", "Reading the issue…");
     issue = readIssue(main, number, settings);
     if (issue.state !== "OPEN") fail(`issue #${number} is closed`);
   }
@@ -323,7 +356,7 @@ function main() {
 
   let found = null;
   if (now && issue) {
-    step("check", "Buscando trabajo previo…");
+    step("check", "Looking for earlier work…");
     found = existing(main, (b) => (story ? b === `story/${number}` : new RegExp(`^[a-z]+/${number}(-|$)`).test(b)));
     if (found?.path) throw new Stop({ exists: { branch: found.branch, path: found.path } }, 2);
     if (found && !opts.existing) throw new Stop({ ask: { branch: found.branch } }, 3);
@@ -333,7 +366,7 @@ function main() {
   const needsPoints = Boolean(now && issue && prefix && !issue.labels.nodes.some((l) => l.name.startsWith(prefix)));
   let named = null;
   if (!issue || (now && !story && !found) || needsPoints) {
-    step("name", issue ? "Nombrando rama…" : "Nombrando tarea…");
+    step("name", issue ? "Naming the branch…" : "Naming the task…");
     named = nameWork({ issue, text, points: needsPoints ? settings.storyPoints.scale ?? [1, 2, 3, 5, 8, 13, 21] : null });
   }
   const title = issue ? issue.title : named.title.trim();
@@ -359,14 +392,14 @@ function main() {
   if (now) {
     if (!issue && existing(main, (b) => b === branch)) fail(`the branch ${branch} exists already`);
     if (story) {
-      step("branch", "Creando rama…");
-      if (git(main, "status", "--porcelain", "--untracked-files=no")) fail(`el checkout principal ${main} tiene cambios sin commit`);
+      step("branch", "Creating the branch…");
+      if (git(main, "status", "--porcelain", "--untracked-files=no")) fail(`the main checkout ${main} has uncommitted changes`);
       if (!found) git(main, "switch", "--quiet", "--no-track", "-c", branch, base);
       else if (found.local) git(main, "switch", "--quiet", branch);
       else git(main, "switch", "--quiet", "--track", `origin/${branch}`);
       path = main;
     } else {
-      step("worktree", "Creando worktree…");
+      step("worktree", "Creating the worktree…");
       if (!found) git(main, "branch", "--no-track", branch, base);
       else if (!found.local) git(main, "branch", "--track", branch, `origin/${branch}`);
       path = json(run(process.execPath, [join(HERE, "worktree.mjs"), branch, "--repo", main, "--no-space"], { cwd: main })).path;
@@ -375,11 +408,11 @@ function main() {
 
   const warnings = [];
   if (now && issue) {
-    step("issue", "Actualizando issue…");
+    step("issue", "Updating the issue…");
     warnings.push(...completeIssue(main, issue, settings, named?.points));
   }
 
-  step("board", "Creando tarea en el board…");
+  step("board", "Adding the task to the board…");
   const board = (args) => run(process.execPath, [BOARD, ...args, "--session", BOARD_SESSION], { cwd: main });
   // One task per piece of work: an open one for the same issue or branch in this repo is reused.
   const open = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
@@ -395,7 +428,7 @@ function main() {
 
   let space = null;
   if (now) {
-    step("session", "Abriendo sesión…");
+    step("session", "Opening the session…");
     const argv = ["claude", "--name", session, ...(firstPrompt ? [firstPrompt] : [])];
     space = story && opts.space ? opts.space : openSpace(path, !opts.background);
     run("herdr-app", ["do", "tab.new", JSON.stringify({ space, folder: path, argv, focus: !opts.background })]);
