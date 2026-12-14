@@ -5,7 +5,7 @@
 // command palette's mod.open), it shows the repository of the focused pane's folder.
 
 import { View, div, svg, image, PathBuilder } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popover } from "gpui-base";
 import { exec, readTextFile, writeTextFile, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
 import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons } from "./remote.js";
@@ -156,13 +156,15 @@ async function fetchAvatars(origin, emails, git, arrived) {
 }
 
 // Every branch's commits, newest first, with what the table shows of each.
-// With `range` (a git revision range), only its commits: the compare view.
-async function history(root, on, range = null) {
+// Every branch's commits, or only those of `range` (a revision range: the compare view) or of
+// `branch`; since a date (`since`, as git reads it) and touching a path (`path`) when given.
+async function history(root, on, { range = null, branch = null, since = null, path = "" } = {}) {
   const git = (args) => exec("git", [...READ, ...args], { cwd: root, on, timeout: 60000 });
   const [remotes, origin, log] = await Promise.all([
     git(["remote"]),
     git(["remote", "get-url", "origin"]),
-    git(["log", ...(range ? [range] : ["--all"]), "--date-order", "-n", String(LIMIT), "--format=%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ct%x00%s"]),
+    git(["log", ...(range ? [range] : branch ? [branch] : ["--all"]), "--date-order", "-n", String(LIMIT), ...(since ? [`--since=${since}`] : []),
+      "--format=%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ct%x00%s", ...(path ? ["--", path] : [])]),
   ]);
   if (log.code !== 0) throw new Error(log.stderr.trim() || "git log failed");
   const names = remotes.code === 0 ? remotes.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -207,13 +209,14 @@ function treeRows(files) {
 }
 
 // The strokes of one row's graph cell: one path per color, then the node.
-function rowPaths(row, refs) {
+// Flat: only the node, when a filter left gaps in the history that lines would bridge wrongly.
+function rowPaths(row, refs, flat) {
   const mid = ROW / 2, byColor = new Map();
   const stroke = (color) => {
     if (!byColor.has(color)) byColor.set(color, PathBuilder.stroke(1.75));
     return byColor.get(color);
   };
-  for (const l of row.lines) {
+  for (const l of flat ? [] : row.lines) {
     if (l.kind === "pass") { stroke(l.color).move_to(laneX(l.col), 0).line_to(laneX(l.col), ROW); continue; }
     const from = laneX(l.from), to = laneX(l.to), dir = Math.sign(to - from);
     if (l.kind === "in") {
@@ -247,6 +250,14 @@ export default class Graph extends View {
     this.compare = null;
     // The commits picked with Ctrl/Shift (hashes), the last one clicked, and the keys held at the press.
     this.multi = new Set(); this.anchor = null; this.mods = null;
+    // The filters: text and author pick among the commits loaded; branch, since and path are asked of
+    // git. `visible` holds the indexes of the commits shown.
+    this.filter = { text: "", author: null, branch: null, since: null, path: "" };
+    this.visible = []; this.branches = []; this.picking = null;
+    this.search = InputState.new({ placeholder: "Search: hash, branch, tag, author, message" });
+    this.search.on("change", (_e, cx) => { this.filter.text = this.search.value().trim(); this.refilter(); cx.notify(); });
+    this.pathInput = InputState.new({ placeholder: "Folder or file" });
+    this.pathInput.on("submit", (_e, cx) => this.setFilter({ path: this.pathInput.value().trim() }, cx));
     this.handle = cx.focus_handle();
     // The reload icon turns while the history loads, and at least one full turn so a quick reload
     // shows too: eight frames, each 45° further (icons/refresh-N.svg).
@@ -267,14 +278,19 @@ export default class Graph extends View {
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
         const [{ commits, limited, origin }, sync, op] = await Promise.all([
-          history(where.root, where.on, this.compare ? `HEAD...${this.compare.name}` : null), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
+          history(where.root, where.on, { range: this.compare ? `HEAD...${this.compare.name}` : null, ...this.filter }), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
         ]);
         this.sync = sync; this.op = op;
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
         this.commits = commits; this.rows = rows; this.width = width; this.limited = limited; this.origin = origin;
         this.byHash = new Map(commits.map((c, i) => [c.hash, i]));
+        // The branches the Branch filter offers: local ones, then remote ones.
+        const refs = (await git(where.root, where.on, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]).catch(() => "")).split(/\r?\n/);
+        this.branches = [...refs.filter((r) => r.startsWith("refs/heads/")).map((r) => r.slice(11)),
+          ...refs.filter((r) => r.startsWith("refs/remotes/") && !r.endsWith("/HEAD")).map((r) => r.slice(13))];
         // Each row's strokes are built the first time it shows.
         this.paths = [];
+        this.refilter();
         if (this.selected && !this.byHash.has(this.selected)) { this.selected = null; this.detail = null; }
         this.error = null;
         if (this.compare) {
@@ -490,6 +506,78 @@ export default class Graph extends View {
     cx.notify();
   }
 
+  // Whether a filter leaves gaps in the history: then the graph shows only the nodes.
+  flat() {
+    const f = this.filter;
+    return Boolean(f.text || f.author || f.since || f.path);
+  }
+
+  // The commits shown: those matching the search (hash, branch or tag name, author, message) and the
+  // author picked.
+  refilter() {
+    const q = this.filter.text.toLowerCase(), who = this.filter.author;
+    const match = (c) => (!who || c.author === who) && (!q || c.hash.startsWith(q) || c.subject.toLowerCase().includes(q)
+      || c.author.toLowerCase().includes(q) || c.chips.some((ch) => ch.names.some((n) => n.toLowerCase().includes(q))));
+    this.visible = this.commits.flatMap((c, i) => (match(c) ? [i] : []));
+    const flat = this.flat();
+    if (flat !== this.wasFlat) { this.paths = []; this.wasFlat = flat; }
+  }
+
+  // Sets filters: those git applies load the history again.
+  setFilter(change, cx) {
+    this.filter = { ...this.filter, ...change }; this.picking = null;
+    if ("branch" in change || "since" in change || "path" in change) this.load(cx);
+    else { this.refilter(); cx.notify(); }
+  }
+
+  // The row under the bar, as in IntelliJ: the search, then Branch, User, Date and Path, each a list
+  // to pick from, and Clear once one is set.
+  filterBar(t) {
+    const f = this.filter;
+    const authors = [...new Set(this.commits.map((c) => c.author))].sort((a, b) => a.localeCompare(b));
+    const dates = [["Last 24 hours", "24 hours ago"], ["Last 7 days", "1 week ago"], ["Last 30 days", "1 month ago"], ["Last year", "1 year ago"]];
+    const option = (id, label, on, pick) => h_flex().id(id).h(26).flex_none().px(8).gap(6).items_center().rounded(5).cursor_pointer().text_size(12.5)
+      .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => pick(cx))
+      .child(div().min_w(0).truncate().child(label));
+    const picker = (id, title, value, options) => Popover.new(`filter-${id}`).open(this.picking === id)
+      .on_open_change((open, cx) => { this.picking = open ? id : null; if (open && id === "path") { this.pathInput.set_value(f.path); this.pathInput.focus(); } cx.notify(); })
+      .trigger(h_flex().id(`filter-${id}-trigger`).h(26).px(8).gap(4).items_center().rounded(6).cursor_pointer().text_size(12)
+        .text_color(value ? t.foreground : t.muted).when(Boolean(value), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .child(div().max_w(180).truncate().child(`${title}: ${value || "All"}`)).child(svg(icon("chevron-down")).size(11).flex_none()))
+      .content(v_flex().id(`filter-${id}-list`).w(260).max_h(360).mt(4).p(4).gap(1).rounded(8).overflow_y_scroll()
+        .bg(t.popover ?? t.raised).border_1().border_color(t.border).text_color(t.foreground)
+        .children(options));
+    const active = Boolean(f.text || f.author || f.branch || f.since || f.path);
+    return h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(Input.new(this.search).w(300).h(26).px(8).items_center().rounded(6).border(1).border_color(f.text ? t.accent : t.border).bg(t.background).text_size(12.5))
+      .child(picker("branch", "Branch", f.branch, [
+        option("branch-all", "All branches", !f.branch, (cx) => this.setFilter({ branch: null }, cx)),
+        ...this.branches.map((b) => option(`branch-${b}`, b, f.branch === b, (cx) => this.setFilter({ branch: b }, cx))),
+      ]))
+      .child(picker("author", "User", f.author, [
+        option("author-all", "All users", !f.author, (cx) => this.setFilter({ author: null }, cx)),
+        ...authors.map((a) => option(`author-${a}`, a, f.author === a, (cx) => this.setFilter({ author: a }, cx))),
+      ]))
+      .child(picker("since", "Date", dates.find(([, v]) => v === f.since)?.[0], [
+        option("since-all", "Any time", !f.since, (cx) => this.setFilter({ since: null }, cx)),
+        ...dates.map(([label, v]) => option(`since-${v}`, label, f.since === v, (cx) => this.setFilter({ since: v }, cx))),
+      ]))
+      .child(picker("path", "Path", f.path, [
+        Input.new(this.pathInput).h(28).px(8).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background).text_size(12.5),
+        option("path-all", "Any path", !f.path, (cx) => this.setFilter({ path: "" }, cx)),
+      ]))
+      .child(div().flex_1())
+      .when(active, (e) => e.child(div().text_size(11).text_color(t.dim)
+        .child(`${this.visible.length} of ${this.commits.length}`)))
+      .when(active, (e) => e.child(this.textButton(t, "filter-clear", "✕ Clear", (_e, cx) => {
+        this.search.set_value(""); this.pathInput.set_value("");
+        const reload = f.branch || f.since || f.path;
+        this.filter = { text: "", author: null, branch: null, since: null, path: "" };
+        if (reload) this.load(cx); else { this.refilter(); cx.notify(); }
+      })));
+  }
+
   // A click picks one commit; Ctrl adds or removes one from the pick, Shift picks the run from the
   // last one clicked. Squash works on the pick.
   click(hash, cx) {
@@ -502,8 +590,9 @@ export default class Graph extends View {
       return;
     }
     if (m.shift && (this.anchor ?? this.selected)) {
-      const [a, b] = [this.byHash.get(this.anchor ?? this.selected), this.byHash.get(hash)].sort((x, y) => x - y);
-      this.multi = new Set(this.commits.slice(a, b + 1).map((c) => c.hash));
+      const pos = (h) => this.visible.indexOf(this.byHash.get(h));
+      const [a, b] = [pos(this.anchor ?? this.selected), pos(hash)].sort((x, y) => x - y);
+      this.multi = new Set(this.visible.slice(a, b + 1).map((i) => this.commits[i].hash));
       this.selected = null; this.detail = null;
       cx.notify();
       return;
@@ -651,7 +740,7 @@ export default class Graph extends View {
           .child(div().flex_1().min_w(4).h_full().relative()
             .child(window.paint_path(PathBuilder.stroke(1).dash_array([2, 3]).move_to(2, ROW / 2).line_to("100%", ROW / 2).build(), color).absolute().top(0).left(0).size_full()))))
       .child(div().w(graphWidth).h_full().flex_none().relative().overflow_hidden()
-        .children((this.paths[i] ??= rowPaths(r, c.chips.length > 0)).map((p) => window.paint_path(p.path, laneColor(p.color)).absolute().top(0).left(0).size_full())))
+        .children((this.paths[i] ??= rowPaths(r, c.chips.length > 0, this.flat())).map((p) => window.paint_path(p.path, laneColor(p.color)).absolute().top(0).left(0).size_full())))
       .child(div().flex_1().min_w(0).px(10).truncate().child(c.subject))
       .child(div().w(COLS.date).flex_none().px(8).truncate().text_color(t.muted).child(when(c.at)))
       .child(h_flex().w(COLS.author).flex_none().px(8).gap(6).items_center().text_color(t.muted)
@@ -818,6 +907,7 @@ export default class Graph extends View {
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
       .when(Boolean(this.op), (e) => e.child(this.opView(t)))
       .when(Boolean(this.compare), (e) => e.child(this.compareView(t)))
+      .child(this.filterBar(t))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().flex_1().min_w(0).h_full()
           .child(h_flex().h(30).flex_none().items_center().text_color(t.muted).text_size(12).border_b(1).border_color(t.border)
@@ -826,8 +916,8 @@ export default class Graph extends View {
             .child(head("Author", COLS.author)).child(head("Commit", COLS.hash)))
           .child(div().flex_1().min_h(0).relative()
             .on_mouse_down("left", (e, cx) => { this.mods = e.modifiers; cx.stop_propagation(); })
-            .child(v_virtual_list("graph-rows", this.commits.length, ROW, (i) => this.commits[i].hash,
-              (range) => this.commits.slice(range.start, range.end).map((_c, k) => this.row(range.start + k, t, mono, graphWidth)))
+            .child(v_virtual_list("graph-rows", this.visible.length, ROW, (k) => this.commits[this.visible[k]].hash,
+              (range) => this.visible.slice(range.start, range.end).map((i) => this.row(i, t, mono, graphWidth)))
               .on_item_click((hash, cx) => this.click(hash, cx))
               .on_item_secondary_click((hash, e, cx) => {
                 const x = e.local_position?.x ?? (e.bounds ? e.position.x - e.bounds.x : 0);
@@ -835,8 +925,8 @@ export default class Graph extends View {
               })
               .size_full())
             .child(Scrollbar.vertical("graph-rows").absolute().inset_0())
-            .when(!this.commits.length, (e) => e.child(div().absolute().inset_0().p(16).text_color(t.dim)
-              .child(this.error ?? (this.loading ? "Loading history…" : "No commits"))))))
+            .when(!this.visible.length, (e) => e.child(div().absolute().inset_0().p(16).text_color(t.dim)
+              .child(this.error ?? (this.loading ? "Loading history…" : this.commits.length ? "No commits match" : "No commits"))))))
         .when(shown, (e) => e.child(this.panel(t, mono))))
       .when(Boolean(this.menu), (e) => e.child(this.menuView(t)))
       .when(Boolean(this.ask), (e) => e.child(this.askView(t)));
