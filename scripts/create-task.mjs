@@ -23,7 +23,8 @@
 //   sprint       { field }                 the current iteration when the item has none
 //   storyPoints  { prefix, scale }         a `<prefix><n>` label when the issue has none
 //   story        { field, value }          an issue whose field (or issue type) is `value` is a story:
-//                                          branch story/<n> in the main checkout, no model call
+//                                          branch story/<n> in the main checkout, no model call; its
+//                                          sub-issues start from story/<n> once it exists
 //   firstPrompt  "/issue-analyze {issue}"  an issue session's first message (a description's
 //                                          session gets the description)
 //
@@ -70,6 +71,13 @@ function run(cmd, args, { cwd, input } = {}) {
   }
 }
 const git = (cwd, ...args) => run("git", args, { cwd });
+const tryGit = (cwd, ...args) => {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim() || true;
+  } catch {
+    return null;
+  }
+};
 const json = (text) => JSON.parse(text);
 const norm = (p) => resolve(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
@@ -112,7 +120,7 @@ function readIssue(main, number, settings) {
       labels(first: 30, query: $prefix) { nodes { id name } }
       issue(number: $number) { id url title body state issueType { name }
         assignees(first: 20) { nodes { login } } labels(first: 50) { nodes { name } }
-        parent { number title issueType { name } }
+        parent { number title issueType { name } projectItems(first: 20) { nodes { project { number } ${fieldValues} } } }
         projectItems(first: 20) { nodes { id project { number } ${fieldValues} } } } }
     ${projectQuery} }`;
   const args = ["api", "graphql", "-f", `query=${query}`, "-f", `owner=${repo.owner.login}`, "-f", `name=${repo.name}`,
@@ -124,8 +132,12 @@ function readIssue(main, number, settings) {
   const board = project ? (data.user ?? data.organization)?.projectV2 : null;
   if (project && !board) fail(`project ${project.owner}#${project.number} not found`);
   const item = board ? issue.projectItems.nodes.find((n) => n.project.number === project.number) : null;
-  const values = Object.fromEntries((item?.fieldValues.nodes ?? []).filter((v) => v.field).map((v) => [v.field.name, v.name ?? v.title]));
-  return { ...issue, number, viewer: data.viewer, storyLabels: data.repository.labels.nodes, board, item, values };
+  const valuesOf = (it) => Object.fromEntries((it?.fieldValues.nodes ?? []).filter((v) => v.field).map((v) => [v.field.name, v.name ?? v.title]));
+  const values = valuesOf(item);
+  // The parent's kind for the session's name: its GitHub issue type, else its project field that tells stories apart.
+  const parentItem = issue.parent?.projectItems.nodes.find((n) => n.project.number === project?.number);
+  const parentKind = issue.parent ? issue.parent.issueType?.name ?? valuesOf(parentItem)[settings.story?.field] ?? null : null;
+  return { ...issue, number, viewer: data.viewer, storyLabels: data.repository.labels.nodes, board, item, values, parentKind };
 }
 
 function isStory(issue, settings) {
@@ -227,7 +239,7 @@ function sessionName(issue, title, story) {
   if (!issue) return `Task · ${title}`;
   if (story) return `Story #${issue.number} · ${issue.title}`;
   if (issue.parent) {
-    const kind = issue.parent.issueType?.name;
+    const kind = issue.parentKind;
     return `#${issue.number} ↑${kind ? kind + " " : ""}#${issue.parent.number} · ${issue.title}`;
   }
   return `Issue #${issue.number} · ${issue.title}`;
@@ -330,7 +342,11 @@ function main() {
     : story ? `story/${number}`
     : issue ? `${named.type}/${number}-${named.slug}`
     : `${named.type}/${named.slug}`;
-  const base = settings.base ?? "origin/develop";
+  // A story's sub-issue starts from the story's branch, local or on origin, once the story has one.
+  const storyBase = issue?.parent && settings.story && issue.parentKind === settings.story.value
+    ? [`story/${issue.parent.number}`, `origin/story/${issue.parent.number}`].find((ref) => tryGit(main, "rev-parse", "--verify", "--quiet", ref))
+    : null;
+  const base = storyBase ?? settings.base ?? "origin/develop";
   const firstPrompt = issue ? settings.firstPrompt?.replaceAll("{issue}", String(number)) : text;
   const session = sessionName(issue, title, story);
 
@@ -365,12 +381,16 @@ function main() {
 
   step("board", "Creando tarea en el board…");
   const board = (args) => run(process.execPath, [BOARD, ...args, "--session", BOARD_SESSION], { cwd: main });
+  // One task per piece of work: an open one for the same issue or branch in this repo is reused.
+  const open = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
+    .find((t) => t.stage !== "done" && ((branch && t.branch === branch) || (issue && t.issue?.number === number)));
   const detail = issue ? `Issue #${number}: ${issue.url}` : text;
-  const task = /as (P\w{4})/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];
+  const task = open?.id ?? /as (P\w{4})/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];
   if (!task) fail("board defer printed no task id");
   const ops = [];
-  if (issue || branch) ops.push({ op: "link", id: task, ...(issue ? { issue: String(number) } : {}), ...(branch ? { branch } : {}) });
-  if (now) ops.push({ op: "stage", id: task, stage: "todo" });
+  if ((issue && open?.issue?.number !== number) || (branch && open?.branch !== branch))
+    ops.push({ op: "link", id: task, ...(issue ? { issue: String(number) } : {}), ...(branch ? { branch } : {}) });
+  if (now && (!open || open.stage === "backlog")) ops.push({ op: "stage", id: task, stage: "todo" });
   if (ops.length) board(["ops", JSON.stringify(ops)]);
 
   let space = null;
