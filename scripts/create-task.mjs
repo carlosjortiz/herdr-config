@@ -25,14 +25,15 @@
 // Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
 //   base         "origin/develop"          the branch new branches start from
-//   project      { owner, number, scope }  the GitHub project ("org" or "user")
+//   project      { owner, number, scope }  the GitHub project ("org" or "user"); default: the nearest
+//                                          .claude/devspace.config.json (owner, projectNumber, projectScope)
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
 //   start        { on }                    the task waits in todo until `on` starts it: a command
 //                                          (/aa:mode) a prompt in its session opens with, or the name
 //                                          of the skill that runs `board stage <id> progress`
-//   sync         { field, stages }         read by the board (lib/sync.js), which keeps each task of
-//                                          an issue and its project item in one column
+//   sync         { field, stages }         read by the board (lib/mirror.js), which sends each task of
+//                                          an issue's column to its project item
 //   sprint       { field }                 the current iteration when the item has none
 //   storyPoints  { prefix, scale }         a `<prefix><n>` label when the issue has none
 //   story        { field, value }          an issue whose field (or issue type) is `value` is a story:
@@ -114,7 +115,17 @@ function settingsFor(folder) {
     if (existsSync(file)) files.unshift(file);
     if (norm(dir) === norm(root) || dirname(dir) === dir) break;
   }
-  return Object.assign({}, ...files.map((f) => json(readFileSync(f, "utf8"))));
+  const settings = Object.assign({}, ...files.map((f) => json(readFileSync(f, "utf8"))));
+  // A devspace names its project in .claude/devspace.config.json.
+  for (let dir = resolve(folder); !settings.project; dir = dirname(dir)) {
+    const file = join(dir, ".claude", "devspace.config.json");
+    if (existsSync(file)) {
+      const d = json(readFileSync(file, "utf8"));
+      if (d.projectNumber) settings.project = { owner: d.owner, number: d.projectNumber, scope: d.projectScope };
+    }
+    if (norm(dir) === norm(root) || dirname(dir) === dir) break;
+  }
+  return settings;
 }
 
 // ---------- GitHub ----------
