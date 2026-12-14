@@ -28,10 +28,11 @@
 //   project      { owner, number, scope }  the GitHub project ("org" or "user")
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
-//   start        { command, from, to }     the task waits in todo, and its issue in status's `to`, until
-//                                          a prompt in its session opens with `command` (/aa:mode):
-//                                          then the status field goes to `to` (from empty or `from`)
-//                                          and the task to progress (--on-prompt, a UserPromptSubmit hook)
+//   start        { on, from?, to? }        the task waits in todo until `on` starts it: a command
+//                                          (/aa:mode) a prompt in its session opens with, or the name
+//                                          of the skill that runs `board stage <id> progress`. With
+//                                          `to`, the command also sets the status field to `to` (from
+//                                          empty or `from`): --on-prompt, a UserPromptSubmit hook
 //   sprint       { field }                 the current iteration when the item has none
 //   storyPoints  { prefix, scale }         a `<prefix><n>` label when the issue has none
 //   story        { field, value }          an issue whose field (or issue type) is `value` is a story:
@@ -362,7 +363,7 @@ function onPrompt() {
     return [];
   }
   const start = settings.start;
-  if (!start || command !== start.command || !settings.project) return [];
+  if (!start?.to || command !== start.on || !settings.project) return [];
   const branch = tryGit(input.cwd, "branch", "--show-current");
   const main = worktrees(input.cwd)[0]?.path;
   if (typeof branch !== "string" || !main) return [];
@@ -495,7 +496,7 @@ function main() {
   const ops = [];
   if ((issue && open?.issue?.number !== number) || (branch && open?.branch !== branch))
     ops.push({ op: "link", id: task, ...(issue ? { issue: String(number) } : {}), ...(branch ? { branch } : {}) });
-  if (now && (!open || open.stage === "backlog")) ops.push({ op: "stage", id: task, stage: "todo", ...(settings.start ? { startOn: settings.start.command } : {}) });
+  if (now && (!open || open.stage === "backlog")) ops.push({ op: "stage", id: task, stage: "todo", ...(settings.start ? { startOn: settings.start.on } : {}) });
   if (ops.length) board(["ops", JSON.stringify(ops)]);
 
   let space = null;
