@@ -26,7 +26,7 @@ export default {
     await sim.mount(View, {});
     let bar = text();
     check(bar.includes("update-claude") && bar.includes("update-agy") && bar.includes("update-pi") && bar.includes("update-codex") && bar.includes("update-hyperframes"), "an icon per installed agent");
-    check(bar.includes("4,867 cr"), "HyperFrames' credits in the bar");
+    check(bar.includes("4,867 cr left"), "HyperFrames' credits in the bar");
     check(bar.includes("5h 37%") && bar.includes("7d 9%"), "Claude Code's limits say what is left");
     sim.snapshot("bar");
     await sim.mount(View, { card: "claude" });

@@ -32,7 +32,8 @@ const CHECK_EVERY = 3 * 60 * 60_000, LIMITS_EVERY = 10 * 60_000;
 const ICON = 22, GAP = 4, PAD = 8;
 const CARD_W = 288, CARD_H = { current: 58, available: 104, running: 144, paused: 144, failed: 134 };
 // A limit's row in the card, the gap between two, and the gap above them; in the bar, a character's width.
-const LIMIT_H = 25, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9, WHY_H = 16;
+// LIMITS_FOOT: room under the limits, whose last line would else sit on the card's edge.
+const LIMIT_H = 27, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9, WHY_H = 18, LIMITS_FOOT = 8;
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -128,8 +129,8 @@ function update(card) {
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
-// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%", "4,867 cr".
-const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr` : `${w.short} ${w.left}%`);
+// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%", "4,867 cr left".
+const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr left` : `${w.short} ${w.left}%`);
 const itemWidth = (c) => ICON + (c.quota ? Math.ceil((c.quota.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
 
 // What decides a card's height.
@@ -137,7 +138,8 @@ const limitHeight = (w) => (w.count !== undefined ? WHY_H : LIMIT_H);
 const shape = (c) => `${c.kind}+${(c.quota ?? []).map(limitHeight).join("+")}${c.why ? "+why" : ""}`;
 const cardHeight = (c) => CARD_H[c.kind]
   + (c.quota ? CARD_GAP + c.quota.reduce((sum, w) => sum + limitHeight(w), 0) + (c.quota.length - 1) * LIMIT_GAP : 0)
-  + (c.why ? CARD_GAP + WHY_H : 0);
+  + (c.why ? CARD_GAP + WHY_H : 0)
+  + (c.quota || c.why ? LIMITS_FOOT : 0);
 // A limit nearly used up warns, then alarms.
 const limitTone = (t, left, rest) => (left <= 10 ? t.blocked : left <= 25 ? t.working : rest);
 
