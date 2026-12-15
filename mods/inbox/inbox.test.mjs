@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, activeFilter,
+  toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, findFilter,
   describe, choices, arrivals, news, groups, ago, ALL,
 } from "./inbox.js";
 
@@ -98,8 +98,14 @@ test("saved filters are read defensively: bad entries are dropped, All always co
   assert.deepEqual(parseFilters("not a list"), [ALL]);
   const saved = [{ id: "f", name: "Mine", rules: [{ field: "org", op: "not", values: ["x"] }, { field: "color", op: "only", values: ["red"] }] }, { name: "no id" }, { id: "all", name: "Fake", rules: [] }];
   assert.deepEqual(parseFilters(saved), [ALL, { id: "f", name: "Mine", rules: [{ field: "org", op: "not", values: ["x"] }] }]);
-  assert.equal(activeFilter(saved, "f").name, "Mine");
-  assert.equal(activeFilter(saved, "gone"), ALL);
+});
+
+test("a filter is found by its id; a missing or unknown id means All", () => {
+  const saved = [{ id: "f", name: "Mine", rules: [] }];
+  assert.equal(findFilter(saved, "f").name, "Mine");
+  assert.equal(findFilter(saved, "gone"), ALL);
+  assert.equal(findFilter(saved, undefined), ALL);
+  assert.equal(findFilter(null, "f"), ALL);
 });
 
 test("a rule reads as a chip", () => {

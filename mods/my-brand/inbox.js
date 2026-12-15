@@ -94,7 +94,8 @@ export function parseFilters(saved) {
   return [ALL, ...good];
 }
 
-export function activeFilter(saved, id) {
+// The filter with this id among the saved ones (the active one, or the default), else All.
+export function findFilter(saved, id) {
   return parseFilters(saved).find((f) => f.id === id) ?? ALL;
 }
 

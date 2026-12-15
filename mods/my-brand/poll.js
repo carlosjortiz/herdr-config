@@ -1,10 +1,11 @@
 // Generated from mods/inbox/poll.js by scripts/sync-inbox.py: edit that file.
 // The inbox's poller: GitHub's unread notifications through gh, every X-Poll-Interval seconds (at least
-// 60), into shared "inbox.state", with a toast for each new one that passes the active filter. my-brand
-// runs it, since a work-stack child (the Inbox view) only starts once shown; the view only reads what it
-// writes, and writes "inbox.refresh" to ask for a poll now.
+// 60), into shared "inbox.state", with a toast for each new one that passes the default filter (the one
+// the Inbox opens on: browsing other filters there changes no alert). my-brand runs it, since a
+// work-stack child (the Inbox view) only starts once shown; the view only reads what it writes, and
+// writes "inbox.refresh" to ask for a poll now.
 import { exec, shared, setShared, notify, checking } from "herdr";
-import { toItem, parseResponse, nextLink, visible, activeFilter, news } from "./inbox.js";
+import { toItem, parseResponse, nextLink, visible, findFilter, news } from "./inbox.js";
 
 const FIRST = "notifications?per_page=50";
 const PAGES = 10;
@@ -64,7 +65,7 @@ export function startInbox(cx) {
       if (loop.owner !== me) return;
       setShared("inbox.state", { items: memo.items, checkedAt: Date.now(), interval: memo.interval, error });
       if (!error) {
-        const filter = activeFilter(shared("inbox.filters"), shared("inbox.active"));
+        const filter = findFilter(shared("inbox.filters"), shared("inbox.default"));
         const { toasts, seen } = news(shared("inbox.seen"), visible(memo.items, shared("inbox.read")), filter);
         for (const t of toasts) notify({ ...t, level: "info", icon: ICON, action: OPEN });
         setShared("inbox.seen", seen);

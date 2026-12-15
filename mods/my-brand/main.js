@@ -2,13 +2,14 @@
 // buttons left of the search that swap the work area: the layout's work-stack shows its "board" child
 // (the global task board, space-anchor with props { global: true }) or its "inbox" child (GitHub
 // notifications, mods/inbox), and again shows "work". The bell's badge counts the unread notifications
-// that pass the inbox's active filter. The inbox's poller runs here, since this bar always shows:
-// poll.js and inbox.js are copies made by scripts/sync-inbox.py.
+// that pass the inbox's default filter (the one it opens on), whichever filter the Inbox shows now. The
+// inbox's poller runs here, since this bar always shows: poll.js and inbox.js are copies made by
+// scripts/sync-inbox.py.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
 import { startInbox } from "./poll.js";
-import { visible, matches, activeFilter } from "./inbox.js";
+import { visible, matches, findFilter } from "./inbox.js";
 
 const WORK_STACK = "work-stack";
 
@@ -34,7 +35,7 @@ function toggleSidebar() {
 }
 
 function unread() {
-  const filter = activeFilter(shared("inbox.filters"), shared("inbox.active"));
+  const filter = findFilter(shared("inbox.filters"), shared("inbox.default"));
   return visible(shared("inbox.state")?.items ?? [], shared("inbox.read")).filter((it) => matches(filter, it)).length;
 }
 
