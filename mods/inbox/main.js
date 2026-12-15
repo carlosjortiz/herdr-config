@@ -313,10 +313,12 @@ export default class Inbox extends View {
           .child("×"))));
   }
 
-  row(t, it, now) {
+  // A row of a day's card: a line above all but the first, the last rounded as the card's corners.
+  row(t, it, now, first, last) {
     const [icon, color] = TYPE_ICON[it.type] ?? ["bell", "muted"];
     const busy = this.busy.has(it.id);
-    return h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center().border_t(1).border_color(t.border)
+    return h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center()
+      .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
       .cursor_pointer().hover((s) => s.bg(t.hover)).when(busy, (el) => el.opacity(0.5))
       .on_hover((on, cx) => {
         if (on) this.hovered = it.id;
@@ -344,12 +346,18 @@ export default class Inbox extends View {
     const empty = !d.state ? "Checking GitHub…"
       : !d.items.length ? (d.state.error ? "GitHub could not be read." : "No unread notifications.")
       : !passing.length ? "Nothing passes this filter." : "No notification matches the search.";
-    return v_flex().id("inbox-list").flex_1().min_w(0).min_h(0).rounded(10).border(1).border_color(t.border).bg(t.surface).overflow_y_scrollbar()
-      .when(!shown.length, (el) => el.child(div().p(16).text_size(12.5).text_color(t.dim).child(empty)))
-      .children(groups(shown, now).flatMap((g) => [
-        div().px(16).pt(12).pb(6).text_size(11).font_semibold().text_color(t.dim).child(g.name.toUpperCase()),
-        ...g.items.map((it) => this.row(t, it, now)),
-      ]));
+    const card = () => v_flex().flex_none().rounded(10).border(1).border_color(t.border).bg(t.surface);
+    // Each day is a card of its own, its header with how many and a Mark read for that day.
+    return v_flex().id("inbox-list").flex_1().min_w(0).min_h(0).gap(12).overflow_y_scrollbar()
+      .when(!shown.length, (el) => el.child(card().child(div().p(16).text_size(12.5).text_color(t.dim).child(empty))))
+      .children(groups(shown, now).map((g) => card().id(`inbox-day-${g.name}`)
+        .child(h_flex().px(16).pt(12).pb(6).gap(8).items_center().text_size(11)
+          .child(div().font_semibold().text_color(t.dim).child(g.name.toUpperCase()))
+          .child(div().text_color(t.dim).child(String(g.items.length)))
+          .child(div().flex_1())
+          .child(div().id(`inbox-day-read-${g.name}`).text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => this.markRead(g.items, cx, true)).child("Mark read")))
+        .children(g.items.map((it, i) => this.row(t, it, now, i === 0, i === g.items.length - 1)))));
   }
 
   render() {
