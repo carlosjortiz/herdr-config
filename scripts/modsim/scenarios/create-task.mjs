@@ -4,7 +4,7 @@
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
 // the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step;
-// from the command palette, the focused space prefilled and unlocked; a backlog task's Start ({ task }):
+// from the command palette, the focused space prefilled and unlocked; a backlog task started from its dialog ({ task }):
 // the task shown, ↵ runs --task with the agent picked, and a folder with two repos asks for the repo first.
 // Each case remounts the dialog; a failed check lands in the result's errors.
 import { ok, space, tab } from "./lib.mjs";

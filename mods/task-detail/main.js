@@ -85,10 +85,10 @@ export default class TaskDetail extends View {
         .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch))))
       .child(h_flex().gap(8).justify_end()
         .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
-        .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", false, () => {
+        .child(button("td-close", "Close", task.stage !== "backlog", close))
+        .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", true, () => {
           close();
           openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
-        })))
-        .child(button("td-close", "Close", true, close)));
+        }))));
   }
 }

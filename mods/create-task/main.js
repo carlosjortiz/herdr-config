@@ -8,7 +8,7 @@
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
 // palette (mod.open, no props), it starts where the focused space is, with nothing locked: ⌫ changes it.
-// With { task } (a backlog card's Start, as `board agents` gives the task) it starts that task instead:
+// With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
 // scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog

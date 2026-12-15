@@ -1,7 +1,6 @@
 // space-anchor: what a click on each part of a task card does. The card opens the task (its issue
 // when it has one, else the task-detail dialog); the id chip opens the dialog; the issue and pull
-// request chips open their pages; the agent's row goes to the agent; a backlog task's Start opens the
-// create-task dialog with the task. None of them does another's.
+// request chips open their pages; the agent's row goes to the agent. None of them does another's.
 import { make } from "./space-anchor.mjs";
 
 const base = make("tab");
@@ -17,7 +16,6 @@ export default {
       ["id chip", "anchor-task-1290-id"],
       ["issue chip", "anchor-task-1290-issue"],
       ["agent row", "anchor-task-1290-agent"],
-      ["Start of a backlog task", "anchor-task-1289-start"],
     ]) {
       mark(label);
       await sim.click(id);

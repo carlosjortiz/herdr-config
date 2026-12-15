@@ -1,5 +1,6 @@
 // task-detail: a paused task with an issue, a pull request, a detail of several lines and an agent.
 // The dialog shows them all; its links open their pages, "Go to" closes it and focuses the agent.
+// A backlog task has a Start button, which hands the task to the create-task dialog.
 const FOLDER = "D:\\personal\\herdr-config";
 const task = {
   id: "1290", title: "Task entity in board", detail: "First line of what to do.\nSecond line, with the context.", stage: "progress",
@@ -18,5 +19,13 @@ export default {
     await sim.click("td-issue");
     await sim.click("td-pr");
     await sim.click("td-agent");
+    // In progress it has no Start; a backlog task has one, which closes this dialog and opens create-task on it.
+    if (JSON.stringify(sim.result()).includes("td-start")) sim.errors.push("check failed: a task in progress offers Start");
+    const later = { ...task, id: "1289", stage: "backlog", pause: null, pr: null, branch: null, session: null };
+    await sim.mount(View, { task: later, agent: null, overlay: "ov2" });
+    await sim.click("td-start");
+    const opened = sim.trace.filter((e) => e.kind === "openOverlay").at(-1);
+    if (opened?.spec.mod !== "create-task" || opened.spec.props.task.id !== "1289") sim.errors.push("check failed: Start opens create-task with the task");
+    if (sim.trace.filter((e) => e.kind === "closeOverlay").length !== 2) sim.errors.push("check failed: Start closes the dialog");
   },
 };
