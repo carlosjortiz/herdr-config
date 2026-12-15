@@ -157,7 +157,7 @@ function stackNode(node, id) {
   return null;
 }
 function showWork() {
-  if (stackNode(layout(), "work-stack")?.active === "board") run("layout.select", { stack: "work-stack", child: "work" });
+  if (stackNode(layout(), "work-stack")?.active !== "work") run("layout.select", { stack: "work-stack", child: "work" });
 }
 const selectSpace = (args) => { showWork(); run("space.select", args); };
 
