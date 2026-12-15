@@ -1,0 +1,161 @@
+// node --test mods/inbox/inbox.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, activeFilter,
+  describe, choices, arrivals, news, groups, ago, ALL,
+} from "./inbox.js";
+
+const thread = (over = {}) => ({
+  id: "1",
+  unread: true,
+  reason: "mention",
+  updated_at: "2026-12-14T13:48:47Z",
+  subject: { title: "Fix it", type: "PullRequest", url: "https://api.github.com/repos/acme/tool/pulls/58" },
+  repository: { full_name: "acme/tool", owner: { login: "acme" }, html_url: "https://github.com/acme/tool" },
+  ...over,
+});
+const subject = (type, url) => thread({ subject: { title: "x", type, url } });
+
+test("a GitHub thread becomes an item with its number and web page", () => {
+  assert.deepEqual(toItem(thread()), {
+    id: "1", unread: true, reason: "mention", updatedAt: Date.parse("2026-12-14T13:48:47Z"), title: "Fix it",
+    type: "PullRequest", repo: "acme/tool", org: "acme", number: "58", url: "https://github.com/acme/tool/pull/58",
+  });
+  const issue = toItem(subject("Issue", "https://api.github.com/repos/acme/tool/issues/7"));
+  assert.equal(issue.url, "https://github.com/acme/tool/issues/7");
+  assert.equal(issue.number, "7");
+  const commit = toItem(subject("Commit", "https://api.github.com/repos/acme/tool/commits/abc"));
+  assert.equal(commit.url, "https://github.com/acme/tool/commit/abc");
+  assert.equal(commit.number, null);
+  // A check suite (subject.url null) opens the repository's Actions; a release by id, the repository.
+  const checks = toItem(subject("CheckSuite", null));
+  assert.equal(checks.url, "https://github.com/acme/tool/actions");
+  assert.equal(checks.number, null);
+  assert.equal(toItem(subject("Release", "https://api.github.com/repos/acme/tool/releases/99")).url, "https://github.com/acme/tool");
+});
+
+test("gh api -i output splits into status, lower-case headers and body, with CRLF or LF", () => {
+  const body = '[{"id":"1"}]';
+  for (const nl of ["\r\n", "\n"]) {
+    const out = ["HTTP/2.0 200 OK", "Etag: W/\"abc\"", "X-Poll-Interval: 60", "Link: <https://api.github.com/notifications?page=2>; rel=\"next\"", "", body, ""].join(nl);
+    const res = parseResponse(out);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.etag, 'W/"abc"');
+    assert.equal(res.headers["x-poll-interval"], "60");
+    assert.deepEqual(JSON.parse(res.body), [{ id: "1" }]);
+  }
+  const unchanged = parseResponse("HTTP/2.0 304 Not Modified\r\nEtag: W/\"abc\"\r\n\r\n");
+  assert.equal(unchanged.status, 304);
+  assert.equal(unchanged.body, "");
+  assert.equal(parseResponse("").status, null);
+});
+
+test("the next page comes from the Link header as a gh api path, none on the last page", () => {
+  const link = '<https://api.github.com/notifications?per_page=50&page=2>; rel="next", <https://api.github.com/notifications?per_page=50&page=4>; rel="last"';
+  assert.equal(nextLink(link), "notifications?per_page=50&page=2");
+  assert.equal(nextLink('<https://api.github.com/notifications?page=3>; rel="prev", <https://api.github.com/notifications?page=1>; rel="first"'), null);
+  assert.equal(nextLink(undefined), null);
+});
+
+test("items read here stay hidden until GitHub changes them again", () => {
+  const a = toItem(thread({ id: "a" })), b = toItem(thread({ id: "b" }));
+  assert.deepEqual(visible([a, b], { a: a.updatedAt }).map((x) => x.id), ["b"]);
+  assert.deepEqual(visible([{ ...a, updatedAt: a.updatedAt + 1 }], { a: a.updatedAt }).map((x) => x.id), ["a"]);
+  assert.deepEqual(visible([a], undefined).map((x) => x.id), ["a"]);
+});
+
+test("a filter keeps what every rule allows: only lists what may pass, not what may not", () => {
+  const item = toItem(thread());
+  assert.ok(matches(ALL, item));
+  const outsideWork = { id: "f", name: "Outside work", rules: [{ field: "org", op: "not", values: ["treew-inc"] }, { field: "reason", op: "only", values: ["mention", "author"] }] };
+  assert.ok(matches(outsideWork, item));
+  assert.ok(!matches(outsideWork, { ...item, org: "treew-inc" }));
+  assert.ok(!matches(outsideWork, { ...item, reason: "subscribed" }));
+});
+
+test("search finds a title or a repo, in any case", () => {
+  const a = { ...toItem(thread({ id: "a" })), title: "Crash on start" }, b = { ...toItem(thread({ id: "b" })), repo: "open-tools/inboxkit" };
+  assert.deepEqual(search([a, b], "crash").map((x) => x.id), ["a"]);
+  assert.deepEqual(search([a, b], "  INBOXKIT ").map((x) => x.id), ["b"]);
+  assert.deepEqual(search([a, b], "").map((x) => x.id), ["a", "b"]);
+});
+
+test("adding a value to a rule moves it out of the opposite rule and drops emptied rules", () => {
+  let f = { id: "f", name: "F", rules: [] };
+  f = addRule(f, "org", "only", "acme");
+  f = addRule(f, "org", "only", "acme");
+  f = addRule(f, "org", "only", "other");
+  assert.deepEqual(f.rules, [{ field: "org", op: "only", values: ["acme", "other"] }]);
+  f = addRule(f, "org", "not", "acme");
+  assert.deepEqual(f.rules, [{ field: "org", op: "only", values: ["other"] }, { field: "org", op: "not", values: ["acme"] }]);
+  f = removeValue(f, "org", "only", "other");
+  assert.deepEqual(f.rules, [{ field: "org", op: "not", values: ["acme"] }]);
+});
+
+test("saved filters are read defensively: bad entries are dropped, All always comes first", () => {
+  assert.deepEqual(parseFilters(null), [ALL]);
+  assert.deepEqual(parseFilters("not a list"), [ALL]);
+  const saved = [{ id: "f", name: "Mine", rules: [{ field: "org", op: "not", values: ["x"] }, { field: "color", op: "only", values: ["red"] }] }, { name: "no id" }, { id: "all", name: "Fake", rules: [] }];
+  assert.deepEqual(parseFilters(saved), [ALL, { id: "f", name: "Mine", rules: [{ field: "org", op: "not", values: ["x"] }] }]);
+  assert.equal(activeFilter(saved, "f").name, "Mine");
+  assert.equal(activeFilter(saved, "gone"), ALL);
+});
+
+test("a rule reads as a chip", () => {
+  assert.equal(describe({ field: "org", op: "not", values: ["treew-inc"] }), "org ≠ treew-inc");
+  assert.equal(describe({ field: "reason", op: "only", values: ["mention", "author"] }), "reason = mention | author");
+});
+
+test("a field's choices come most frequent first", () => {
+  const items = ["b", "a", "b", "c", "a", "b"].map((org, i) => ({ ...toItem(thread({ id: String(i) })), org }));
+  assert.deepEqual(choices(items, "org"), ["b", "a", "c"]);
+});
+
+test("arrivals are the unread items that are new or changed since the last look", () => {
+  const a = toItem(thread({ id: "a" })), b = toItem(thread({ id: "b" }));
+  const seen = { a: a.updatedAt };
+  assert.deepEqual(arrivals(seen, [a, b]).map((x) => x.id), ["b"]);
+  assert.deepEqual(arrivals(seen, [{ ...a, updatedAt: a.updatedAt + 1000 }]).map((x) => x.id), ["a"]);
+  assert.deepEqual(arrivals(seen, [{ ...b, unread: false }]), []);
+});
+
+test("a poll toasts what is new and passes the filter, one each up to three, then one for all", () => {
+  const item = (id, over = {}) => ({ ...toItem(thread({ id })), ...over });
+  const a = item("a"), b = item("b", { org: "treew-inc", repo: "treew-inc/api" });
+  const hideWork = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["treew-inc"] }] };
+
+  const first = news(undefined, [a, b], ALL);
+  assert.deepEqual(first.toasts, []);
+  assert.deepEqual(first.seen, { a: a.updatedAt, b: b.updatedAt });
+
+  const c = item("c", { title: "New one" });
+  const next = news(first.seen, [a, b, c, item("d", { org: "treew-inc" })], hideWork);
+  assert.deepEqual(next.toasts, [{ title: "acme/tool · mention", body: "New one" }]);
+
+  // Read items leave `seen`, so it never grows past what GitHub lists.
+  assert.deepEqual(news({ a: 1, gone: 2 }, [a], ALL).seen, { a: a.updatedAt });
+  // An empty first poll still counts: what comes after it is new.
+  assert.deepEqual(news({}, [item("e", { reason: "review_requested" })], ALL).toasts, [{ title: "acme/tool · review requested", body: "Fix it" }]);
+
+  const many = ["p", "q", "r", "s"].map((id) => item(id, { repo: id === "s" ? "acme/other" : "acme/tool" }));
+  assert.deepEqual(news({}, many, ALL).toasts, [{ title: "4 new notifications", body: "acme/tool, acme/other" }]);
+});
+
+test("items group into Today, Yesterday and Earlier by the local calendar, newest first", () => {
+  const noon = new Date(2026, 11, 14, 12, 0, 0).getTime();
+  const at = (id, y, m, d, h) => ({ ...toItem(thread({ id })), updatedAt: new Date(y, m, d, h).getTime() });
+  const list = [at("old", 2026, 11, 1, 9), at("late", 2026, 11, 13, 23), at("early", 2026, 11, 14, 0), at("morning", 2026, 11, 14, 9)];
+  assert.deepEqual(groups(list, noon).map((g) => [g.name, g.items.map((x) => x.id)]),
+    [["Today", ["morning", "early"]], ["Yesterday", ["late"]], ["Earlier", ["old"]]]);
+  assert.deepEqual(groups([list[0]], noon).map((g) => g.name), ["Earlier"]);
+});
+
+test("ages read as just now, minutes, hours, then days", () => {
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  assert.equal(ago(now - 30_000, now), "just now");
+  assert.equal(ago(now - 60_000, now), "1m ago");
+  assert.equal(ago(now - 3 * 3600_000, now), "3h ago");
+  assert.equal(ago(now - 26 * 3600_000, now), "1d ago");
+  assert.equal(ago(now + 5000, now), "just now");
+});

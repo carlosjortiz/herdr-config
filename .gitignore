@@ -28,6 +28,7 @@
 /mods/*
 !/mods/agent-launch/
 !/mods/create-task/
+!/mods/inbox/
 !/mods/my-changes/
 !/mods/my-diff/
 !/mods/my-files/
