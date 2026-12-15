@@ -285,7 +285,9 @@ export default class Inbox extends View {
         this.picking = on ? { id, field } : null;
         this.pickQuery = "";
         this.pickInput.set_value("");
-        if (on) this.pickInput.focus();
+        // The search takes the keyboard once the open surface draws it: focus sent to it before then
+        // lands outside the surface, which closes it.
+        if (on) cx.spawn(async (cx) => { await cx.sleep(30); if (this.picking?.id === id) this.pickInput.focus(); });
         else this.handle.focus();
         cx.notify();
       })
