@@ -139,6 +139,8 @@ function menuIcon(command, args) {
   if (command.startsWith("inbox.")) {
     if (command === "inbox.read") return "mods/inbox/check.svg";
     if (command === "inbox.delete") return "mods/my-menu/trash.svg";
+    if (command === "inbox.default") return "mods/workspace-chrome/pin.svg";
+    if (command === "inbox.up" || command === "inbox.down") return `mods/inbox/arrow-${command.slice(6)}.svg`;
     if (args?.op) return args.op === "only" ? "mods/inbox/eye.svg" : "mods/inbox/eye-off.svg";
   }
   if (FILE_ICONS[command]) return FILE_ICONS[command];
