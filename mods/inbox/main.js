@@ -59,6 +59,12 @@ export default class Inbox extends View {
     this.hovered = null;
     this.busy = new Set();
     this.bulk = false;
+    // Rows picked to mark read together (view-local); `anchor` is the last row clicked, where a
+    // Shift-click's range starts, and `order` the shown rows' ids top to bottom.
+    this.selecting = false;
+    this.selected = new Set();
+    this.anchor = null;
+    this.order = [];
     // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
     this.naming = null;
     // What the last right-click was on, and the open toolbar menu's rules by index.
@@ -160,6 +166,10 @@ export default class Inbox extends View {
   // Marks threads read on GitHub, then here: "inbox.read" hides them until GitHub's answer drops them.
   // One that fails stays, with a warning.
   markRead(list, cx, bulk = false) {
+    // Marked rows leave the selection; an emptied selection ends selecting.
+    const had = this.selected.size;
+    for (const it of list) this.selected.delete(it.id);
+    if (had && !this.selected.size) this.selecting = false;
     const todo = list.filter((it) => !this.busy.has(it.id));
     if (!todo.length) return;
     for (const it of todo) this.busy.add(it.id);
@@ -187,6 +197,39 @@ export default class Inbox extends View {
       if (failed.length) notify({ title: failed.length === 1 ? "Couldn't mark it as read" : `Couldn't mark ${failed.length} as read`, body: failed[0], level: "warning" });
       cx.notify();
     });
+  }
+
+  // A click while selecting: Shift adds the rows from the last one clicked, else it toggles this one.
+  pick(id, shift, cx) {
+    const from = this.order.indexOf(this.anchor), to = this.order.indexOf(id);
+    if (shift && from >= 0 && to >= 0) this.order.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((x) => this.selected.add(x));
+    else if (this.selected.has(id)) this.selected.delete(id);
+    else this.selected.add(id);
+    this.anchor = id;
+    this.selecting = true;
+    cx.notify();
+  }
+
+  // A day's checkbox: all of its rows, or none when all were picked.
+  pickDay(items, cx) {
+    const all = items.every((it) => this.selected.has(it.id));
+    for (const it of items) {
+      if (all) this.selected.delete(it.id);
+      else this.selected.add(it.id);
+    }
+    this.selecting = true;
+    cx.notify();
+  }
+
+  clearSelection() {
+    this.selected.clear();
+    this.selecting = false;
+    this.anchor = null;
+  }
+
+  checkbox(t, id, on) {
+    return div().id(id).size(16).flex_none().flex().items_center().justify_center().rounded(4).border(1)
+      .border_color(on ? t.accent : t.muted).when(on, (el) => el.bg(t.accent).child(svg("mods/inbox/check.svg").size(12).text_color(t.accent_foreground)));
   }
 
   // Read marks last only while GitHub's answer still holds their thread.
@@ -235,7 +278,7 @@ export default class Inbox extends View {
   }
 
   // Above the list: quick filters on the left, what to mark read on the right.
-  toolbar(t, passing, shown) {
+  toolbar(t, passing, shown, picked) {
     const button = (id, label, enabled, action) => h_flex().id(id).flex_none().h(30).px(10).gap(6).items_center().rounded(7).border(1)
       .border_color(t.border).bg(t.raised).text_size(12.5).text_color(enabled ? t.foreground : t.dim)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(action))
@@ -245,7 +288,13 @@ export default class Inbox extends View {
     return h_flex().flex_none().gap(8).items_center()
       .child(quick("org", "Org")).child(quick("repo", "Repo")).child(quick("reason", "Reason"))
       .child(div().flex_1())
-      .child(button("inbox-read-all", [this.bulk ? "Marking…" : "Mark all read"], shown.length > 0 && !this.bulk, (_e, cx) => this.markRead(shown, cx, true)));
+      .when(this.selecting, (el) => el
+        .child(div().flex_none().text_size(12.5).text_color(t.muted).child(`${picked.length} selected`))
+        .child(button("inbox-read-picked", ["Mark read"], picked.length > 0, (_e, cx) => this.markRead(picked, cx, true)))
+        .child(button("inbox-clear", ["Clear"], true, (_e, cx) => { this.clearSelection(); cx.notify(); })))
+      .when(!this.selecting, (el) => el
+        .child(button("inbox-select", ["Select"], shown.length > 0, (_e, cx) => { this.selecting = true; cx.notify(); }))
+        .child(button("inbox-read-all", [this.bulk ? "Marking…" : "Mark all read"], shown.length > 0 && !this.bulk, (_e, cx) => this.markRead(shown, cx, true))));
   }
 
   header(t, d, shown) {
@@ -317,17 +366,27 @@ export default class Inbox extends View {
   row(t, it, now, first, last) {
     const [icon, color] = TYPE_ICON[it.type] ?? ["bell", "muted"];
     const busy = this.busy.has(it.id);
+    const on = this.selected.has(it.id);
+    // While selecting, a checkbox in the dot's place; otherwise one shows on hover, and a click on it
+    // starts selecting with this row.
+    const slot = this.selecting ? this.checkbox(t, `inbox-pick-${it.id}`, on)
+      : this.hovered === it.id && !busy ? this.checkbox(t, `inbox-pick-${it.id}`, false).on_click((_e, cx) => { cx.stop_propagation(); this.pick(it.id, false, cx); })
+      : div().size(7).flex_none().rounded(4).bg(t.accent);
     return h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center()
       .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
-      .cursor_pointer().hover((s) => s.bg(t.hover)).when(busy, (el) => el.opacity(0.5))
+      .cursor_pointer().when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).when(busy, (el) => el.opacity(0.5))
       .on_hover((on, cx) => {
         if (on) this.hovered = it.id;
         else if (this.hovered === it.id) this.hovered = null;
         cx.notify();
       })
-      .on_click((_e, cx) => { cx.open_url(it.url); this.markRead([it], cx); })
+      .on_click((e, cx) => {
+        if (this.selecting) return this.pick(it.id, e?.modifiers?.shift, cx);
+        cx.open_url(it.url);
+        this.markRead([it], cx);
+      })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.rowMenu(it); })
-      .child(div().size(7).flex_none().rounded(4).bg(t.accent))
+      .child(div().size(16).flex_none().flex().items_center().justify_center().child(slot))
       .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(t[color]))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
@@ -347,11 +406,16 @@ export default class Inbox extends View {
       : !d.items.length ? (d.state.error ? "GitHub could not be read." : "No unread notifications.")
       : !passing.length ? "Nothing passes this filter." : "No notification matches the search.";
     const card = () => v_flex().flex_none().rounded(10).border(1).border_color(t.border).bg(t.surface);
-    // Each day is a card of its own, its header with how many and a Mark read for that day.
+    const days = groups(shown, now);
+    this.order = days.flatMap((g) => g.items.map((it) => it.id));
+    // Each day is a card of its own; its header: a checkbox for all its rows, the day, how many, and a
+    // Mark read for that day.
     return v_flex().id("inbox-list").flex_1().min_w(0).min_h(0).gap(12).overflow_y_scrollbar()
       .when(!shown.length, (el) => el.child(card().child(div().p(16).text_size(12.5).text_color(t.dim).child(empty))))
-      .children(groups(shown, now).map((g) => card().id(`inbox-day-${g.name}`)
-        .child(h_flex().px(16).pt(12).pb(6).gap(8).items_center().text_size(11)
+      .children(days.map((g) => card().id(`inbox-day-${g.name}`)
+        .child(h_flex().px(16).pt(12).pb(6).gap(12).items_center().text_size(11)
+          .child(this.checkbox(t, `inbox-day-pick-${g.name}`, g.items.every((it) => this.selected.has(it.id))).cursor_pointer()
+            .on_click((_e, cx) => this.pickDay(g.items, cx)))
           .child(div().font_semibold().text_color(t.dim).child(g.name.toUpperCase()))
           .child(div().text_color(t.dim).child(String(g.items.length)))
           .child(div().flex_1())
@@ -365,6 +429,10 @@ export default class Inbox extends View {
     const d = this.data();
     const passing = d.items.filter((it) => matches(d.active, it));
     const shown = search(passing, this.query);
+    // Picked rows no longer shown (read, filtered out) leave the selection.
+    const ids = new Set(shown.map((it) => it.id));
+    for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
+    const picked = shown.filter((it) => this.selected.has(it.id));
     const hint = (key, text) => h_flex().flex_none().gap(5).items_center().child(kbd(t, key)).child(text);
     return v_flex().id("inbox").size_full().p(26).gap(16).bg(t.background)
       .track_focus(this.handle)
@@ -372,6 +440,7 @@ export default class Inbox extends View {
         if (e.key !== "escape") return;
         if (this.naming) { this.naming = null; this.handle.focus(); }
         else if (this.typing) { this.typing = false; this.handle.focus(); }
+        else if (this.selecting) this.clearSelection();
         else backToWork();
         cx.stop_propagation();
         cx.notify();
@@ -381,9 +450,12 @@ export default class Inbox extends View {
       .child(h_flex().flex_1().min_h(0).w_full().gap(16).items_stretch()
         .child(this.filters(t, d))
         .child(v_flex().flex_1().min_w(0).min_h(0).gap(12)
-          .child(this.toolbar(t, passing, shown))
+          .child(this.toolbar(t, passing, shown, picked))
           .child(this.list(t, d, passing, shown))))
       .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
-        .child(hint("Esc", "back to work")).child(hint("Click", "open in the browser")).child(hint("Right-click", "filter by it")));
+        .child(hint("Esc", this.selecting ? "clear the selection" : "back to work"))
+        .child(hint("Click", this.selecting ? "select" : "open in the browser"))
+        .when(this.selecting, (el) => el.child(hint("Shift-click", "select a range")))
+        .child(hint("Right-click", "filter by it")));
   }
 }
