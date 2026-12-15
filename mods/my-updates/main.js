@@ -2,9 +2,10 @@
 // Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get, and the download as it goes.
-// A click starts that agent's update, each on its own. One started here that fails turns its icon's
-// dot red and says why in the card, until its "Got it" is pressed or a click tries again, which
-// goes on from what it had downloaded. An update that failed any other way says nothing.
+// The card's Update button starts that agent's update, each on its own; a click on an icon does
+// nothing. One started here that fails turns its icon's dot red and says why in the card, until its
+// "Got it" is pressed or "Try again" is, which goes on from what it had downloaded. An update that
+// failed any other way says nothing.
 //
 // updater.mjs does the work, run by node: `check` here every three hours, and `update <id>` in a
 // terminal of its own (update-<id>), since a download outlasts exec's ten minutes. It writes
@@ -20,7 +21,7 @@ const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { available: 124, running: 142, failed: 164 };
+const CARD_W = 288, CARD_H = { available: 140, running: 142, failed: 168 };
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -169,8 +170,13 @@ export default class Updates extends View {
       .child(div().h_full().rounded(2).bg(tone).w(known ? Math.round((track * c.percent) / 100) : 0)
         .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
-    const hint = running ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready")
-      : failed ? c.error : "Click its icon to update";
+    const hint = running ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
+    // The card is a window: a press on a button must not drag it.
+    const button = (id, label, primary, action) => h_flex().id(id).flex_1().h(28).gap(6).items_center().justify_center().rounded(7).border(1)
+      .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised).text_size(12).font_medium()
+      .text_color(primary ? t.accent_foreground : t.foreground).cursor_pointer().hover((s) => (primary ? s.opacity(0.88) : s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).children(label);
+    const get = (label) => button("updates-go", [svg("mods/my-updates/download.svg").size(12).flex_none(), label], true, () => update(c));
     // A press here must not drag the card, which is a window.
     return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -195,15 +201,10 @@ export default class Updates extends View {
         .child(h_flex().gap(8).items_center().text_size(11.5)
           .child(div().flex_1().min_w(0).truncate().text_color(failed ? t.muted : t.dim).child(hint))
           .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))))
-      .when(!running, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
-        .child(svg("mods/my-updates/download.svg").size(12).flex_none())
-        .child(div().flex_1().min_w(0).truncate().child(failed ? "Click its icon to try again" : hint))
+      .when(!running, (el) => el.child(h_flex().gap(8).items_center()
         // Seen: the agent goes back to a plain update to get.
-        .when(failed, (el) => el.child(div().id("updates-seen").flex_none().h(24).px(10).flex().items_center().rounded(6).border(1)
-          .border_color(t.border).bg(t.raised).text_size(11.5).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(() => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job }))
-          .child("Got it")))));
+        .when(failed, (el) => el.child(button("updates-seen", ["Got it"], false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job }))))
+        .child(get(failed ? "Try again" : "Update"))));
   }
 
   render() {
@@ -224,14 +225,12 @@ export default class Updates extends View {
       const running = c.kind === "running", failed = c.kind === "failed";
       const fill = running && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
       return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
-        .when(running, (el) => el.bg(t.accent + "1f"))
-        .when(!running, (el) => el.cursor_pointer()).hover((s) => s.bg(t.hover))
+        .when(running, (el) => el.bg(t.accent + "1f")).hover((s) => s.bg(t.hover))
         .on_hover((on, cx) => {
           memo.hovered = on ? c.id : memo.hovered === c.id ? null : memo.hovered;
           if (on) openCard(c, index, list.length);
           else leave(c.id, cx);
         })
-        .on_click(() => update(c))
         .child(mark(c, 14, t.foreground))
         // An icon here already says there is an update: only one that failed gets a dot.
         .when(failed, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)))
