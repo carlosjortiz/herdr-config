@@ -1,9 +1,12 @@
 // The sidebar's top bar: Herdr's brand bar (workspace-chrome's, which Herdr ships and rewrites) with a
 // button left of the search that swaps the work area for the global task board: the layout's
 // work-stack shows its "board" child (space-anchor with props { global: true }), and again shows "work".
+// The GitHub inbox's poller runs here, since this bar always shows: poll.js and inbox.js are copies made
+// by scripts/sync-inbox.py.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
+import { startInbox } from "./poll.js";
 
 const WORK_STACK = "work-stack";
 
@@ -29,6 +32,10 @@ function toggleSidebar() {
 }
 
 export default class Brand extends View {
+  init(_props, cx) {
+    startInbox(cx);
+  }
+
   button(id, label, action, tip, on = false) {
     const t = theme();
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
