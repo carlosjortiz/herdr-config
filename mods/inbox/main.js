@@ -70,6 +70,10 @@ export default class Inbox extends View {
     // What the last right-click was on.
     this.target = null;
     this.filterId = null;
+    // Quick filters: rules narrowing the active view for now, not saved; they go when the view changes.
+    // A view's own rules are fixed: shown, never edited here.
+    this.quick = { rules: [] };
+    this.quickView = null;
     // The open value picker: { id: "add" or a chip's, field }, and the text that narrows its values.
     this.picking = null;
     this.pickQuery = "";
@@ -110,7 +114,8 @@ export default class Inbox extends View {
     const filters = parseFilters(shared("inbox.filters"));
     const active = filters.find((f) => f.id === shared("inbox.active")) ?? ALL;
     const def = (filters.find((f) => f.id === shared("inbox.default")) ?? ALL).id;
-    return { state, filters, active, def, items: visible(state?.items ?? [], shared("inbox.read")) };
+    const items = visible(state?.items ?? [], shared("inbox.read"));
+    return { state, filters, active, def, items, base: items.filter((it) => matches(active, it)) };
   }
 
   command(c, cx) {
@@ -119,7 +124,7 @@ export default class Inbox extends View {
     // was chosen), except for Rename, whose name field takes it.
     if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
-    else if (rule && this.target) this.addToActive({ field: rule[1], op: rule[2], value: this.target[rule[1]] }, rule[3](this.target), cx);
+    else if (rule && this.target) this.editQuick((f) => addRule(f, rule[1], rule[2], this.target[rule[1]]), cx);
     else if (c === "rename" && this.filterId) {
       const f = saved().find((x) => x.id === this.filterId);
       if (f) this.startNaming({ id: f.id }, f.name, cx);
@@ -131,20 +136,16 @@ export default class Inbox extends View {
     else if ((c === "up" || c === "down") && this.filterId) saveFilters(move(saved(), this.filterId, c === "up" ? -1 : 1));
   }
 
-  addToActive(rule, label, cx) {
-    this.editActive((f) => addRule(f, rule.field, rule.op, rule.value), rule, label, cx);
+  editQuick(edit, cx) {
+    this.quick = edit(this.quick);
+    cx.notify();
   }
 
-  // The active filter changed by `edit`. All has no rules: there `rule` starts a new filter, named in place.
-  editActive(edit, rule, label, cx) {
-    const active = this.data().active;
-    if (active.id === ALL.id) {
-      if (!rule) return;
-      this.picking = null;
-      return this.startNaming({ rule }, label, cx);
-    }
-    saveFilters(saved().map((f) => (f.id === active.id ? edit(f) : f)));
-    cx.notify();
+  // Save as view: a new view whose rules are the active one's plus the quick filters, named in place.
+  saveAsView(d, cx) {
+    let rules = { rules: d.active.rules };
+    for (const r of this.quick.rules) for (const v of r.values) rules = addRule(rules, r.field, r.op, v);
+    this.startNaming({ rules: rules.rules }, "New view", cx);
   }
 
   startNaming(target, value, cx) {
@@ -167,9 +168,10 @@ export default class Inbox extends View {
     if (name && n.id) saveFilters(saved().map((f) => (f.id === n.id ? { ...f, name } : f)));
     else if (name) {
       const id = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      const made = { id, name, rules: [] };
-      saveFilters([...saved(), n.rule ? addRule(made, n.rule.field, n.rule.op, n.rule.value) : made]);
+      saveFilters([...saved(), { id, name, rules: n.rules ?? [] }]);
       setShared("inbox.active", id);
+      if (n.rules) this.quick = { rules: [] };
+      this.quickView = id;
     }
     cx.notify();
   }
@@ -295,8 +297,8 @@ export default class Inbox extends View {
     const field = this.picking.field;
     const label = (v) => (field === "reason" ? reasonLabel(v) : v);
     const q = this.pickQuery.trim().toLowerCase();
-    const values = pickValues(d.items, d.active, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
-    const has = (op, v) => d.active.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
+    const values = pickValues(d.base, this.quick, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
+    const has = (op, v) => this.quick.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
     const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
       .text_color(f === field ? t.foreground : t.muted).when(f === field, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => {
@@ -314,7 +316,7 @@ export default class Inbox extends View {
       return h_flex().id(`inbox-pick-${op}-${field}-${v}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6).border(1)
         .border_color(on ? color : t.border).when(on, (el) => el.bg(color)).cursor_pointer().hover((s) => s.border_color(color))
         .tooltip(on ? `${name} (on)` : name)
-        .on_click((_e, cx) => this.editActive((f) => toggleValue(f, field, op, v), { field, op, value: v }, name, cx))
+        .on_click((_e, cx) => this.editQuick((f) => toggleValue(f, field, op, v), cx))
         .child(svg(`mods/inbox/${op === "only" ? "check" : "minus"}.svg`).size(12).text_color(on ? t.background : t.muted));
     };
     const head = (text) => h_flex().w(26).flex_none().justify_center().child(text);
@@ -334,8 +336,19 @@ export default class Inbox extends View {
           .child(toggle(v, "only")).child(toggle(v, "not")))));
   }
 
-  // A rule of the active filter as a chip: its field; is / is not, which a click turns over; its values,
-  // which open the picker on that field; × takes the rule out.
+  // A rule of the active view: fixed, so a plain chip with a lock and no controls.
+  ruleChip(t, d, r) {
+    const values = r.values.map((v) => (r.field === "reason" ? reasonLabel(v) : v)).join(", ");
+    return h_flex().id(`inbox-rule-${r.field}-${r.op}`).flex_none().h(28).px(9).gap(6).items_center().rounded(7).border(1)
+      .border_color(t.border).text_size(12.5).tooltip(`${d.active.name}'s rule: always applies here`)
+      .child(svg("mods/inbox/lock.svg").size(11).flex_none().text_color(t.dim))
+      .child(div().text_color(t.muted).child(FIELD_NAME[r.field] ?? r.field))
+      .child(div().text_color(r.op === "only" ? t.accent : t.ansi3).child(r.op === "only" ? "is" : "is not"))
+      .child(div().max_w(260).truncate().text_color(t.foreground).child(values));
+  }
+
+  // A quick filter as a chip: its field; is / is not, which a click turns over; its values, which open
+  // the picker on that field; × takes it out.
   chip(t, d, r) {
     const only = r.op === "only";
     const key = `${r.field}-${r.op}`;
@@ -346,16 +359,17 @@ export default class Inbox extends View {
       .bg(t.raised).text_size(12.5).overflow_hidden()
       .child(div().px(9).text_color(t.muted).child(FIELD_NAME[r.field] ?? r.field))
       .child(seg(`inbox-chip-op-${key}`).text_color(only ? t.accent : t.ansi3).tooltip(only ? "Turn into is not" : "Turn into is")
-        .on_click((_e, cx) => this.editActive((f) => flipRule(f, r.field, r.op), null, "", cx))
+        .on_click((_e, cx) => this.editQuick((f) => flipRule(f, r.field, r.op), cx))
         .child(only ? "is" : "is not"))
       .child(this.picker(t, d, `chip-${key}`, r.field, seg(`inbox-chip-values-${key}`).text_color(t.foreground)
         .child(div().max_w(260).truncate().child(values))))
       .child(seg(`inbox-chip-x-${key}`).px(8).text_color(t.dim).tooltip("Remove this rule")
-        .on_click((_e, cx) => this.editActive((f) => dropRule(f, r.field, r.op), null, "", cx))
+        .on_click((_e, cx) => this.editQuick((f) => dropRule(f, r.field, r.op), cx))
         .child("×"));
   }
 
-  // Above the list: the active filter's rules as chips and + Filter on the left, what to mark read on the right.
+  // Above the list: the view's fixed rules, then the quick filters, + Filter and Save as view; what to mark
+  // read on the right.
   toolbar(t, d, shown, picked) {
     const button = (id, label, enabled, action) => h_flex().id(id).flex_none().h(30).px(10).gap(6).items_center().rounded(7).border(1)
       .border_color(t.border).bg(t.raised).text_size(12.5).text_color(enabled ? t.foreground : t.dim)
@@ -364,11 +378,17 @@ export default class Inbox extends View {
     const add = h_flex().id("inbox-filter-add").flex_none().h(28).px(10).gap(6).items_center().rounded(7).border(1).border_dashed()
       .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .child("+ Filter");
-    const used = new Set(d.active.rules.map((r) => r.field));
+    const used = new Set(this.quick.rules.map((r) => r.field));
+    const quick = this.quick.rules.length > 0;
     return h_flex().flex_none().gap(8).items_center()
       .child(h_flex().flex_1().min_w(0).gap(8).items_center().flex_wrap()
-        .children(d.active.rules.map((r) => this.chip(t, d, r)))
-        .child(this.picker(t, d, "add", ["org", "repo", "reason"].find((f) => !used.has(f)) ?? "org", add)))
+        .children(d.active.rules.map((r) => this.ruleChip(t, d, r)))
+        .when(d.active.rules.length > 0, (el) => el.child(div().w(1).h(20).mx(2).flex_none().bg(t.border)))
+        .children(this.quick.rules.map((r) => this.chip(t, d, r)))
+        .child(this.picker(t, d, "add", ["org", "repo", "reason"].find((f) => !used.has(f)) ?? "org", add))
+        .when(quick, (el) => el.child(h_flex().id("inbox-save-view").flex_none().h(28).px(8).items_center().rounded(7)
+          .text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("A new view with these rules").on_click((_e, cx) => this.saveAsView(d, cx)).child("Save as view"))))
       .when(picked.length > 0, (el) => el
         .child(div().flex_none().text_size(12.5).text_color(t.muted).child(`${picked.length} selected`))
         .child(button("inbox-read-picked", [svg("mods/inbox/check.svg").size(13).text_color(t.accent), "Mark read"], true, (_e, cx) => this.markRead(picked, cx, true))))
@@ -412,12 +432,12 @@ export default class Inbox extends View {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => matches(f, it)).length)));
     };
     return v_flex().id("inbox-filters").w(220).flex_none().gap(4)
-      .child(div().px(10).pb(6).text_size(11).font_semibold().text_color(t.dim).child("FILTERS"))
+      .child(div().px(10).pb(6).text_size(11).font_semibold().text_color(t.dim).child("VIEWS"))
       .children(d.filters.map(row))
       .when(Boolean(this.naming) && !this.naming.id, (el) => el.child(this.nameField(t)))
       .child(h_flex().id("inbox-new-filter").h(32).mt(4).flex_none().px(10).items_center().rounded(7).border(1).border_dashed()
         .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.startNaming({}, "New filter", cx)).child("+ New filter"));
+        .on_click((_e, cx) => this.startNaming({}, "New view", cx)).child("+ New view"));
   }
 
   // A row of a day's card: a line above all but the first, the last rounded as the card's corners.
@@ -487,7 +507,12 @@ export default class Inbox extends View {
   render() {
     const t = theme();
     const d = this.data();
-    const passing = d.items.filter((it) => matches(d.active, it));
+    if (this.quickView !== d.active.id) {
+      this.quickView = d.active.id;
+      this.quick = { rules: [] };
+      this.picking = null;
+    }
+    const passing = d.base.filter((it) => matches(this.quick, it));
     const shown = search(passing, this.query);
     // Picked rows no longer shown (read, filtered out) leave the selection.
     const ids = new Set(shown.map((it) => it.id));
