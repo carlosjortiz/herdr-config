@@ -1,13 +1,13 @@
-// The status bar: Herdr's workspace-status, which Herdr ships and rewrites, cut in two. The layout's
-// status row holds this mod twice: the machine, branch and agents on the left, and with props
-// { part: "hint" } the palette hint, in a block that takes the width of its text. The installed
-// agents (my-updates) end the row, right of the hint.
+// The status bar: Herdr's workspace-status, which Herdr ships and rewrites, cut in two so the
+// installed agents (my-updates) stand between its halves. The layout's status row holds this mod
+// twice: the machine, branch and agents on the left, in a block as wide as what it says, and with
+// props { part: "hint" } the palette hint at the right end, in a block that takes the width of its text.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, props, layout } from "herdr";
 
-const HINT = "status-hint";
+const HINT = "status-hint", INFO = "status-info";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -88,10 +88,15 @@ export default class WorkspaceStatus extends View {
     const list = agents();
     const needs = list.filter(a => a.status === "blocked").length;
     const label = (icon, text) => h_flex().gap(6).items_center().child(svg(`mods/workspace-chrome/${icon}.svg`).size(13)).child(text);
-    return bar().px(14).gap(16).overflow_hidden()
+    // The block takes the width of what it says, so the agents' block starts right after it.
+    return bar().overflow_hidden().child(h_flex().id("status-info-text").flex_none().h_full().pl(14).pr(8).gap(16).items_center().whitespace_nowrap()
+      .on_size_change((size) => {
+        const width = Math.ceil(size.width);
+        if (find(layout(), INFO)?.size?.px !== width) run("layout.resize", { id: INFO, px: width });
+      })
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
-        .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))));
+        .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`)))));
   }
 }

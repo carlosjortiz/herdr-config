@@ -7,6 +7,7 @@
 // hyperframes.svg is the project's favicon (github.com/heygen-com/hyperframes, Apache-2.0).
 export const AGENTS = [
   { id: "claude", name: "Claude Code", icon: "icons/claude.svg", resume: true },
+  { id: "codex", name: "Codex", icon: "icons/codex.svg", pkg: "@openai/codex" },
   { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg", resume: true },
   { id: "pi", name: "Pi", icon: "icons/pi.svg", tint: true, pkg: "@earendil-works/pi-coding-agent" },
   { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },

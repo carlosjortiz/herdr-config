@@ -1,5 +1,5 @@
-// The agents, at the right end of the status bar: one icon per installed coding agent (Claude Code,
-// Antigravity, Pi, HyperFrames), with a dot when it has a newer version to get, and beside it what is
+// The agents, in the status bar after its machine, branch and agent count: one icon per installed
+// coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer version to get, and beside it what is
 // left of its plan's limits when the agent tells them (Claude Code: the 5-hour and the weekly one).
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get and the download as it goes, and
@@ -23,7 +23,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
 import { AGENTS, cards, rows, until, megabytes } from "./versions.js";
 
-const BLOCK = "updates", STATUS = "status";
+const STATUS = "status";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
@@ -119,7 +119,6 @@ function update(card) {
 // In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%".
 const limitText = (w) => `${w.short} ${w.left}%`;
 const itemWidth = (c) => ICON + (c.quota ? Math.ceil((c.quota.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
-const blockWidth = (list) => (list.length ? 2 * PAD + list.reduce((sum, c) => sum + itemWidth(c), 0) + (list.length - 1) * GAP : 0);
 
 // What decides a card's height.
 const shape = (c) => `${c.kind}+${c.quota?.length ?? 0}`;
@@ -148,21 +147,19 @@ function leave(id, cx) {
   });
 }
 
-// Float the card of the agent at `index` of `list`: over the work area, centered on its place in the
-// bar as far as the window lets it, its foot on the status bar. The agents end the bar on the right.
+// Float an agent's card over the work area, centered on `at` (the middle of its place in the bar, in
+// window px, from the pointer's move over it) as far as the window lets it, its foot on the status bar.
 // Window sizes are window px, the layout's and a mod's are script px.
-function openCard(card, index, list) {
+function openCard(card, at) {
   if (memo.card?.id === card.id && memo.card.shape === shape(card)) return;
   closeCard();
   let view;
   try { view = globalThis.window.viewport_size(); } catch { return; }
   const zoom = settings().zoom ?? 1, height = cardHeight(card);
   const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
-  const before = list.slice(0, index).reduce((sum, c) => sum + itemWidth(c) + GAP, 0);
-  const center = wide - blockWidth(list) + PAD + before + itemWidth(card) / 2;
-  const x = Math.max(8, Math.min(wide - CARD_W - 8, center - CARD_W / 2));
+  const x = Math.max(8, Math.min(wide - CARD_W - 8, at / zoom - CARD_W / 2));
   const y = view.height / zoom - bar - height - 6;
-  memo.card = { id: card.id, shape: shape(card), overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
+  memo.card = { id: card.id, shape: shape(card), at, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
 }
 
 // An agent's mark: in its own colors, or a one-color glyph in `color`.
@@ -265,13 +262,11 @@ export default class Updates extends View {
     const pending = shared("updates.pending") ?? {}, state = shared("updates.state") ?? {};
     const stale = Object.keys(pending).filter((id) => Date.now() - pending[id] > 20_000 || ["downloading", "installing"].includes(state.jobs?.[id]?.state) && (state.jobs[id].at ?? 0) > pending[id]);
     if (stale.length) setShared("updates.pending", Object.fromEntries(Object.entries(pending).filter(([id]) => !stale.includes(id))));
-    const width = blockWidth(list);
-    if ((find(layout(), BLOCK)?.size?.px ?? 0) !== width) run("layout.resize", { id: BLOCK, px: width });
     // The card open follows its agent: gone with it, and opened again when its state, so its height, changes.
     const open = memo.card ? list.findIndex((c) => c.id === memo.card.id) : -1;
     if (memo.card && open < 0) closeCard();
-    else if (memo.card && shape(list[open]) !== memo.card.shape) openCard(list[open], open, list);
-    const icon = (c, index) => {
+    else if (memo.card && shape(list[open]) !== memo.card.shape) openCard(list[open], memo.card.at);
+    const icon = (c) => {
       const running = c.kind === "running", failed = c.kind === "failed", paused = c.kind === "paused";
       const fill = (running || paused) && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
       const dot = failed ? t.blocked : c.kind === "available" ? t.accent : null;
@@ -279,9 +274,10 @@ export default class Updates extends View {
         .when(running, (el) => el.bg(t.accent + "1f")).hover((s) => s.bg(t.hover))
         .on_hover((on, cx) => {
           memo.hovered = on ? c.id : memo.hovered === c.id ? null : memo.hovered;
-          if (on) openCard(c, index, list);
-          else leave(c.id, cx);
+          if (!on) leave(c.id, cx);
         })
+        // The move says where the icon is in the window, which the card is placed by.
+        .on_mouse_move((e) => openCard(c, e.position.x - e.local_position.x + e.bounds.width / 2))
         .child(div().relative().size(ICON).flex_none().flex().items_center().justify_center()
           .child(mark(c, 14, t.foreground))
           // A dot says there is an update to get; red, that the one started here failed.
@@ -292,7 +288,7 @@ export default class Updates extends View {
           .children(c.quota.flatMap((w, i) => [...(i ? [div().flex_none().child("·")] : []),
             div().flex_none().text_color(limitTone(t, w.left, t.muted)).child(limitText(w))]))));
     };
-    return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().justify_end().overflow_hidden()
+    return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().overflow_hidden()
       .children(list.map(icon));
   }
 }

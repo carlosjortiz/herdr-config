@@ -42,8 +42,8 @@ closes, and its buttons float the panel over the board instead.
 | | `space-anchor` | A space's first tab: its task board by stage, its agents with no task, and a search over closed sessions to resume. With `{ global: true }`, the board of every workspace |
 | | `session-loader` | Shows a new tab at once while its program starts |
 | | `inbox` | GitHub notifications with saved views |
-| | `my-status` | The status bar, in two blocks: machine, branch and agents on the left; the palette hint on the right, before the installed agents |
-| | `my-updates` | At the right end of the status bar: an icon per installed coding agent (Claude Code, Antigravity, Pi, HyperFrames), with a dot when it has a newer version and, for Claude Code, what is left of the plan's 5-hour and weekly limits (from the input `~/.claude/statusline.sh` keeps in `data/my-updates/claude-statusline.json`). Hover floats a card with the versions, the download's progress and each limit's reset; its button updates that agent. `updater.mjs` does the work and resumes a download that stopped |
+| | `my-status` | The status bar, in two blocks: machine, branch and agents on the left, as wide as what it says; the palette hint at the right end |
+| | `my-updates` | In the status bar, after the agent count: an icon per installed coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer version and, for Claude Code, what is left of the plan's 5-hour and weekly limits (from the input `~/.claude/statusline.sh` keeps in `data/my-updates/claude-statusline.json`). Hover floats a card with the versions, the download's progress and each limit's reset; its button updates that agent. `updater.mjs` does the work and resumes a download that stopped |
 | Side panel | `my-files` | File browser of the focused pane's folder |
 | | `my-changes` | Uncommitted changes, the session's commits, the branch against its remote |
 | Windows | `my-diff` | A file's changes side by side, with hunks to stage or revert |
