@@ -115,11 +115,11 @@ export function describe(rule) {
 
 export const reasonLabel = (reason) => String(reason ?? "").replace(/_/g, " ");
 
-// A field's values among the items, most frequent first.
+// A field's values among the items as [value, count], most frequent first.
 export function choices(items, field) {
   const counts = new Map();
   for (const it of items) if (it[field]) counts.set(it[field], (counts.get(it[field]) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([value]) => value);
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
 // Unread items GitHub changed since `seen` ({ id: updatedAt }) last recorded them.

@@ -12,6 +12,8 @@ import { ALL, visible, matches, search, addRule, removeValue, parseFilters, find
 const WORK_STACK = "work-stack";
 // my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
 const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
+// A toolbar menu lists this many values at most.
+const QUICK = 8;
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
 const TYPE_ICON = { PullRequest: ["pr", "ansi2"], Issue: ["issue", "accent"], CheckSuite: ["checks", "muted"] };
@@ -59,10 +61,10 @@ export default class Inbox extends View {
     this.bulk = false;
     // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
     this.naming = null;
-    // What the last right-click was on, and the "+ Add rule" menu's rules by index.
+    // What the last right-click was on, and the open toolbar menu's rules by index.
     this.target = null;
     this.filterId = null;
-    this.adds = [];
+    this.quick = [];
     this.shownAt = null;
     this.input = InputState.new({ placeholder: "Title or repo" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
@@ -103,13 +105,13 @@ export default class Inbox extends View {
 
   command(c, cx) {
     const rule = ROW_RULES.flat().find(([name]) => name === c);
-    const add = /^add-(\d+)$/.exec(c);
+    const quick = /^quick-(\d+)$/.exec(c);
     // A menu took the keyboard: it comes back here when the menu closes (my-menu sends "focus" when nothing
     // was chosen), except for Rename, whose name field takes it.
     if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
     else if (rule && this.target) this.addToActive({ field: rule[1], op: rule[2], value: this.target[rule[1]] }, rule[3](this.target), cx);
-    else if (add && this.adds[+add[1]]) this.addToActive(this.adds[+add[1]].rule, this.adds[+add[1]].label, cx);
+    else if (quick && this.quick[+quick[1]]) this.addToActive(this.quick[+quick[1]].rule, this.quick[+quick[1]].label, cx);
     else if (c === "rename" && this.filterId) {
       const f = saved().find((x) => x.id === this.filterId);
       if (f) this.startNaming({ id: f.id }, f.name, cx);
@@ -219,20 +221,31 @@ export default class Inbox extends View {
     menu([[["Mark as read", "inbox.read", {}]], ...ROW_RULES.map((g) => g.map(([c, , op, label]) => [label(it), `inbox.${c}`, { op }]))], 320);
   }
 
-  // Only and Hide for the two commonest orgs, repos and reasons among what the filter shows; Only is left
-  // out when there's one value, as it would change nothing.
-  addMenu(d) {
-    const base = d.items.filter((it) => matches(d.active, it));
-    this.adds = [];
-    const list = ["org", "repo", "reason"].map((field) => {
-      const values = choices(base, field);
-      return values.slice(0, 2).flatMap((value) => (values.length > 1 ? ["only", "not"] : ["not"]).map((op) => {
-        const label = `${op === "only" ? "Only" : "Hide"} ${field} ${field === "reason" ? reasonLabel(value) : value}`;
-        this.adds.push({ rule: { field, op, value }, label });
-        return [label, `inbox.add-${this.adds.length - 1}`, { op }];
-      }));
-    });
-    if (this.adds.length) menu(list, 340);
+  // A toolbar menu: Only, then Hide, for the field's commonest values among what the active filter passes,
+  // each with its count. A pick adds the rule to the active filter, as the row menu's do.
+  quickMenu(passing, field) {
+    const values = choices(passing, field).slice(0, QUICK);
+    if (!values.length) return;
+    this.quick = [];
+    menu(["only", "not"].map((op) => values.map(([value, n]) => {
+      const label = `${op === "only" ? "Only" : "Hide"} ${field === "reason" ? reasonLabel(value) : value}`;
+      this.quick.push({ rule: { field, op, value }, label });
+      return [`${label} (${n})`, `inbox.quick-${this.quick.length - 1}`, { op }];
+    })), 340);
+  }
+
+  // Above the list: quick filters on the left, what to mark read on the right.
+  toolbar(t, passing, shown) {
+    const button = (id, label, enabled, action) => h_flex().id(id).flex_none().h(30).px(10).gap(6).items_center().rounded(7).border(1)
+      .border_color(t.border).bg(t.raised).text_size(12.5).text_color(enabled ? t.foreground : t.dim)
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(action))
+      .children(label);
+    const quick = (field, name) => button(`inbox-quick-${field}`, [name, svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.dim)],
+      passing.length > 0, () => this.quickMenu(passing, field));
+    return h_flex().flex_none().gap(8).items_center()
+      .child(quick("org", "Org")).child(quick("repo", "Repo")).child(quick("reason", "Reason"))
+      .child(div().flex_1())
+      .child(button("inbox-read-all", [this.bulk ? "Marking…" : "Mark all read"], shown.length > 0 && !this.bulk, (_e, cx) => this.markRead(shown, cx, true)));
   }
 
   header(t, d, shown) {
@@ -249,10 +262,6 @@ export default class Inbox extends View {
         .border_color(this.typing ? t.accent : t.input).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-      .child(h_flex().id("inbox-read-all").flex_none().h(30).px(10).items_center().rounded(7).border(1).border_color(t.border).bg(t.raised)
-        .text_size(12.5).text_color(shown.length && !this.bulk ? t.foreground : t.dim)
-        .when(shown.length > 0 && !this.bulk, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.markRead(shown, cx, true)))
-        .child(this.bulk ? "Marking…" : "Mark all read"))
       .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.dim).child(kbd(t, "Esc")).child("back to work"));
   }
 
@@ -285,9 +294,7 @@ export default class Inbox extends View {
       .child(v_flex().mt(18).p(12).gap(8).rounded(8).border(1).border_color(t.border)
         .child(div().truncate().text_size(11).font_semibold().text_color(t.dim).child(`RULES · ${f.name.toUpperCase()}`))
         .when(!f.rules.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Shows every unread notification.")))
-        .children(f.rules.map((r) => this.chip(t, f, r)))
-        .child(div().id("inbox-add-rule").text_size(12).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
-          .on_click(() => this.addMenu(d)).child("+ Add rule")));
+        .children(f.rules.map((r) => this.chip(t, f, r))));
   }
 
   // A rule as a chip: its field, = or ≠, and each value with a × that takes it out.
@@ -365,7 +372,9 @@ export default class Inbox extends View {
       // Stretched, so the list fills the height rather than being centered at its content's.
       .child(h_flex().flex_1().min_h(0).w_full().gap(16).items_stretch()
         .child(this.filters(t, d))
-        .child(this.list(t, d, passing, shown)))
+        .child(v_flex().flex_1().min_w(0).min_h(0).gap(12)
+          .child(this.toolbar(t, passing, shown))
+          .child(this.list(t, d, passing, shown))))
       .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
         .child(hint("Esc", "back to work")).child(hint("Click", "open in the browser")).child(hint("Right-click", "filter by it")));
   }

@@ -124,9 +124,9 @@ test("a rule reads as a chip", () => {
   assert.equal(describe({ field: "reason", op: "only", values: ["mention", "author"] }), "reason = mention | author");
 });
 
-test("a field's choices come most frequent first", () => {
+test("a field's choices come most frequent first, with how many items have each", () => {
   const items = ["b", "a", "b", "c", "a", "b"].map((org, i) => ({ ...toItem(thread({ id: String(i) })), org }));
-  assert.deepEqual(choices(items, "org"), ["b", "a", "c"]);
+  assert.deepEqual(choices(items, "org"), [["b", 3], ["a", 2], ["c", 1]]);
 });
 
 test("arrivals are the unread items that are new or changed since the last look", () => {
