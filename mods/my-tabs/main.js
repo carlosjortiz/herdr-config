@@ -110,6 +110,11 @@ export default class Tabs extends View {
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
+    // A choice of a panel the layout no longer has (Tasks, once) is no choice: the panel is closed.
+    const known = (find(layout(), "panel-body")?.children ?? []).map((c) => c.id);
+    const gone = known.length ? Object.keys(this.panels).filter((id) => this.panels[id] && !known.includes(this.panels[id])) : [];
+    for (const id of gone) this.panels[id] = null;
+    if (gone.length) localStorage.setItem("panels", JSON.stringify(this.panels));
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.recent = new RecentTabs();
     this.syncing = {}; // repository -> its pull or push from the chips: { action }, { action, error, seen }

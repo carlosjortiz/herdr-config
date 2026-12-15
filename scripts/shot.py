@@ -19,11 +19,29 @@ def herdr(*args):
     return subprocess.run(["herdr-app", *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
 
-def chosen_panel(space):
+def find(node, node_id):
+    if node.get("id") == node_id:
+        return node
+    for child in node.get("children", []):
+        found = find(child, node_id)
+        if found:
+            return found
+    return None
+
+
+def layout_panels(layout):
+    """The side panels the layout has: the children of its panel-body stack."""
+    tree = json.loads((HOME / "layouts" / f"{layout}.json").read_text(encoding="utf-8"))
+    return [child["id"] for child in (find(tree, "panel-body") or {}).get("children", [])]
+
+
+def chosen_panel(space, known):
+    """The panel the person has open in the space. One the layout no longer has counts as closed."""
     store = json.loads((HOME / "data/my-tabs/store.json").read_text(encoding="utf-8"))
     panels = store.get("panels")
     panels = json.loads(panels) if isinstance(panels, str) else panels or {}
-    return panels.get(space)
+    panel = panels.get(space)
+    return panel if panel in known else None
 
 
 def show(panel):
@@ -42,8 +60,11 @@ def main():
     parser.add_argument("--wait", type=float, default=2)
     args = parser.parse_args()
 
-    space = json.loads(herdr("status"))["space"]
-    before = chosen_panel(space)
+    status = json.loads(herdr("status"))
+    known = layout_panels(status["layout"])
+    if args.panel != "-" and args.panel not in known:
+        parser.error(f"no panel \"{args.panel}\" in the {status['layout']} layout: {', '.join(known)}")
+    before = chosen_panel(status["space"], known)
     switch = args.panel != "-" and args.panel != before
     try:
         if switch:
