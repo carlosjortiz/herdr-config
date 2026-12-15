@@ -99,6 +99,16 @@ export function findFilter(saved, id) {
   return parseFilters(saved).find((f) => f.id === id) ?? ALL;
 }
 
+// The saved filters with one moved `delta` places; past either end, or unknown, the list as it was.
+export function move(filters, id, delta) {
+  const from = filters.findIndex((f) => f.id === id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= filters.length) return filters;
+  const out = [...filters];
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
 // A rule as a chip says it: `org ≠ treew-inc`, `reason = mention | author`.
 export function describe(rule) {
   return `${rule.field} ${rule.op === "only" ? "=" : "≠"} ${rule.values.join(" | ")}`;

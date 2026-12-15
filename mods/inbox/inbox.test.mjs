@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, findFilter,
-  describe, choices, arrivals, news, groups, ago, ALL,
+  move, describe, choices, arrivals, news, groups, ago, ALL,
 } from "./inbox.js";
 
 const thread = (over = {}) => ({
@@ -106,6 +106,17 @@ test("a filter is found by its id; a missing or unknown id means All", () => {
   assert.equal(findFilter(saved, "gone"), ALL);
   assert.equal(findFilter(saved, undefined), ALL);
   assert.equal(findFilter(null, "f"), ALL);
+});
+
+test("a saved filter moves one place up or down; at an end, or unknown, nothing changes", () => {
+  const list = ["a", "b", "c"].map((id) => ({ id, name: id.toUpperCase(), rules: [] }));
+  const ids = (l) => l.map((f) => f.id);
+  assert.deepEqual(ids(move(list, "b", -1)), ["b", "a", "c"]);
+  assert.deepEqual(ids(move(list, "b", 1)), ["a", "c", "b"]);
+  assert.deepEqual(ids(move(list, "a", -1)), ["a", "b", "c"]);
+  assert.deepEqual(ids(move(list, "c", 1)), ["a", "b", "c"]);
+  assert.deepEqual(ids(move(list, "x", 1)), ["a", "b", "c"]);
+  assert.deepEqual(ids(list), ["a", "b", "c"]);
 });
 
 test("a rule reads as a chip", () => {
