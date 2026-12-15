@@ -451,7 +451,9 @@ export default class Inbox extends View {
   }
 
   nameField(t) {
+    // A press anywhere else ends the naming, as Enter does: it keeps the name typed.
     return h_flex().id("inbox-naming").h(34).flex_none().px(2).items_center()
+      .on_mouse_down_out((_e, cx) => this.finishNaming(cx))
       .child(Input.new(this.naming.input).flex_1().h(28).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background)
         .text_size(13).text_color(t.foreground));
   }
