@@ -74,12 +74,15 @@ export function megabytes(bytes) {
 }
 
 // What the bar shows of each agent: [{ id, name, icon, tint, kind, from, to, size, percent, downloaded,
-// total, phase, error }], only those with something to say. kind: "running" (its update is on:
+// total, phase, error, job }], only those with something to say. kind: "running" (its update is on:
 // `phase` downloading or installing), "failed" (its last update ended badly and there is still one
 // to get) or "available". `status` and `jobs` are the updater's files; `live` the names of the
 // terminals running now, since a job whose terminal is gone (a reboot, a closed Herdr) stopped
 // without saying so.
-export function cards(status, jobs, live, now) {
+// A failure shows only for an update the person started from the bar (`bar` in its job), and until
+// they say they saw it: `seen` is { id: the `at` of the job acknowledged }, and `job` on a failed
+// card is that `at`. Any other update that failed just leaves its agent "available".
+export function cards(status, jobs, live, now, seen = {}) {
   const out = [];
   for (const agent of AGENTS) {
     const at = status?.agents?.[agent.id], job = jobs?.[agent.id];
@@ -89,8 +92,8 @@ export function cards(status, jobs, live, now) {
     if (!running && !available) continue;
     const base = { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
     if (running) out.push({ ...base, kind: "running", from: job.from ?? base.from, to: job.to ?? base.to, phase: job.state, percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });
-    else if (on) out.push({ ...base, kind: "failed", error: "It stopped before it finished" });
-    else if (job?.state === "failed") out.push({ ...base, kind: "failed", error: job.error || "It failed" });
+    else if ((on || job?.state === "failed") && job.bar && seen?.[agent.id] !== job.at)
+      out.push({ ...base, kind: "failed", job: job.at, error: on ? "It stopped before it finished" : job.error || "It failed" });
     else out.push({ ...base, kind: "available" });
   }
   return out;

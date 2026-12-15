@@ -3,6 +3,7 @@
 //
 //   node updater.mjs check           what is installed and what could be: writes status.json, prints it
 //   node updater.mjs update <id>     download and install one agent (claude, agy, pi, hyperframes)
+//                                    --bar: started by a click in the status bar, which then shows a failure
 //
 // Nothing here updates by itself: `check` only reads versions, and each agent's own auto-update is
 // off (see D:\personal\scripts\agents-daily-update, the script this replaces).
@@ -10,7 +11,7 @@
 // Files, in ~/.config/herdr-app/data/my-updates:
 //   status.json    { checkedAt, agents: { <id>: { installed, latest, size, error } } }
 //   job-<id>.json  the update of one agent: { state: "downloading" | "installing" | "done" | "failed",
-//                  from, to, downloaded, total, percent, error, at }
+//                  from, to, downloaded, total, percent, error, bar, at }
 // and a line per step in ~/.claude/logs/agents-update.log.
 //
 // Claude Code and Antigravity are one big binary each (~300 MB). Their own updaters give a download
@@ -169,7 +170,7 @@ async function download(url, part, { size, algorithm, sum }, onBytes) {
     // A whole file with the wrong sum can't be gone on from.
     if (size && sizeOf(part) >= size) rmSync(part, { force: true });
   }
-  throw new Error("the download did not finish; the next try goes on from where it stopped");
+  throw new Error("The download didn't finish");
 }
 
 // Parts of versions that are no longer the one to get.
@@ -236,12 +237,12 @@ async function installPackage(agent, offer, job) {
   throw new Error(short(last) || "pnpm add failed");
 }
 
-async function update(id) {
+async function update(id, bar) {
   const agent = AGENTS.find((a) => a.id === id);
   if (!agent) throw new Error(`no agent "${id}": ${AGENTS.map((a) => a.id).join(", ")}`);
   const source = SOURCES[id], file = join(DATA, `job-${id}.json`);
   const from = installed(source.bin);
-  let state = { state: "downloading", from, to: null, downloaded: 0, total: null, percent: null, at: Date.now() };
+  let state = { state: "downloading", from, to: null, downloaded: 0, total: null, percent: null, ...(bar ? { bar: true } : {}), at: Date.now() };
   // At most one write a second while bytes arrive, and never a percent that goes back.
   let wrote = 0;
   const save = (change, now = false) => {
@@ -286,7 +287,7 @@ async function update(id) {
 
 const [command, id] = process.argv.slice(2);
 if (command === "check") console.log(JSON.stringify(await check(), null, 2));
-else if (command === "update" && id) await update(id);
+else if (command === "update" && id) await update(id, process.argv.includes("--bar"));
 else {
   console.error("updater: check | update <claude|agy|pi|hyperframes>");
   process.exit(2);

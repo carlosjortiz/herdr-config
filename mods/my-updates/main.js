@@ -2,8 +2,9 @@
 // Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get, and the download as it goes.
-// A click starts that agent's update, each on its own; a click on one that failed tries again and
-// goes on from what it had downloaded.
+// A click starts that agent's update, each on its own. One started here that fails turns its icon's
+// dot red and says why in the card, until its "Got it" is pressed or a click tries again, which
+// goes on from what it had downloaded. An update that failed any other way says nothing.
 //
 // updater.mjs does the work, run by node: `check` here every three hours, and `update <id>` in a
 // terminal of its own (update-<id>), since a download outlasts exec's ten minutes. It writes
@@ -19,11 +20,14 @@ const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { available: 124, running: 142, failed: 156 };
+const CARD_W = 288, CARD_H = { available: 124, running: 142, failed: 164 };
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
-const memo = globalThis[Symbol.for("herdr.my-updates.v1")] ??= { owner: null, card: null, checking: false, was: {} };
+// `over`: the pointer is on the card, which then stays though it left the icon.
+const memo = globalThis[Symbol.for("herdr.my-updates.v1")] ??= { owner: null, card: null, checking: false, was: {}, over: false };
+// The card closes this long after the pointer leaves its icon, time enough to reach the card.
+const LINGER = 280;
 
 const data = () => `${appHome()}/data/my-updates`;
 const updater = () => `${appHome()}/mods/my-updates/updater.mjs`;
@@ -58,7 +62,7 @@ function tell(jobs) {
   for (const agent of AGENTS) {
     const job = jobs[agent.id], was = memo.was[agent.id];
     memo.was[agent.id] = job?.state ?? null;
-    if (was !== "downloading" && was !== "installing") continue;
+    if ((was !== "downloading" && was !== "installing") || !job?.bar) continue;
     if (job?.state === "done") notify({ title: `${agent.name} updated`, body: `${job.from} → ${job.to}`, level: "success" });
     else if (job?.state === "failed") notify({ title: `${agent.name} didn't update`, body: job.error || "It failed", level: "error" });
   }
@@ -90,14 +94,14 @@ function start(cx) {
 function shown() {
   const state = shared("updates.state") ?? {}, now = Date.now();
   const pending = shared("updates.pending") ?? {};
-  return cards(state.status, state.jobs, state.live ?? [], now).map((c) =>
+  return cards(state.status, state.jobs, state.live ?? [], now, shared("updates.seen") ?? {}).map((c) =>
     c.kind !== "running" && now - (pending[c.id] ?? 0) < 20_000 ? { ...c, kind: "running", phase: "starting", percent: null, downloaded: 0, total: c.size } : c);
 }
 
 function update(card) {
   if (card.kind === "running") return;
   setShared("updates.pending", { ...(shared("updates.pending") ?? {}), [card.id]: Date.now() });
-  hc(["run", "--bg", "--no-parent", "--no-notify", "--rm", "--name", `update-${card.id}`, "node", updater(), "update", card.id])
+  hc(["run", "--bg", "--no-parent", "--no-notify", "--rm", "--name", `update-${card.id}`, "node", updater(), "update", card.id, "--bar"])
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
@@ -106,6 +110,14 @@ const blockWidth = (count) => (count ? 2 * PAD + count * ICON + (count - 1) * GA
 function closeCard() {
   if (memo.card) closeOverlay(memo.card.overlay);
   memo.card = null;
+  memo.over = false;
+}
+
+// The pointer left the icon or the card: close unless it is on the other by then.
+function leave(id, cx) {
+  cx.timer.after(LINGER, () => {
+    if (memo.card?.id === id && !memo.over && memo.hovered !== id) closeCard();
+  });
 }
 
 // Float the card of the icon at `index` of `count`: over the work area, centered on its icon as far
@@ -138,6 +150,7 @@ const SAYS = {
 export default class Updates extends View {
   init(_props, cx) {
     if (props()?.card) return;
+    memo.hovered = null;
     closeCard();
     start(cx);
   }
@@ -158,7 +171,13 @@ export default class Updates extends View {
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
     const hint = running ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready")
       : failed ? c.error : "Click its icon to update";
+    // A press here must not drag the card, which is a window.
     return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_hover((on, cx) => {
+        memo.over = on;
+        if (!on) leave(c.id, cx);
+      })
       .child(h_flex().gap(10).items_center()
         .child(h_flex().size(28).flex_none().items_center().justify_center().rounded(7).bg(t.background).border(1).border_color(t.border)
           .child(mark(c, 16, t.foreground)))
@@ -178,7 +197,13 @@ export default class Updates extends View {
           .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))))
       .when(!running, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
         .child(svg("mods/my-updates/download.svg").size(12).flex_none())
-        .child(failed ? "Click its icon to try again" : hint)));
+        .child(div().flex_1().min_w(0).truncate().child(failed ? "Click its icon to try again" : hint))
+        // Seen: the agent goes back to a plain update to get.
+        .when(failed, (el) => el.child(div().id("updates-seen").flex_none().h(24).px(10).flex().items_center().rounded(6).border(1)
+          .border_color(t.border).bg(t.raised).text_size(11.5).text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click(() => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job }))
+          .child("Got it")))));
   }
 
   render() {
@@ -201,7 +226,11 @@ export default class Updates extends View {
       return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
         .when(running, (el) => el.bg(t.accent + "1f"))
         .when(!running, (el) => el.cursor_pointer()).hover((s) => s.bg(t.hover))
-        .on_hover((on) => (on ? openCard(c, index, list.length) : memo.card?.id === c.id && closeCard()))
+        .on_hover((on, cx) => {
+          memo.hovered = on ? c.id : memo.hovered === c.id ? null : memo.hovered;
+          if (on) openCard(c, index, list.length);
+          else leave(c.id, cx);
+        })
         .on_click(() => update(c))
         .child(mark(c, 14, t.foreground))
         // An icon here already says there is an update: only one that failed gets a dot.

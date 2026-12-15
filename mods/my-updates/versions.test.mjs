@@ -65,20 +65,30 @@ test("the bar shows an agent with an update to get, one updating, and one that f
   const now = 1_000_000;
   const jobs = {
     claude: { state: "downloading", from: "2.1.346", to: "2.1.348", downloaded: 100, total: 400, percent: 25, at: now - 60_000 },
-    agy: { state: "failed", error: "sha mismatch", at: now - 60_000 },
+    agy: { state: "failed", bar: true, error: "sha mismatch", at: now - 60_000 },
     pi: { state: "failed", error: "old", at: now - 60_000 },
   };
   const got = cards(status, jobs, ["update-claude"], now);
   assert.deepEqual(got.map((c) => [c.id, c.kind]), [["claude", "running"], ["agy", "failed"], ["hyperframes", "available"]]);
   assert.deepEqual([got[0].phase, got[0].percent, got[0].total], ["downloading", 25, 400]);
-  assert.equal(got[1].error, "sha mismatch");
+  assert.deepEqual([got[1].error, got[1].job], ["sha mismatch", now - 60_000]);
   assert.deepEqual([got[2].from, got[2].to], ["0.10.28", "0.10.44"]);
 });
 
 test("an update whose terminal is gone stopped, unless it only just started", () => {
   const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348" } } };
-  const job = (at) => ({ claude: { state: "downloading", at } });
+  const job = (at) => ({ claude: { state: "downloading", bar: true, at } });
   assert.equal(cards(status, job(0), [], 60_000)[0].kind, "failed");
   assert.equal(cards(status, job(55_000), [], 60_000)[0].kind, "running");
   assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "done" } }, [], 0), []);
+});
+
+test("a failure shows only for an update started from the bar, until it is acknowledged", () => {
+  const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348" } } };
+  const kind = (job, seen) => cards(status, { claude: job }, [], 100_000, seen)[0].kind;
+  assert.equal(kind({ state: "failed", error: "x", at: 5 }), "available");
+  assert.equal(kind({ state: "downloading", at: 5 }), "available");
+  assert.equal(kind({ state: "failed", bar: true, error: "x", at: 5 }), "failed");
+  assert.equal(kind({ state: "failed", bar: true, error: "x", at: 5 }, { claude: 5 }), "available");
+  assert.equal(kind({ state: "failed", bar: true, error: "x", at: 9 }, { claude: 5 }), "failed");
 });
