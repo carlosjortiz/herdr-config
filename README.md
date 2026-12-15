@@ -35,7 +35,7 @@ closes, and its buttons float the panel over the board instead.
 | --- | --- | --- |
 | Sidebar | `my-brand` | Top bar: search, and the buttons that open the global task board and the inbox. Runs the inbox poller |
 | | `my-spaces` | Workspaces and their spaces, with worktrees and subspaces under their parent |
-| | `my-agents` | Agents or shells, grouped or by priority |
+| | `my-agents` | Agents or shells, grouped or by priority; later marks and done ones survive a restart |
 | | `my-footer` | Settings and Add machine |
 | Work area | `my-tabs` | The tab bar, the side panel's buttons, pull and push chips |
 | | `my-pane` | A pane's header |
