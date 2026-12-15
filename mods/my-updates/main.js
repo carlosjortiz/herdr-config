@@ -10,7 +10,7 @@
 // data/my-updates/status.json and job-<id>.json; a loop here reads them into shared "updates.state"
 // for the bar and the card, which is this same mod opened with props { card: <id> }.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
 import { AGENTS, cards, megabytes } from "./versions.js";
@@ -124,6 +124,9 @@ function openCard(card, index, count) {
   memo.card = { id: card.id, kind: card.kind, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
 }
 
+// An agent's mark: in its own colors, or a one-color glyph in `color`.
+const mark = (c, size, color) => (c.tint ? svg(c.icon).size(size).flex_none().text_color(color) : image(c.icon).w(size).h(size).flex_none());
+
 const SAYS = {
   available: "Update available",
   starting: "Starting…",
@@ -158,7 +161,7 @@ export default class Updates extends View {
     return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
       .child(h_flex().gap(10).items_center()
         .child(h_flex().size(28).flex_none().items_center().justify_center().rounded(7).bg(t.background).border(1).border_color(t.border)
-          .child(svg(c.icon).size(15).text_color(t.foreground)))
+          .child(mark(c, 16, t.foreground)))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(c.name))
           .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
@@ -196,11 +199,11 @@ export default class Updates extends View {
       const running = c.kind === "running", failed = c.kind === "failed";
       const fill = running && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
       return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
-        .text_color(running ? t.accent : t.muted).when(running, (el) => el.bg(t.accent + "1f"))
-        .when(!running, (el) => el.cursor_pointer()).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .when(running, (el) => el.bg(t.accent + "1f"))
+        .when(!running, (el) => el.cursor_pointer()).hover((s) => s.bg(t.hover))
         .on_hover((on) => (on ? openCard(c, index, list.length) : memo.card?.id === c.id && closeCard()))
         .on_click(() => update(c))
-        .child(svg(c.icon).size(13))
+        .child(mark(c, 14, t.foreground))
         .when(!running, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(failed ? t.blocked : t.accent)))
         .when(running, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(t.accent + "40")
           .child(div().h_full().rounded(1).bg(t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));

@@ -1,11 +1,13 @@
 // What the updater (updater.mjs, run by node) and the mod both need: the agents, comparing versions,
 // and reading a download's progress. No imports, so both can load it.
 
-// The coding agents the status bar watches, in the order their icons show.
+// The coding agents the status bar watches, in the order their icons show. Each icon is the agent's
+// own mark in its own colors; `tint` marks a one-color glyph, drawn in the theme's text color
+// (Pi's is white). hyperframes.svg is the project's favicon (github.com/heygen-com/hyperframes, Apache-2.0).
 export const AGENTS = [
   { id: "claude", name: "Claude Code", icon: "icons/claude.svg" },
   { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg" },
-  { id: "pi", name: "Pi", icon: "icons/pi.svg", pkg: "@earendil-works/pi-coding-agent" },
+  { id: "pi", name: "Pi", icon: "icons/pi.svg", tint: true, pkg: "@earendil-works/pi-coding-agent" },
   { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
 ];
 
@@ -71,7 +73,7 @@ export function megabytes(bytes) {
   return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-// What the bar shows of each agent: [{ id, name, icon, kind, from, to, size, percent, downloaded,
+// What the bar shows of each agent: [{ id, name, icon, tint, kind, from, to, size, percent, downloaded,
 // total, phase, error }], only those with something to say. kind: "running" (its update is on:
 // `phase` downloading or installing), "failed" (its last update ended badly and there is still one
 // to get) or "available". `status` and `jobs` are the updater's files; `live` the names of the
@@ -85,7 +87,7 @@ export function cards(status, jobs, live, now) {
     const running = on && (live.includes(`update-${agent.id}`) || now - (job.at ?? 0) < 15_000);
     const available = newer(at?.latest, at?.installed);
     if (!running && !available) continue;
-    const base = { id: agent.id, name: agent.name, icon: agent.icon, from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
+    const base = { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
     if (running) out.push({ ...base, kind: "running", from: job.from ?? base.from, to: job.to ?? base.to, phase: job.state, percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });
     else if (on) out.push({ ...base, kind: "failed", error: "It stopped before it finished" });
     else if (job?.state === "failed") out.push({ ...base, kind: "failed", error: job.error || "It failed" });
