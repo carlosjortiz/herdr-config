@@ -1,12 +1,14 @@
-// The sidebar's top bar: Herdr's brand bar (workspace-chrome's, which Herdr ships and rewrites) with a
-// button left of the search that swaps the work area for the global task board: the layout's
-// work-stack shows its "board" child (space-anchor with props { global: true }), and again shows "work".
-// The GitHub inbox's poller runs here, since this bar always shows: poll.js and inbox.js are copies made
-// by scripts/sync-inbox.py.
+// The sidebar's top bar: Herdr's brand bar (workspace-chrome's, which Herdr ships and rewrites) with two
+// buttons left of the search that swap the work area: the layout's work-stack shows its "board" child
+// (the global task board, space-anchor with props { global: true }) or its "inbox" child (GitHub
+// notifications, mods/inbox), and again shows "work". The bell's badge counts the unread notifications
+// that pass the inbox's active filter. The inbox's poller runs here, since this bar always shows:
+// poll.js and inbox.js are copies made by scripts/sync-inbox.py.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
 import { startInbox } from "./poll.js";
+import { visible, matches, activeFilter } from "./inbox.js";
 
 const WORK_STACK = "work-stack";
 
@@ -31,6 +33,11 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
+function unread() {
+  const filter = activeFilter(shared("inbox.filters"), shared("inbox.active"));
+  return visible(shared("inbox.state")?.items ?? [], shared("inbox.read")).filter((it) => matches(filter, it)).length;
+}
+
 export default class Brand extends View {
   init(_props, cx) {
     startInbox(cx);
@@ -47,12 +54,19 @@ export default class Brand extends View {
   render() {
     const t = theme();
     const collapsed = narrow();
-    const board = find(layout(), WORK_STACK)?.active === "board";
+    const shown = find(layout(), WORK_STACK)?.active;
+    const board = shown === "board", inbox = shown === "inbox";
+    const count = unread();
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, (el) => el.pl(76))
       .when(!collapsed, (el) => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, (el) => el.child(this.button("board", svg("mods/my-brand/board.svg").size(15),
         () => run("layout.select", { stack: WORK_STACK, child: board ? "work" : "board" }), board ? "Back to work (Esc)" : "All tasks", board)))
+      .when(!collapsed, (el) => el.child(this.button("inbox", svg("mods/inbox/bell.svg").size(15),
+        () => run("layout.select", { stack: WORK_STACK, child: inbox ? "work" : "inbox" }), inbox ? "Back to work (Esc)" : "Inbox", inbox)
+        .relative()
+        .when(count > 0, (b) => b.child(h_flex().absolute().top(-3).right(-5).h(15).min_w(15).px(3).items_center().justify_center()
+          .rounded(8).bg(t.accent).text_color(t.accent_foreground).text_size(10).font_semibold().child(count > 99 ? "99+" : String(count))))))
       .when(!collapsed, (el) => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }), "Search")))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), (el) => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar, "Sidebar")));
