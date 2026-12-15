@@ -60,8 +60,8 @@ export default class Inbox extends View {
     this.busy = new Set();
     this.bulk = false;
     // Rows picked to mark read together (view-local); `anchor` is the last row clicked, where a
-    // Shift-click's range starts, and `order` the shown rows' ids top to bottom.
-    this.selecting = false;
+    // Shift-click's range starts, and `order` the shown rows' ids top to bottom. Selecting lasts while
+    // a row is picked: with none left, the view is back to normal.
     this.selected = new Set();
     this.anchor = null;
     this.order = [];
@@ -166,10 +166,8 @@ export default class Inbox extends View {
   // Marks threads read on GitHub, then here: "inbox.read" hides them until GitHub's answer drops them.
   // One that fails stays, with a warning.
   markRead(list, cx, bulk = false) {
-    // Marked rows leave the selection; an emptied selection ends selecting.
-    const had = this.selected.size;
+    // Marked rows leave the selection.
     for (const it of list) this.selected.delete(it.id);
-    if (had && !this.selected.size) this.selecting = false;
     const todo = list.filter((it) => !this.busy.has(it.id));
     if (!todo.length) return;
     for (const it of todo) this.busy.add(it.id);
@@ -199,6 +197,10 @@ export default class Inbox extends View {
     });
   }
 
+  get selecting() {
+    return this.selected.size > 0;
+  }
+
   // A click while selecting: Shift adds the rows from the last one clicked, else it toggles this one.
   pick(id, shift, cx) {
     const from = this.order.indexOf(this.anchor), to = this.order.indexOf(id);
@@ -206,7 +208,6 @@ export default class Inbox extends View {
     else if (this.selected.has(id)) this.selected.delete(id);
     else this.selected.add(id);
     this.anchor = id;
-    this.selecting = true;
     cx.notify();
   }
 
@@ -217,13 +218,11 @@ export default class Inbox extends View {
       if (all) this.selected.delete(it.id);
       else this.selected.add(it.id);
     }
-    this.selecting = true;
     cx.notify();
   }
 
   clearSelection() {
     this.selected.clear();
-    this.selecting = false;
     this.anchor = null;
   }
 
@@ -288,12 +287,10 @@ export default class Inbox extends View {
     return h_flex().flex_none().gap(8).items_center()
       .child(quick("org", "Org")).child(quick("repo", "Repo")).child(quick("reason", "Reason"))
       .child(div().flex_1())
-      .when(this.selecting, (el) => el
+      .when(picked.length > 0, (el) => el
         .child(div().flex_none().text_size(12.5).text_color(t.muted).child(`${picked.length} selected`))
-        .child(button("inbox-read-picked", ["Mark read"], picked.length > 0, (_e, cx) => this.markRead(picked, cx, true)))
-        .child(button("inbox-clear", ["Clear"], true, (_e, cx) => { this.clearSelection(); cx.notify(); })))
-      .when(!this.selecting, (el) => el
-        .child(button("inbox-select", ["Select"], shown.length > 0, (_e, cx) => { this.selecting = true; cx.notify(); }))
+        .child(button("inbox-read-picked", [svg("mods/inbox/check.svg").size(13).text_color(t.accent), "Mark read"], true, (_e, cx) => this.markRead(picked, cx, true))))
+      .when(!picked.length, (el) => el
         .child(button("inbox-read-all", [this.bulk ? "Marking…" : "Mark all read"], shown.length > 0 && !this.bulk, (_e, cx) => this.markRead(shown, cx, true))));
   }
 
@@ -367,8 +364,8 @@ export default class Inbox extends View {
     const [icon, color] = TYPE_ICON[it.type] ?? ["bell", "muted"];
     const busy = this.busy.has(it.id);
     const on = this.selected.has(it.id);
-    // While selecting, a checkbox in the dot's place; otherwise one shows on hover, and a click on it
-    // starts selecting with this row.
+    // While a row is picked, a checkbox in every dot's place; otherwise one shows on hover, and a click
+    // on it picks this row.
     const slot = this.selecting ? this.checkbox(t, `inbox-pick-${it.id}`, on)
       : this.hovered === it.id && !busy ? this.checkbox(t, `inbox-pick-${it.id}`, false).on_click((_e, cx) => { cx.stop_propagation(); this.pick(it.id, false, cx); })
       : div().size(7).flex_none().rounded(4).bg(t.accent);
@@ -394,9 +391,11 @@ export default class Inbox extends View {
       .child(div().flex_none().px(7).py(2).rounded(10).bg(t.raised).text_size(11).text_color(t[REASON_COLOR[it.reason] ?? "muted"]).child(reasonLabel(it.reason)))
       .child(this.hovered === it.id && !busy
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
-          .hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("Mark as read")
+          .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
+          // The icon takes its own color: a hover style's text color doesn't reach an svg.
+          .on_hover((on, cx) => { this.hoveredCheck = on ? it.id : null; cx.notify(); })
           .on_click((_e, cx) => { cx.stop_propagation(); this.markRead([it], cx); })
-          .child(svg("mods/inbox/check.svg").size(14))
+          .child(svg("mods/inbox/check.svg").size(14).text_color(this.hoveredCheck === it.id ? t.accent : t.dim))
         : div().size(28).flex_none());
   }
 
