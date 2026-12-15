@@ -1,0 +1,349 @@
+// The GitHub inbox: the person's unread notifications, shown by the layout's work-stack in place of the
+// work area (my-brand's bell), as the global task board is. Saved filters on the left can hide as well as
+// keep, which GitHub's own can't; the list groups by day. my-brand's poller (poll.js) fills shared
+// "inbox.state"; this view owns the filters, the active one, and what was read here ("inbox.read").
+// Esc, or focusing any pane, brings the work area back.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { theme, run, shared, setShared, layout, focused, exec, notify, openOverlay, nextCommand, checking } from "herdr";
+import { ALL, visible, matches, search, addRule, removeValue, parseFilters, describe, reasonLabel, choices, groups, ago } from "./inbox.js";
+
+const WORK_STACK = "work-stack";
+// my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
+const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
+// Marking many read runs this many gh calls at a time.
+const WAVE = 6;
+const TYPE_ICON = { PullRequest: ["pr", "ansi2"], Issue: ["issue", "accent"], CheckSuite: ["checks", "muted"] };
+const REASON_COLOR = { mention: "ansi3", team_mention: "ansi3", review_requested: "accent", author: "ansi2", comment: "ansi5", assign: "ansi6" };
+// The row menu's filter items, by group: [command, field, op, label].
+const ROW_RULES = [
+  [["only-org", "org", "only", (it) => `Only ${it.org}`], ["hide-org", "org", "not", (it) => `Hide ${it.org}`], ["hide-repo", "repo", "not", (it) => `Hide ${it.repo}`]],
+  [["only-reason", "reason", "only", (it) => `Only reason ${reasonLabel(it.reason)}`], ["hide-reason", "reason", "not", (it) => `Hide reason ${reasonLabel(it.reason)}`]],
+];
+
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+const inboxShown = () => findNode(layout(), WORK_STACK)?.active === "inbox";
+const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
+const saved = () => parseFilters(shared("inbox.filters")).slice(1);
+const saveFilters = (list) => setShared("inbox.filters", list);
+const short = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 140) ?? "";
+
+// Groups of my-menu items; the first item of each group after the first draws a line above it. Its
+// inbox.* items come back through nextCommand, without the row or filter: the copy remembers that.
+function menu(list, width) {
+  const shown = list.filter((g) => g.length);
+  const items = shown.flatMap((g, at) => g.map((it, i) => (at && !i ? [...it, true] : it)));
+  openOverlay({ mod: "my-menu", kind: "popup", width, height: MENU_PAD + items.length * MENU_ROW + (shown.length - 1) * MENU_LINE, props: { tab: "list", items } });
+}
+
+function kbd(t, label) {
+  return h_flex().flex_none().h(18).min_w(18).px(5).items_center().justify_center().rounded(4).border(1)
+    .border_color(t.border).bg(t.background).text_size(10.5).font_medium().text_color(t.muted).child(label);
+}
+
+export default class Inbox extends View {
+  init(_props, cx) {
+    this.handle = cx.focus_handle();
+    this.query = "";
+    this.typing = false;
+    this.hovered = null;
+    this.busy = new Set();
+    this.bulk = false;
+    // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
+    this.naming = null;
+    // What the last right-click was on, and the "+ Add rule" menu's rules by index.
+    this.target = null;
+    this.filterId = null;
+    this.adds = [];
+    this.shownAt = null;
+    this.input = InputState.new({ placeholder: "Title or repo" });
+    this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
+    this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    if (checking()) return;
+    // Shown: take the keyboard (Esc goes back) and note where the focus is; going to another space,
+    // tab or pane while it shows brings the work area back (as space-anchor's global board does).
+    const focusAt = () => { const f = focused(); return `${f?.space ?? ""}|${f?.tab ?? ""}|${f?.pane ?? ""}`; };
+    cx.timer.every(300, () => {
+      this.pruneRead();
+      const shown = inboxShown();
+      if (shown && this.shownAt === null) {
+        this.shownAt = focusAt();
+        cx.timer.after(0, () => this.handle.focus());
+      } else if (!shown) this.shownAt = null;
+      else if (focusAt() !== this.shownAt) backToWork();
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        this.command(c, cx);
+        cx.notify();
+      }
+    });
+  }
+
+  data() {
+    const state = shared("inbox.state");
+    const filters = parseFilters(shared("inbox.filters"));
+    const active = filters.find((f) => f.id === shared("inbox.active")) ?? ALL;
+    return { state, filters, active, items: visible(state?.items ?? [], shared("inbox.read")) };
+  }
+
+  command(c, cx) {
+    const rule = ROW_RULES.flat().find(([name]) => name === c);
+    const add = /^add-(\d+)$/.exec(c);
+    if (c === "read" && this.target) this.markRead([this.target], cx);
+    else if (rule && this.target) this.addToActive({ field: rule[1], op: rule[2], value: this.target[rule[1]] }, rule[3](this.target), cx);
+    else if (add && this.adds[+add[1]]) this.addToActive(this.adds[+add[1]].rule, this.adds[+add[1]].label, cx);
+    else if (c === "rename" && this.filterId) {
+      const f = saved().find((x) => x.id === this.filterId);
+      if (f) this.startNaming({ id: f.id }, f.name, cx);
+    } else if (c === "delete" && this.filterId) {
+      saveFilters(saved().filter((f) => f.id !== this.filterId));
+      if (shared("inbox.active") === this.filterId) setShared("inbox.active", ALL.id);
+    }
+  }
+
+  // All has no rules: a rule added there starts a new filter, named in place.
+  addToActive(rule, label, cx) {
+    const active = this.data().active;
+    if (active.id === ALL.id) return this.startNaming({ rule }, label, cx);
+    saveFilters(saved().map((f) => (f.id === active.id ? addRule(f, rule.field, rule.op, rule.value) : f)));
+  }
+
+  startNaming(target, value, cx) {
+    const input = InputState.new({ value });
+    input.set_selected_range({ start: 0, end: value.length });
+    input.on("submit", (_e, cx) => this.finishNaming(cx));
+    this.naming = { ...target, input };
+    input.focus();
+    // A closing menu can take the keyboard back.
+    cx.spawn(async (cx) => { await cx.sleep(150); if (this.naming?.input === input) input.focus(); });
+    cx.notify();
+  }
+
+  finishNaming(cx) {
+    const n = this.naming;
+    if (!n) return;
+    const name = n.input.value().trim();
+    this.naming = null;
+    this.handle.focus();
+    if (name && n.id) saveFilters(saved().map((f) => (f.id === n.id ? { ...f, name } : f)));
+    else if (name) {
+      const id = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const made = { id, name, rules: [] };
+      saveFilters([...saved(), n.rule ? addRule(made, n.rule.field, n.rule.op, n.rule.value) : made]);
+      setShared("inbox.active", id);
+    }
+    cx.notify();
+  }
+
+  // Marks threads read on GitHub, then here: "inbox.read" hides them until GitHub's answer drops them.
+  // One that fails stays, with a warning.
+  markRead(list, cx, bulk = false) {
+    const todo = list.filter((it) => !this.busy.has(it.id));
+    if (!todo.length) return;
+    for (const it of todo) this.busy.add(it.id);
+    this.bulk = bulk;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const failed = [];
+      for (let i = 0; i < todo.length; i += WAVE) {
+        const wave = todo.slice(i, i + WAVE);
+        const errors = await Promise.all(wave.map((it) => exec("gh", ["api", "-X", "PATCH", `notifications/threads/${it.id}`], { timeout: 30000 })
+          .then((r) => (r.code === 0 ? null : short(r.stderr) || "gh failed"), (e) => short(e?.message ?? e) || "gh did not start")));
+        const read = { ...(shared("inbox.read") ?? {}) };
+        wave.forEach((it, k) => {
+          this.busy.delete(it.id);
+          if (errors[k] === null) read[it.id] = it.updatedAt;
+          else failed.push(errors[k]);
+        });
+        if (errors.includes(null)) setShared("inbox.read", read);
+        cx.notify();
+      }
+      if (bulk) {
+        this.bulk = false;
+        setShared("inbox.refresh", Date.now());
+      }
+      if (failed.length) notify({ title: failed.length === 1 ? "Couldn't mark it as read" : `Couldn't mark ${failed.length} as read`, body: failed[0], level: "warning" });
+      cx.notify();
+    });
+  }
+
+  // Read marks last only while GitHub's answer still holds their thread.
+  pruneRead() {
+    const state = shared("inbox.state");
+    if (!state?.checkedAt || state.checkedAt === this.prunedAt) return;
+    this.prunedAt = state.checkedAt;
+    const ids = new Set((state.items ?? []).map((it) => it.id));
+    const read = shared("inbox.read") ?? {};
+    const kept = Object.entries(read).filter(([id]) => ids.has(id));
+    if (kept.length < Object.keys(read).length) setShared("inbox.read", Object.fromEntries(kept));
+  }
+
+  rowMenu(it) {
+    this.target = it;
+    menu([[["Mark as read", "inbox.read", {}]], ...ROW_RULES.map((g) => g.map(([c, , , label]) => [label(it), `inbox.${c}`, {}]))], 240);
+  }
+
+  // Only and Hide for the two commonest orgs, repos and reasons among what the filter shows; Only is left
+  // out when there's one value, as it would change nothing.
+  addMenu(d) {
+    const base = d.items.filter((it) => matches(d.active, it));
+    this.adds = [];
+    const list = ["org", "repo", "reason"].map((field) => {
+      const values = choices(base, field);
+      return values.slice(0, 2).flatMap((value) => (values.length > 1 ? ["only", "not"] : ["not"]).map((op) => {
+        const label = `${op === "only" ? "Only" : "Hide"} ${field} ${field === "reason" ? reasonLabel(value) : value}`;
+        this.adds.push({ rule: { field, op, value }, label });
+        return [label, `inbox.add-${this.adds.length - 1}`, {}];
+      }));
+    });
+    if (this.adds.length) menu(list, 280);
+  }
+
+  header(t, d, shown) {
+    const st = d.state;
+    const [line, color] = st?.error ? [`GitHub · ${st.error}`, t.blocked]
+      : [`GitHub · unread · ${st?.checkedAt ? `checked ${ago(st.checkedAt, Date.now())}` : "checking…"}`, t.dim];
+    return h_flex().flex_none().gap(10).items_center()
+      .child(div().flex_none().text_size(22).font_semibold().text_color(t.foreground).child("Inbox"))
+      .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(shown.length)))
+      .child(h_flex().flex_1().min_w(0)
+        .child(div().id("inbox-checked").min_w(0).truncate().text_size(12).text_color(color).cursor_pointer().tooltip("Check now")
+          .on_click(() => setShared("inbox.refresh", Date.now())).child(line)))
+      .child(h_flex().w(260).h(30).flex_none().px(8).gap(8).items_center().rounded(7).border(1)
+        .border_color(this.typing ? t.accent : t.input).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+        .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+      .child(h_flex().id("inbox-read-all").flex_none().h(30).px(10).items_center().rounded(7).border(1).border_color(t.border).bg(t.raised)
+        .text_size(12.5).text_color(shown.length && !this.bulk ? t.foreground : t.dim)
+        .when(shown.length > 0 && !this.bulk, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.markRead(shown, cx, true)))
+        .child(this.bulk ? "Marking…" : "Mark all read"))
+      .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.dim).child(kbd(t, "Esc")).child("back to work"));
+  }
+
+  nameField(t) {
+    return h_flex().id("inbox-naming").h(34).flex_none().px(2).items_center()
+      .child(Input.new(this.naming.input).flex_1().h(28).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background)
+        .text_size(13).text_color(t.foreground));
+  }
+
+  filters(t, d) {
+    const row = (f) => {
+      if (this.naming?.id === f.id) return this.nameField(t);
+      const on = f.id === d.active.id;
+      return h_flex().id(`inbox-filter-${f.id}`).h(34).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer()
+        .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.naming = null; setShared("inbox.active", f.id); cx.notify(); })
+        .when(f.id !== ALL.id, (el) => el.on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          this.filterId = f.id;
+          menu([[["Rename…", "inbox.rename", {}], ["Delete", "inbox.delete", {}]]], 200);
+        }))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).child(f.name))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => matches(f, it)).length)));
+    };
+    const f = d.active;
+    return v_flex().id("inbox-filters").w(220).flex_none().gap(4)
+      .child(div().px(10).pb(6).text_size(11).font_semibold().text_color(t.dim).child("FILTERS"))
+      .children(d.filters.map(row))
+      .when(Boolean(this.naming) && !this.naming.id, (el) => el.child(this.nameField(t)))
+      .child(h_flex().id("inbox-new-filter").h(32).mt(4).flex_none().px(10).items_center().rounded(7).border(1).border_dashed()
+        .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.startNaming({}, "New filter", cx)).child("+ New filter"))
+      .child(v_flex().mt(18).p(12).gap(8).rounded(8).border(1).border_color(t.border)
+        .child(div().truncate().text_size(11).font_semibold().text_color(t.dim).child(`RULES · ${f.name.toUpperCase()}`))
+        .when(!f.rules.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Shows every unread notification.")))
+        .children(f.rules.map((r) => this.chip(t, f, r)))
+        .child(div().id("inbox-add-rule").text_size(12).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
+          .on_click(() => this.addMenu(d)).child("+ Add rule")));
+  }
+
+  // A rule as a chip: its field, = or ≠, and each value with a × that takes it out.
+  chip(t, f, r) {
+    const only = r.op === "only";
+    return h_flex().id(`inbox-rule-${r.field}-${r.op}`).flex_wrap().gap(6).items_center().px(8).py(4).rounded(5).bg(t.raised)
+      .text_size(12).tooltip(describe(r))
+      .child(div().text_color(t.dim).child(r.field))
+      .child(div().text_color(only ? t.ansi2 : t.ansi1).child(only ? "=" : "≠"))
+      .children(r.values.map((v, i) => h_flex().min_w(0).gap(4).items_center()
+        .when(i > 0, (el) => el.child(div().text_color(t.dim).child("|")))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(r.field === "reason" ? reasonLabel(v) : v))
+        .child(div().id(`inbox-rule-x-${r.field}-${r.op}-${v}`).px(2).text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground))
+          .on_click((_e, cx) => { saveFilters(saved().map((x) => (x.id === f.id ? removeValue(x, r.field, r.op, v) : x))); cx.notify(); })
+          .child("×"))));
+  }
+
+  row(t, it, now) {
+    const [icon, color] = TYPE_ICON[it.type] ?? ["bell", "muted"];
+    const busy = this.busy.has(it.id);
+    return h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center().border_t(1).border_color(t.border)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).when(busy, (el) => el.opacity(0.5))
+      .on_hover((on, cx) => {
+        if (on) this.hovered = it.id;
+        else if (this.hovered === it.id) this.hovered = null;
+        cx.notify();
+      })
+      .on_click((_e, cx) => { cx.open_url(it.url); this.markRead([it], cx); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.rowMenu(it); })
+      .child(div().size(7).flex_none().rounded(4).bg(t.accent))
+      .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(t[color]))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
+        .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
+      .child(div().flex_none().px(7).py(2).rounded(10).bg(t.raised).text_size(11).text_color(t[REASON_COLOR[it.reason] ?? "muted"]).child(reasonLabel(it.reason)))
+      .child(this.hovered === it.id && !busy
+        ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
+          .hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("Mark as read")
+          .on_click((_e, cx) => { cx.stop_propagation(); this.markRead([it], cx); })
+          .child(svg("mods/inbox/check.svg").size(14))
+        : div().size(28).flex_none());
+  }
+
+  list(t, d, passing, shown) {
+    const now = Date.now();
+    const empty = !d.state ? "Checking GitHub…"
+      : !d.items.length ? (d.state.error ? "GitHub could not be read." : "No unread notifications.")
+      : !passing.length ? "Nothing passes this filter." : "No notification matches the search.";
+    return v_flex().id("inbox-list").flex_1().min_w(0).min_h(0).rounded(10).border(1).border_color(t.border).bg(t.surface).overflow_y_scrollbar()
+      .when(!shown.length, (el) => el.child(div().p(16).text_size(12.5).text_color(t.dim).child(empty)))
+      .children(groups(shown, now).flatMap((g) => [
+        div().px(16).pt(12).pb(6).text_size(11).font_semibold().text_color(t.dim).child(g.name.toUpperCase()),
+        ...g.items.map((it) => this.row(t, it, now)),
+      ]));
+  }
+
+  render() {
+    const t = theme();
+    const d = this.data();
+    const passing = d.items.filter((it) => matches(d.active, it));
+    const shown = search(passing, this.query);
+    const hint = (key, text) => h_flex().flex_none().gap(5).items_center().child(kbd(t, key)).child(text);
+    return v_flex().id("inbox").size_full().p(26).gap(16).bg(t.background)
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        if (this.naming) { this.naming = null; this.handle.focus(); }
+        else if (this.typing) { this.typing = false; this.handle.focus(); }
+        else backToWork();
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(this.header(t, d, shown))
+      // Stretched, so the list fills the height rather than being centered at its content's.
+      .child(h_flex().flex_1().min_h(0).w_full().gap(16).items_stretch()
+        .child(this.filters(t, d))
+        .child(this.list(t, d, passing, shown)))
+      .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
+        .child(hint("Esc", "back to work")).child(hint("Click", "open in the browser")).child(hint("Right-click", "filter by it")));
+  }
+}
