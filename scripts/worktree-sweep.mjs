@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Once a day (the scheduled task "herdr worktree sweep", 16:00): look at every worktree of the
+// Once a day (the scheduled task "herdr worktree sweep", 18:00): look at every worktree of the
 // repositories open in Herdr (a space stands in the repository or in one of its worktrees), and
 // close those whose pull request merged, as worktree-close.mjs does: end the space, remove the
 // checkout, keep the branch. A worktree with no pull request is left alone.

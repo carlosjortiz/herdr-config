@@ -74,7 +74,7 @@ source, and a script copies it into the others. Edit the source, run the script,
 | `worktree.mjs` | Makes a worktree where the New worktree dialog would and opens its space |
 | `worktree-close.mjs` | Closes a worktree's space and removes its checkout once its pull request merged; the board runs it (`onMerged` in `~/.agent-board/config.json`) and it logs to `data/worktree-close/log.txt` |
 | `worktree-sweep.mjs` | Once a day, closes every worktree of the repositories open in Herdr whose pull request merged, as `worktree-close.mjs` does (`--dry-run` only lists them); the last run is in `data/worktree-close/sweep.txt` |
-| `worktree-sweep-task.ps1` | Registers the scheduled task that runs the sweep every day at 16:00 |
+| `worktree-sweep-task.ps1` | Registers the scheduled task that runs the sweep every day at 18:00 |
 | `create-task.mjs` | Creates a task as the Create task button does: branch, board task, Claude session |
 | `claude-main.mjs` | Claude Code hook: labels a terminal `main=free` while only sub-agents run |
 | `claude-resume.mjs` | Claude Code hook: brings sessions back into their terminals after a reboot |
