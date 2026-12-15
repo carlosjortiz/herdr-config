@@ -42,6 +42,7 @@ closes, and its buttons float the panel over the board instead.
 | | `space-anchor` | A space's first tab: its task board by stage, its agents with no task, and a search over closed sessions to resume. With `{ global: true }`, the board of every workspace |
 | | `session-loader` | Shows a new tab at once while its program starts |
 | | `inbox` | GitHub notifications with saved views |
+| | `my-updates` | Right end of the status bar: an icon per coding agent (Claude Code, Antigravity, Pi, HyperFrames) with a newer version. Hover floats a card with both versions and the download's progress; a click updates that agent. `updater.mjs` does the work and resumes a download that stopped |
 | Side panel | `my-files` | File browser of the focused pane's folder |
 | | `my-changes` | Uncommitted changes, the session's commits, the branch against its remote |
 | Windows | `my-diff` | A file's changes side by side, with hunks to stage or revert |

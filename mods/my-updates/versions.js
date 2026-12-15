@@ -1,0 +1,95 @@
+// What the updater (updater.mjs, run by node) and the mod both need: the agents, comparing versions,
+// and reading a download's progress. No imports, so both can load it.
+
+// The coding agents the status bar watches, in the order their icons show.
+export const AGENTS = [
+  { id: "claude", name: "Claude Code", icon: "icons/claude.svg" },
+  { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg" },
+  { id: "pi", name: "Pi", icon: "icons/pi.svg", pkg: "@earendil-works/pi-coding-agent" },
+  { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
+];
+
+// "2.1.346 (Claude Code)" -> "2.1.346"; null when the text holds no version.
+export const versionIn = (text) => /\d+(?:\.\d+)+/.exec(String(text ?? ""))?.[0] ?? null;
+
+const parts = (v) => String(v).split(".").map((n) => Number.parseInt(n, 10) || 0);
+
+// Whether version `a` is past `b`, number by number.
+export function newer(a, b) {
+  if (!a || !b) return false;
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  }
+  return false;
+}
+
+// The newest release pnpm would install now: `times` is the registry's { version: ISO date }, and
+// pnpm's minimumReleaseAge keeps out what was published in the last `minAge` minutes. Pre-releases
+// (1.2.0-beta.1) never count. null when none is old enough.
+export function pickRelease(times, now, minAge = 0) {
+  let best = null;
+  for (const [version, at] of Object.entries(times ?? {})) {
+    if (!/^\d+(\.\d+)*$/.test(version)) continue;
+    const published = Date.parse(at);
+    if (!Number.isFinite(published) || now - published < minAge * 60_000) continue;
+    if (!best || newer(version, best)) best = version;
+  }
+  return best;
+}
+
+// A pnpm install's download so far, from its ndjson log lines (--reporter=ndjson): the bytes of every
+// tarball it fetches. A tarball says its size when it starts and its bytes as they arrive; one too
+// small to report bytes counts whole once pnpm has fetched it.
+export function pnpmProgress(state, line) {
+  let event;
+  try { event = JSON.parse(line); } catch { return state; }
+  const next = state ?? { sizes: {}, got: {} };
+  const id = event.packageId;
+  if (event.name === "pnpm:fetching-progress" && id) {
+    if (event.status === "started" && event.size) next.sizes[id] = event.size;
+    if (event.status === "in_progress") next.got[id] = Math.max(next.got[id] ?? 0, event.downloaded ?? 0);
+  } else if (event.name === "pnpm:progress" && id && event.status === "fetched" && next.sizes[id]) next.got[id] = next.sizes[id];
+  return next;
+}
+
+export function pnpmBytes(state) {
+  let total = 0, downloaded = 0;
+  for (const [id, size] of Object.entries(state?.sizes ?? {})) {
+    total += size;
+    downloaded += Math.min(size, state.got[id] ?? 0);
+  }
+  return { total, downloaded };
+}
+
+// 0..100, whole; null when the total isn't known yet.
+export const percent = (downloaded, total) => (total > 0 ? Math.max(0, Math.min(100, Math.floor((downloaded / total) * 100))) : null);
+
+// 315126432 -> "301 MB"; small ones in KB.
+export function megabytes(bytes) {
+  if (!(bytes > 0)) return "";
+  return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+// What the bar shows of each agent: [{ id, name, icon, kind, from, to, size, percent, downloaded,
+// total, phase, error }], only those with something to say. kind: "running" (its update is on:
+// `phase` downloading or installing), "failed" (its last update ended badly and there is still one
+// to get) or "available". `status` and `jobs` are the updater's files; `live` the names of the
+// terminals running now, since a job whose terminal is gone (a reboot, a closed Herdr) stopped
+// without saying so.
+export function cards(status, jobs, live, now) {
+  const out = [];
+  for (const agent of AGENTS) {
+    const at = status?.agents?.[agent.id], job = jobs?.[agent.id];
+    const on = job && (job.state === "downloading" || job.state === "installing");
+    const running = on && (live.includes(`update-${agent.id}`) || now - (job.at ?? 0) < 15_000);
+    const available = newer(at?.latest, at?.installed);
+    if (!running && !available) continue;
+    const base = { id: agent.id, name: agent.name, icon: agent.icon, from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
+    if (running) out.push({ ...base, kind: "running", from: job.from ?? base.from, to: job.to ?? base.to, phase: job.state, percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });
+    else if (on) out.push({ ...base, kind: "failed", error: "It stopped before it finished" });
+    else if (job?.state === "failed") out.push({ ...base, kind: "failed", error: job.error || "It failed" });
+    else out.push({ ...base, kind: "available" });
+  }
+  return out;
+}

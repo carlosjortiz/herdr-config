@@ -1,0 +1,211 @@
+// Agent updates, at the right end of the status bar: one icon per coding agent (Claude Code,
+// Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
+// Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
+// foot on the status bar: the version installed, the one to get, and the download as it goes.
+// A click starts that agent's update, each on its own; a click on one that failed tries again and
+// goes on from what it had downloaded.
+//
+// updater.mjs does the work, run by node: `check` here every three hours, and `update <id>` in a
+// terminal of its own (update-<id>), since a download outlasts exec's ten minutes. It writes
+// data/my-updates/status.json and job-<id>.json; a loop here reads them into shared "updates.state"
+// for the bar and the card, which is this same mod opened with props { card: <id> }.
+
+import { View, div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
+import { AGENTS, cards, megabytes } from "./versions.js";
+
+const BLOCK = "updates", STATUS = "status";
+const CHECK_EVERY = 3 * 60 * 60_000;
+// The bar: each icon's button, the gap between two, and the block's padding left and right.
+const ICON = 22, GAP = 4, PAD = 8;
+const CARD_W = 288, CARD_H = { available: 124, running: 142, failed: 156 };
+
+// One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
+// stops at its next step), and the card open is known here, so a reload can close it.
+const memo = globalThis[Symbol.for("herdr.my-updates.v1")] ??= { owner: null, card: null, checking: false, was: {} };
+
+const data = () => `${appHome()}/data/my-updates`;
+const updater = () => `${appHome()}/mods/my-updates/updater.mjs`;
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function readJson(path) {
+  try {
+    const text = await readTextFile(path);
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null; // caught between two writes: the next read has it
+  }
+}
+
+async function check() {
+  if (memo.checking) return;
+  memo.checking = true;
+  try { await exec("node", [updater(), "check"], { timeout: 180_000 }); } catch {}
+  memo.checking = false;
+}
+
+// Say once how an update ended: it went on in a terminal nobody watches.
+function tell(jobs) {
+  for (const agent of AGENTS) {
+    const job = jobs[agent.id], was = memo.was[agent.id];
+    memo.was[agent.id] = job?.state ?? null;
+    if (was !== "downloading" && was !== "installing") continue;
+    if (job?.state === "done") notify({ title: `${agent.name} updated`, body: `${job.from} → ${job.to}`, level: "success" });
+    else if (job?.state === "failed") notify({ title: `${agent.name} didn't update`, body: job.error || "It failed", level: "error" });
+  }
+}
+
+function start(cx) {
+  if (checking()) return;
+  const me = {};
+  memo.owner = me;
+  cx.spawn(async (cx) => {
+    while (memo.owner === me) {
+      const status = await readJson(`${data()}/status.json`);
+      const jobs = {};
+      for (const { id } of AGENTS) jobs[id] = await readJson(`${data()}/job-${id}.json`);
+      const live = terminals().filter((t) => t.state === "live" && t.name).map((t) => t.name);
+      if (memo.owner !== me) return;
+      tell(jobs);
+      const next = { status, jobs, live };
+      if (JSON.stringify(next) !== JSON.stringify(shared("updates.state") ?? null)) setShared("updates.state", next);
+      if (!status || Date.now() - (status.checkedAt ?? 0) > CHECK_EVERY) check();
+      const busy = Object.values(jobs).some((j) => j?.state === "downloading" || j?.state === "installing") || Object.keys(shared("updates.pending") ?? {}).length > 0;
+      await cx.sleep(busy ? 1000 : 4000);
+    }
+  });
+}
+
+// The cards to show now. A click counts as running until the updater's first word (it starts node,
+// then asks the agent its version), so the icon answers at once.
+function shown() {
+  const state = shared("updates.state") ?? {}, now = Date.now();
+  const pending = shared("updates.pending") ?? {};
+  return cards(state.status, state.jobs, state.live ?? [], now).map((c) =>
+    c.kind !== "running" && now - (pending[c.id] ?? 0) < 20_000 ? { ...c, kind: "running", phase: "starting", percent: null, downloaded: 0, total: c.size } : c);
+}
+
+function update(card) {
+  if (card.kind === "running") return;
+  setShared("updates.pending", { ...(shared("updates.pending") ?? {}), [card.id]: Date.now() });
+  hc(["run", "--bg", "--no-parent", "--no-notify", "--rm", "--name", `update-${card.id}`, "node", updater(), "update", card.id])
+    .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
+}
+
+const blockWidth = (count) => (count ? 2 * PAD + count * ICON + (count - 1) * GAP : 0);
+
+function closeCard() {
+  if (memo.card) closeOverlay(memo.card.overlay);
+  memo.card = null;
+}
+
+// Float the card of the icon at `index` of `count`: over the work area, centered on its icon as far
+// as the window lets it, its foot on the status bar. Window sizes are window px, the layout's and a
+// mod's are script px.
+function openCard(card, index, count) {
+  if (memo.card?.id === card.id && memo.card.kind === card.kind) return;
+  closeCard();
+  let view;
+  try { view = globalThis.window.viewport_size(); } catch { return; }
+  const zoom = settings().zoom ?? 1, height = CARD_H[card.kind];
+  const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
+  const center = wide - blockWidth(count) + PAD + index * (ICON + GAP) + ICON / 2;
+  const x = Math.max(8, Math.min(wide - CARD_W - 8, center - CARD_W / 2));
+  const y = view.height / zoom - bar - height - 6;
+  memo.card = { id: card.id, kind: card.kind, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
+}
+
+const SAYS = {
+  available: "Update available",
+  starting: "Starting…",
+  downloading: "Downloading…",
+  installing: "Installing…",
+  failed: "Didn't update",
+};
+
+export default class Updates extends View {
+  init(_props, cx) {
+    if (props()?.card) return;
+    closeCard();
+    start(cx);
+  }
+
+  card(t) {
+    const c = shown().find((x) => x.id === props().card);
+    // Its update ended while it was open: nothing left to say.
+    if (!c) return div().size_full();
+    const running = c.kind === "running", failed = c.kind === "failed";
+    const tone = failed ? t.blocked : t.accent;
+    const version = (text, on) => div().flex_none().h(22).px(8).flex().items_center().rounded(6).border(1).text_size(12).font_medium()
+      .border_color(on ? tone + "40" : t.border).bg(on ? tone + "14" : t.background).text_color(on ? tone : t.muted).child(text ?? "?");
+    const track = CARD_W - 2 * 14 - 2;
+    const known = running && c.percent !== null && c.phase !== "starting";
+    const bar = div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
+      .child(div().h_full().rounded(2).bg(tone).w(known ? Math.round((track * c.percent) / 100) : 0)
+        .transition("width", { duration: 600, easing: "ease-out" }));
+    const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
+    const hint = running ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready")
+      : failed ? c.error : "Click its icon to update";
+    return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
+      .child(h_flex().gap(10).items_center()
+        .child(h_flex().size(28).flex_none().items_center().justify_center().rounded(7).bg(t.background).border(1).border_color(t.border)
+          .child(svg(c.icon).size(15).text_color(t.foreground)))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(c.name))
+          .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
+        .when(!running && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
+          .text_size(10.5).text_color(t.muted).child(megabytes(c.size)))))
+      .child(h_flex().gap(8).items_center()
+        .child(version(c.from, false))
+        .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
+        .child(version(c.to, true)))
+      .when(running || failed, (el) => el.child(v_flex().gap(6)
+        .when(running, (el) => el.child(bar))
+        .child(h_flex().gap(8).items_center().text_size(11.5)
+          .child(div().flex_1().min_w(0).truncate().text_color(failed ? t.muted : t.dim).child(hint))
+          .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))))
+      .when(!running, (el) => el.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
+        .child(svg("mods/my-updates/download.svg").size(12).flex_none())
+        .child(failed ? "Click its icon to try again" : hint)));
+  }
+
+  render() {
+    const t = theme();
+    if (props()?.card) return this.card(t);
+    const list = shown();
+    // Drop what waited for the updater's first word once it has spoken, or gave it too long.
+    const pending = shared("updates.pending") ?? {}, state = shared("updates.state") ?? {};
+    const stale = Object.keys(pending).filter((id) => Date.now() - pending[id] > 20_000 || ["downloading", "installing"].includes(state.jobs?.[id]?.state) && (state.jobs[id].at ?? 0) > pending[id]);
+    if (stale.length) setShared("updates.pending", Object.fromEntries(Object.entries(pending).filter(([id]) => !stale.includes(id))));
+    const width = blockWidth(list.length);
+    if ((find(layout(), BLOCK)?.size?.px ?? 0) !== width) run("layout.resize", { id: BLOCK, px: width });
+    // The card open follows its agent: gone with it, and opened again when its state, so its height, changes.
+    const open = memo.card ? list.findIndex((c) => c.id === memo.card.id) : -1;
+    if (memo.card && open < 0) closeCard();
+    else if (memo.card && list[open].kind !== memo.card.kind) openCard(list[open], open, list.length);
+    const icon = (c, index) => {
+      const running = c.kind === "running", failed = c.kind === "failed";
+      const fill = running && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
+      return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
+        .text_color(running ? t.accent : t.muted).when(running, (el) => el.bg(t.accent + "1f"))
+        .when(!running, (el) => el.cursor_pointer()).hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_hover((on) => (on ? openCard(c, index, list.length) : memo.card?.id === c.id && closeCard()))
+        .on_click(() => update(c))
+        .child(svg(c.icon).size(13))
+        .when(!running, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(failed ? t.blocked : t.accent)))
+        .when(running, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(t.accent + "40")
+          .child(div().h_full().rounded(1).bg(t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));
+    };
+    return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().justify_end().overflow_hidden()
+      .children(list.map(icon));
+  }
+}

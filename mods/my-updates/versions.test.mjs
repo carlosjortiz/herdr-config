@@ -1,0 +1,84 @@
+// node --test mods/my-updates/versions.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards } from "./versions.js";
+
+test("a version is read out of what --version prints", () => {
+  assert.equal(versionIn("2.1.346 (Claude Code)"), "2.1.346");
+  assert.equal(versionIn("agy version 1.5.29\n"), "1.5.29");
+  assert.equal(versionIn("command not found"), null);
+});
+
+test("versions compare number by number", () => {
+  assert.equal(newer("1.10.0", "1.8.0"), true);
+  assert.equal(newer("2.1.346", "2.1.347"), false);
+  assert.equal(newer("1.5", "1.5.0"), false);
+  assert.equal(newer("1.5.1", "1.5"), true);
+  assert.equal(newer(null, "1.0.0"), false);
+});
+
+test("the release to install is the newest one old enough for pnpm", () => {
+  const now = Date.parse("2026-12-15T20:00:00Z");
+  const times = {
+    created: "2025-01-01T00:00:00Z", modified: "2026-12-15T11:30:00Z",
+    "0.10.28": "2026-12-01T10:00:00Z", "0.10.45": "2026-12-13T10:00:00Z",
+    "0.10.46": "2026-12-15T11:23:53Z", "0.11.0-beta.1": "2026-12-10T10:00:00Z",
+  };
+  assert.equal(pickRelease(times, now, 1440), "0.10.45");
+  assert.equal(pickRelease(times, now, 0), "0.10.46");
+  assert.equal(pickRelease({ "1.0.0": "2026-12-15T19:00:00Z" }, now, 1440), null);
+});
+
+test("a pnpm install's bytes add up over its tarballs", () => {
+  const lines = [
+    { name: "pnpm:fetching-progress", status: "started", size: 8000, packageId: "pi@1.10.0" },
+    { name: "pnpm:fetching-progress", status: "started", size: 2000, packageId: "pi-ai@1.10.0" },
+    { name: "pnpm:fetching-progress", status: "in_progress", downloaded: 4000, packageId: "pi@1.10.0" },
+    { name: "pnpm:progress", status: "resolved", packageId: "pi@1.10.0" },
+    "not json",
+  ];
+  let state = null;
+  for (const line of lines) state = pnpmProgress(state, typeof line === "string" ? line : JSON.stringify(line));
+  assert.deepEqual(pnpmBytes(state), { total: 10000, downloaded: 4000 });
+  state = pnpmProgress(state, JSON.stringify({ name: "pnpm:progress", status: "fetched", packageId: "pi-ai@1.10.0" }));
+  state = pnpmProgress(state, JSON.stringify({ name: "pnpm:fetching-progress", status: "in_progress", downloaded: 9000, packageId: "pi@1.10.0" }));
+  assert.deepEqual(pnpmBytes(state), { total: 10000, downloaded: 10000 });
+  assert.deepEqual(pnpmBytes(null), { total: 0, downloaded: 0 });
+});
+
+test("percent and sizes read well", () => {
+  assert.equal(percent(154107904, 315126432), 48);
+  assert.equal(percent(10, 0), null);
+  assert.equal(percent(20, 10), 100);
+  assert.equal(megabytes(315126432), "301 MB");
+  assert.equal(megabytes(145278), "142 KB");
+  assert.equal(megabytes(0), "");
+});
+
+test("the bar shows an agent with an update to get, one updating, and one that failed", () => {
+  const status = { agents: {
+    claude: { installed: "2.1.346", latest: "2.1.348", size: 316988064 },
+    agy: { installed: "1.5.29", latest: "1.5.31", size: 308200680 },
+    pi: { installed: "1.10.0", latest: "1.10.0" },
+    hyperframes: { installed: "0.10.28", latest: "0.10.44" },
+  } };
+  const now = 1_000_000;
+  const jobs = {
+    claude: { state: "downloading", from: "2.1.346", to: "2.1.348", downloaded: 100, total: 400, percent: 25, at: now - 60_000 },
+    agy: { state: "failed", error: "sha mismatch", at: now - 60_000 },
+    pi: { state: "failed", error: "old", at: now - 60_000 },
+  };
+  const got = cards(status, jobs, ["update-claude"], now);
+  assert.deepEqual(got.map((c) => [c.id, c.kind]), [["claude", "running"], ["agy", "failed"], ["hyperframes", "available"]]);
+  assert.deepEqual([got[0].phase, got[0].percent, got[0].total], ["downloading", 25, 400]);
+  assert.equal(got[1].error, "sha mismatch");
+  assert.deepEqual([got[2].from, got[2].to], ["0.10.28", "0.10.44"]);
+});
+
+test("an update whose terminal is gone stopped, unless it only just started", () => {
+  const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348" } } };
+  const job = (at) => ({ claude: { state: "downloading", at } });
+  assert.equal(cards(status, job(0), [], 60_000)[0].kind, "failed");
+  assert.equal(cards(status, job(55_000), [], 60_000)[0].kind, "running");
+  assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "done" } }, [], 0), []);
+});

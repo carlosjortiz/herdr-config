@@ -160,10 +160,26 @@
             },
             {
               "id": "status",
-              "type": "block",
-              "content": {
-                "mod": "workspace-status"
-              },
+              "type": "row",
+              "children": [
+                {
+                  "id": "status-info",
+                  "type": "block",
+                  "content": {
+                    "mod": "workspace-status"
+                  }
+                },
+                {
+                  "id": "updates",
+                  "type": "block",
+                  "content": {
+                    "mod": "my-updates"
+                  },
+                  "size": {
+                    "px": 0
+                  }
+                }
+              ],
               "size": {
                 "px": 28
               }
