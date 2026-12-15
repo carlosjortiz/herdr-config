@@ -186,6 +186,13 @@
               "global": true
             }
           }
+        },
+        {
+          "id": "inbox",
+          "type": "block",
+          "content": {
+            "mod": "inbox"
+          }
         }
       ],
       "resizable": false
