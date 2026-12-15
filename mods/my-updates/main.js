@@ -1,4 +1,4 @@
-// Agent updates, at the right end of the status bar: one icon per coding agent (Claude Code,
+// Agent updates, in the status bar left of its palette hint: one icon per coding agent (Claude Code,
 // Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get, and the download as it goes.
@@ -15,7 +15,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
 import { AGENTS, cards, megabytes } from "./versions.js";
 
-const BLOCK = "updates", STATUS = "status";
+const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
@@ -109,7 +109,7 @@ function closeCard() {
 }
 
 // Float the card of the icon at `index` of `count`: over the work area, centered on its icon as far
-// as the window lets it, its foot on the status bar. Window sizes are window px, the layout's and a
+// as the window lets it, its foot on the status bar. The bar's hint block stands right of the icons. Window sizes are window px, the layout's and a
 // mod's are script px.
 function openCard(card, index, count) {
   if (memo.card?.id === card.id && memo.card.kind === card.kind) return;
@@ -118,7 +118,7 @@ function openCard(card, index, count) {
   try { view = globalThis.window.viewport_size(); } catch { return; }
   const zoom = settings().zoom ?? 1, height = CARD_H[card.kind];
   const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
-  const center = wide - blockWidth(count) + PAD + index * (ICON + GAP) + ICON / 2;
+  const center = wide - (find(layout(), HINT)?.size?.px ?? 0) - blockWidth(count) + PAD + index * (ICON + GAP) + ICON / 2;
   const x = Math.max(8, Math.min(wide - CARD_W - 8, center - CARD_W / 2));
   const y = view.height / zoom - bar - height - 6;
   memo.card = { id: card.id, kind: card.kind, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
@@ -204,7 +204,8 @@ export default class Updates extends View {
         .on_hover((on) => (on ? openCard(c, index, list.length) : memo.card?.id === c.id && closeCard()))
         .on_click(() => update(c))
         .child(mark(c, 14, t.foreground))
-        .when(!running, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(failed ? t.blocked : t.accent)))
+        // An icon here already says there is an update: only one that failed gets a dot.
+        .when(failed, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)))
         .when(running, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(t.accent + "40")
           .child(div().h_full().rounded(1).bg(t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));
     };

@@ -166,7 +166,7 @@
                   "id": "status-info",
                   "type": "block",
                   "content": {
-                    "mod": "workspace-status"
+                    "mod": "my-status"
                   }
                 },
                 {
@@ -177,6 +177,19 @@
                   },
                   "size": {
                     "px": 0
+                  }
+                },
+                {
+                  "id": "status-hint",
+                  "type": "block",
+                  "content": {
+                    "mod": "my-status",
+                    "props": {
+                      "part": "hint"
+                    }
+                  },
+                  "size": {
+                    "px": 110
                   }
                 }
               ],
