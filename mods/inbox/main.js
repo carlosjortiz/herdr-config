@@ -5,15 +5,15 @@
 // opens on, and the one the bell's badge and the toasts follow), and what was read here ("inbox.read").
 // Esc, or focusing any pane, brings the work area back.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
 import { theme, run, shared, setShared, layout, focused, exec, notify, openOverlay, nextCommand, checking } from "herdr";
-import { ALL, visible, matches, search, addRule, removeValue, parseFilters, findFilter, move, describe, reasonLabel, choices, groups, ago } from "./inbox.js";
+import { ALL, visible, matches, search, addRule, toggleValue, flipRule, dropRule, pickValues, parseFilters, findFilter, move, reasonLabel, groups, ago } from "./inbox.js";
 
 const WORK_STACK = "work-stack";
 // my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
 const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
-// A toolbar menu lists this many values at most.
-const QUICK = 8;
+// The fields a chip or the Filter picker works on, by name.
+const FIELD_NAME = { org: "Org", repo: "Repo", reason: "Reason", type: "Type" };
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
 const TYPE_ICON = { PullRequest: ["pr", "ansi2"], Issue: ["issue", "accent"], CheckSuite: ["checks", "muted"] };
@@ -67,10 +67,14 @@ export default class Inbox extends View {
     this.order = [];
     // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
     this.naming = null;
-    // What the last right-click was on, and the open toolbar menu's rules by index.
+    // What the last right-click was on.
     this.target = null;
     this.filterId = null;
-    this.quick = [];
+    // The open value picker: { id: "add" or a chip's, field }, and the text that narrows its values.
+    this.picking = null;
+    this.pickQuery = "";
+    this.pickInput = InputState.new({ placeholder: "Find a value…" });
+    this.pickInput.on("change", (_e, cx) => { this.pickQuery = this.pickInput.value(); cx.notify(); });
     this.shownAt = null;
     this.input = InputState.new({ placeholder: "Title or repo" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); cx.notify(); });
@@ -111,13 +115,11 @@ export default class Inbox extends View {
 
   command(c, cx) {
     const rule = ROW_RULES.flat().find(([name]) => name === c);
-    const quick = /^quick-(\d+)$/.exec(c);
     // A menu took the keyboard: it comes back here when the menu closes (my-menu sends "focus" when nothing
     // was chosen), except for Rename, whose name field takes it.
     if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
     else if (rule && this.target) this.addToActive({ field: rule[1], op: rule[2], value: this.target[rule[1]] }, rule[3](this.target), cx);
-    else if (quick && this.quick[+quick[1]]) this.addToActive(this.quick[+quick[1]].rule, this.quick[+quick[1]].label, cx);
     else if (c === "rename" && this.filterId) {
       const f = saved().find((x) => x.id === this.filterId);
       if (f) this.startNaming({ id: f.id }, f.name, cx);
@@ -129,11 +131,20 @@ export default class Inbox extends View {
     else if ((c === "up" || c === "down") && this.filterId) saveFilters(move(saved(), this.filterId, c === "up" ? -1 : 1));
   }
 
-  // All has no rules: a rule added there starts a new filter, named in place.
   addToActive(rule, label, cx) {
+    this.editActive((f) => addRule(f, rule.field, rule.op, rule.value), rule, label, cx);
+  }
+
+  // The active filter changed by `edit`. All has no rules: there `rule` starts a new filter, named in place.
+  editActive(edit, rule, label, cx) {
     const active = this.data().active;
-    if (active.id === ALL.id) return this.startNaming({ rule }, label, cx);
-    saveFilters(saved().map((f) => (f.id === active.id ? addRule(f, rule.field, rule.op, rule.value) : f)));
+    if (active.id === ALL.id) {
+      if (!rule) return;
+      this.picking = null;
+      return this.startNaming({ rule }, label, cx);
+    }
+    saveFilters(saved().map((f) => (f.id === active.id ? edit(f) : f)));
+    cx.notify();
   }
 
   startNaming(target, value, cx) {
@@ -263,30 +274,101 @@ export default class Inbox extends View {
     menu([[["Mark as read", "inbox.read", {}]], ...ROW_RULES.map((g) => g.map(([c, , op, label]) => [label(it), `inbox.${c}`, { op }]))], 320);
   }
 
-  // A toolbar menu: Only, then Hide, for the field's commonest values among what the active filter passes,
-  // each with its count. A pick adds the rule to the active filter, as the row menu's do.
-  quickMenu(passing, field) {
-    const values = choices(passing, field).slice(0, QUICK);
-    if (!values.length) return;
-    this.quick = [];
-    menu(["only", "not"].map((op) => values.map(([value, n]) => {
-      const label = `${op === "only" ? "Only" : "Hide"} ${field === "reason" ? reasonLabel(value) : value}`;
-      this.quick.push({ rule: { field, op, value }, label });
-      return [`${label} (${n})`, `inbox.quick-${this.quick.length - 1}`, { op }];
-    })), 340);
+  // The value picker, opened from + Filter or a chip's values: tabs for the field, a search, and per value
+  // ✓ (only it) and − (hide it), lit when the active filter has it so; a press on a lit one takes it out.
+  picker(t, d, id, field, trigger) {
+    const open = this.picking?.id === id;
+    return Popover.new(`inbox-picker-${id}`).open(open)
+      .on_open_change((on, cx) => {
+        this.picking = on ? { id, field } : null;
+        this.pickQuery = "";
+        this.pickInput.set_value("");
+        if (on) this.pickInput.focus();
+        else this.handle.focus();
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(open ? this.pickerBody(t, d) : div());
   }
 
-  // Above the list: quick filters on the left, what to mark read on the right.
-  toolbar(t, passing, shown, picked) {
+  pickerBody(t, d) {
+    const field = this.picking.field;
+    const label = (v) => (field === "reason" ? reasonLabel(v) : v);
+    const q = this.pickQuery.trim().toLowerCase();
+    const values = pickValues(d.items, d.active, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
+    const has = (op, v) => d.active.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
+    const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
+      .text_color(f === field ? t.foreground : t.muted).when(f === field, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        this.picking = { ...this.picking, field: f };
+        this.pickQuery = "";
+        this.pickInput.set_value("");
+        this.pickInput.focus();
+        cx.notify();
+      })
+      .child(FIELD_NAME[f]);
+    const toggle = (v, op) => {
+      const on = has(op, v);
+      const color = op === "only" ? t.accent : t.ansi3;
+      const name = `${op === "only" ? "Only" : "Hide"} ${label(v)}`;
+      return h_flex().id(`inbox-pick-${op}-${field}-${v}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6).border(1)
+        .border_color(on ? color : t.border).when(on, (el) => el.bg(color)).cursor_pointer().hover((s) => s.border_color(color))
+        .tooltip(on ? `${name} (on)` : name)
+        .on_click((_e, cx) => this.editActive((f) => toggleValue(f, field, op, v), { field, op, value: v }, name, cx))
+        .child(svg(`mods/inbox/${op === "only" ? "check" : "minus"}.svg`).size(12).text_color(on ? t.background : t.muted));
+    };
+    const head = (text) => h_flex().w(26).flex_none().justify_center().child(text);
+    return v_flex().id("inbox-picker").w(340).mt(4).p(8).gap(4).rounded(10).border(1).border_color(t.border)
+      .bg(t.popover ?? t.raised).shadow_lg()
+      .child(h_flex().gap(4).pb(2).child(tab("org")).child(tab("repo")).child(tab("reason")))
+      .child(h_flex().h(30).px(8).gap(8).items_center().rounded(7).border(1).border_color(t.accent).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+        .child(Input.new(this.pickInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+      .child(h_flex().px(8).pt(4).gap(6).text_size(10.5).text_color(t.dim).child(div().flex_1()).child(head("is")).child(head("not")))
+      .child(v_flex().id("inbox-picker-list").max_h(300).gap(1).overflow_y_scroll()
+        .when(!values.length, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child("No value matches.")))
+        .children(values.map(([v, n]) => h_flex().id(`inbox-pick-row-${field}-${v}`).h(32).flex_none().px(8).gap(6).items_center().rounded(6)
+          .hover((s) => s.bg(t.hover))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(label(v)))
+          .child(div().flex_none().pr(4).text_size(11).text_color(t.dim).child(String(n)))
+          .child(toggle(v, "only")).child(toggle(v, "not")))));
+  }
+
+  // A rule of the active filter as a chip: its field; is / is not, which a click turns over; its values,
+  // which open the picker on that field; × takes the rule out.
+  chip(t, d, r) {
+    const only = r.op === "only";
+    const key = `${r.field}-${r.op}`;
+    const seg = (id) => h_flex().id(id).h_full().px(9).items_center().border_l(1).border_color(t.border).cursor_pointer()
+      .hover((s) => s.bg(t.hover));
+    const values = r.values.map((v) => (r.field === "reason" ? reasonLabel(v) : v)).join(", ");
+    return h_flex().id(`inbox-chip-${key}`).flex_none().h(28).items_center().rounded(7).border(1).border_color(t.border)
+      .bg(t.raised).text_size(12.5).overflow_hidden()
+      .child(div().px(9).text_color(t.muted).child(FIELD_NAME[r.field] ?? r.field))
+      .child(seg(`inbox-chip-op-${key}`).text_color(only ? t.accent : t.ansi3).tooltip(only ? "Turn into is not" : "Turn into is")
+        .on_click((_e, cx) => this.editActive((f) => flipRule(f, r.field, r.op), null, "", cx))
+        .child(only ? "is" : "is not"))
+      .child(this.picker(t, d, `chip-${key}`, r.field, seg(`inbox-chip-values-${key}`).text_color(t.foreground)
+        .child(div().max_w(260).truncate().child(values))))
+      .child(seg(`inbox-chip-x-${key}`).px(8).text_color(t.dim).tooltip("Remove this rule")
+        .on_click((_e, cx) => this.editActive((f) => dropRule(f, r.field, r.op), null, "", cx))
+        .child("×"));
+  }
+
+  // Above the list: the active filter's rules as chips and + Filter on the left, what to mark read on the right.
+  toolbar(t, d, shown, picked) {
     const button = (id, label, enabled, action) => h_flex().id(id).flex_none().h(30).px(10).gap(6).items_center().rounded(7).border(1)
       .border_color(t.border).bg(t.raised).text_size(12.5).text_color(enabled ? t.foreground : t.dim)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(action))
       .children(label);
-    const quick = (field, name) => button(`inbox-quick-${field}`, [name, svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.dim)],
-      passing.length > 0, () => this.quickMenu(passing, field));
+    const add = h_flex().id("inbox-filter-add").flex_none().h(28).px(10).gap(6).items_center().rounded(7).border(1).border_dashed()
+      .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .child("+ Filter");
+    const used = new Set(d.active.rules.map((r) => r.field));
     return h_flex().flex_none().gap(8).items_center()
-      .child(quick("org", "Org")).child(quick("repo", "Repo")).child(quick("reason", "Reason"))
-      .child(div().flex_1())
+      .child(h_flex().flex_1().min_w(0).gap(8).items_center().flex_wrap()
+        .children(d.active.rules.map((r) => this.chip(t, d, r)))
+        .child(this.picker(t, d, "add", ["org", "repo", "reason"].find((f) => !used.has(f)) ?? "org", add)))
       .when(picked.length > 0, (el) => el
         .child(div().flex_none().text_size(12.5).text_color(t.muted).child(`${picked.length} selected`))
         .child(button("inbox-read-picked", [svg("mods/inbox/check.svg").size(13).text_color(t.accent), "Mark read"], true, (_e, cx) => this.markRead(picked, cx, true))))
@@ -329,34 +411,13 @@ export default class Inbox extends View {
         .when(f.id === d.def, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("default")))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => matches(f, it)).length)));
     };
-    const f = d.active;
     return v_flex().id("inbox-filters").w(220).flex_none().gap(4)
       .child(div().px(10).pb(6).text_size(11).font_semibold().text_color(t.dim).child("FILTERS"))
       .children(d.filters.map(row))
       .when(Boolean(this.naming) && !this.naming.id, (el) => el.child(this.nameField(t)))
       .child(h_flex().id("inbox-new-filter").h(32).mt(4).flex_none().px(10).items_center().rounded(7).border(1).border_dashed()
         .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.startNaming({}, "New filter", cx)).child("+ New filter"))
-      .child(v_flex().mt(18).p(12).gap(8).rounded(8).border(1).border_color(t.border)
-        .child(div().truncate().text_size(11).font_semibold().text_color(t.dim).child(`RULES · ${f.name.toUpperCase()}`))
-        .when(!f.rules.length, (el) => el.child(div().text_size(12).text_color(t.dim).child("Shows every unread notification.")))
-        .children(f.rules.map((r) => this.chip(t, f, r))));
-  }
-
-  // A rule as a chip: its field, = or ≠, and each value with a × that takes it out.
-  chip(t, f, r) {
-    const only = r.op === "only";
-    return h_flex().id(`inbox-rule-${r.field}-${r.op}`).flex_wrap().gap(6).items_center().px(8).py(4).rounded(5).bg(t.raised)
-      .text_size(12).tooltip(describe(r))
-      .child(div().text_color(t.dim).child(r.field))
-      .child(div().text_color(only ? t.ansi2 : t.ansi1).child(only ? "=" : "≠"))
-      .children(r.values.map((v, i) => h_flex().min_w(0).gap(4).items_center()
-        .when(i > 0, (el) => el.child(div().text_color(t.dim).child("|")))
-        .child(div().min_w(0).truncate().text_color(t.foreground).child(r.field === "reason" ? reasonLabel(v) : v))
-        .child(div().id(`inbox-rule-x-${r.field}-${r.op}-${v}`).px(2).text_color(t.dim).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground))
-          .on_click((_e, cx) => { saveFilters(saved().map((x) => (x.id === f.id ? removeValue(x, r.field, r.op, v) : x))); cx.notify(); })
-          .child("×"))));
+        .on_click((_e, cx) => this.startNaming({}, "New filter", cx)).child("+ New filter"));
   }
 
   // A row of a day's card: a line above all but the first, the last rounded as the card's corners.
@@ -437,7 +498,8 @@ export default class Inbox extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
-        if (this.naming) { this.naming = null; this.handle.focus(); }
+        if (this.picking) { this.picking = null; this.handle.focus(); }
+        else if (this.naming) { this.naming = null; this.handle.focus(); }
         else if (this.typing) { this.typing = false; this.handle.focus(); }
         else if (this.selecting) this.clearSelection();
         else backToWork();
@@ -449,7 +511,7 @@ export default class Inbox extends View {
       .child(h_flex().flex_1().min_h(0).w_full().gap(16).items_stretch()
         .child(this.filters(t, d))
         .child(v_flex().flex_1().min_w(0).min_h(0).gap(12)
-          .child(this.toolbar(t, passing, shown, picked))
+          .child(this.toolbar(t, d, shown, picked))
           .child(this.list(t, d, passing, shown))))
       .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
         .child(hint("Esc", this.selecting ? "clear the selection" : "back to work"))
