@@ -4,10 +4,12 @@
 // main checkout for a story), completes the issue, puts the task on the board linked to its branch, and
 // opens a Claude session there. Only the naming asks a model (claude -p); the rest is code.
 //
-//   node ~/.config/herdr-app/scripts/create-task.mjs --repo <checkout> (--issue <n> | --text "<description>")
+//   node ~/.config/herdr-app/scripts/create-task.mjs --repo <checkout> (--issue <n> | --text "<description>" | --task <id>)
 //        [--stage backlog|todo] [--folder <space folder>] [--space <herdr space id>] [--existing] [--dry-run]
 //
 //   --repo      a folder inside the code repository
+//   --task      start a task the board has in its backlog (looked up from --folder): its issue when it
+//               has one, else its title and what was written about it; the same task moves to todo
 //   --folder    the space the task belongs to, where .wade/tasks.json is looked up (default: --repo)
 //   --space     the herdr space of the main checkout, for a story's session (default: a new space)
 //   --existing  the issue's branch exists: open it (no new branch, no reset)
@@ -247,12 +249,12 @@ const SLUG = "^[a-z0-9]+(-[a-z0-9]+)*$";
 
 // The one model call: the branch type and slug, the title of a task with no issue, the story points
 // an issue lacks. Validated by the JSON schema claude -p enforces, and again here.
-function nameWork({ issue, text, points }) {
+function nameWork({ issue, text, points, titled }) {
   const properties = {
     type: { enum: KINDS, description: "feat: new functionality; fix: a bug; refactor: restructuring without new behavior; chore: tooling, config, dependencies" },
     slug: { type: "string", pattern: SLUG, maxLength: 50, description: "short kebab-case branch name in English (translated if the work is described in another language), without the issue number" },
   };
-  if (!issue) properties.title = { type: "string", maxLength: 80, description: "short task title, in the description's language" };
+  if (!issue && !titled) properties.title = { type: "string", maxLength: 80, description: "short task title, in the description's language" };
   if (points) properties.points = { enum: points, description: "story points from effort, uncertainty and risk (payments, credits, auth, permissions, stored data, contracts other systems consume)" };
   const schema = { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
   const subject = issue
@@ -266,7 +268,7 @@ function nameWork({ issue, text, points }) {
   const out = json(run("claude", args, { cwd: tmpdir(), input: prompt }));
   const named = out.structured_output;
   if (out.is_error || !named) fail(out.result || "claude -p gave no structured output");
-  if (!KINDS.includes(named.type) || !new RegExp(SLUG).test(named.slug) || (!issue && !named.title?.trim()))
+  if (!KINDS.includes(named.type) || !new RegExp(SLUG).test(named.slug) || (!issue && !titled && !named.title?.trim()))
     fail(`claude -p gave an invalid name: ${JSON.stringify(named)}`);
   return named;
 }
@@ -365,7 +367,7 @@ function main() {
   const { values: opts } = parseArgs({
     options: {
       repo: { type: "string" }, folder: { type: "string" }, space: { type: "string" },
-      issue: { type: "string" }, text: { type: "string" }, stage: { type: "string", default: "todo" },
+      issue: { type: "string" }, text: { type: "string" }, task: { type: "string" }, stage: { type: "string", default: "todo" },
       existing: { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false },
       background: { type: "boolean", default: false },
       log: { type: "string" }, repos: { type: "boolean", default: false }, issues: { type: "boolean", default: false },
@@ -386,12 +388,23 @@ function main() {
     emit({ issues: openIssues(worktrees(opts.repo)[0]?.path ?? opts.repo) });
     return 0;
   }
-  const text = opts.text?.trim();
   if (!opts.repo) fail("give --repo <checkout>");
-  if (!opts.issue === !text) fail("give --issue <n> or --text \"<description>\", one of them");
+  // A backlog task starts as its issue when it has one, else as a description: its title and detail.
+  let from = null;
+  if (opts.task) {
+    if (opts.issue || opts.text) fail("--task goes without --issue and --text");
+    const id = String(opts.task).replace(/^#/, "");
+    from = json(run(process.execPath, [BOARD, "agents", "--cwd", opts.folder ?? opts.repo])).tasks.find((t) => String(t.id) === id);
+    if (!from) fail(`the board has no task #${id} in ${opts.folder ?? opts.repo}`);
+    if (from.stage !== "backlog") fail(`task #${id} is not in the backlog (${from.stage})`);
+    opts.stage = "todo";
+  }
+  const asIssue = from ? from.issue?.number : opts.issue;
+  const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();
+  if (!asIssue === !text) fail("give --issue <n>, --text \"<description>\" or --task <id>, one of them");
   if (!["backlog", "todo"].includes(opts.stage)) fail("--stage is backlog or todo");
-  const number = opts.issue ? Number(String(opts.issue).replace(/^#/, "")) : null;
-  if (opts.issue && !Number.isInteger(number)) fail(`--issue ${opts.issue} is not a number`);
+  const number = asIssue ? Number(String(asIssue).replace(/^#/, "")) : null;
+  if (asIssue && !Number.isInteger(number)) fail(`--issue ${asIssue} is not a number`);
   const now = opts.stage === "todo";
 
   step("config", "Reading settings…");
@@ -420,9 +433,9 @@ function main() {
   let named = null;
   if (!issue || (now && !story && !found) || needsPoints) {
     step("name", issue ? "Naming the branch…" : "Naming the task…");
-    named = nameWork({ issue, text, points: needsPoints ? settings.storyPoints.scale ?? [1, 2, 3, 5, 8, 13, 21] : null });
+    named = nameWork({ issue, text, titled: Boolean(from), points: needsPoints ? settings.storyPoints.scale ?? [1, 2, 3, 5, 8, 13, 21] : null });
   }
-  const title = issue ? issue.title : named.title.trim();
+  const title = issue ? issue.title : from ? from.title : named.title.trim();
   const branch = !now ? null
     : found ? found.branch
     : story ? `story/${number}`
@@ -468,7 +481,7 @@ function main() {
   step("board", "Adding the task to the board…");
   const board = (args) => run(process.execPath, [BOARD, ...args, "--session", BOARD_SESSION], { cwd: main });
   // One task per piece of work: an open one for the same issue or branch in this repo is reused.
-  const open = json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
+  const open = from ?? json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
     .find((t) => t.stage !== "done" && ((branch && t.branch === branch) || (issue && t.issue?.number === number)));
   const detail = issue ? `Issue #${number}: ${issue.url}` : text;
   const task = open?.id ?? /deferred (?:#\d+ )?as #?(\w+)/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];

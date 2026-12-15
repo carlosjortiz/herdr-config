@@ -8,6 +8,9 @@
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
 // palette (mod.open, no props), it starts where the focused space is, with nothing locked: ⌫ changes it.
+// With { task } (a backlog card's Start, as `board agents` gives the task) it starts that task instead:
+// its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
+// and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
 // scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog
 // reads, so one line shows the step under way; the dialog closes once the new session is up.
 
@@ -96,7 +99,7 @@ export default class CreateTask extends View {
     this.agentText = "";
     this.handle = cx.focus_handle();
     this.handle.focus();
-    cx.timer.after(50, () => this.input.focus());
+    cx.timer.after(50, () => this.focusMain());
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
     // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape".
@@ -119,6 +122,15 @@ export default class CreateTask extends View {
     });
     // Where it opened: a space's own folder fixes workspace and space; a workspace root's, the workspace.
     const p = props() ?? {};
+    if (p.task) {
+      this.task = p.task;
+      const at = p.task.cwd;
+      this.ws = workspaces().find((w) => w.roots.some((r) => under(at, r))) ?? null;
+      const held = spaces().filter((s) => !s.machine && s.folder && under(at, s.folder)).sort((a, b) => b.folder.length - a.folder.length)[0];
+      this.space = { name: held?.name ?? at.split(/[\\/]/).filter(Boolean).pop(), folder: at };
+      this.locked = new Set(["workspace", "space"]);
+      return this.go("repo", cx);
+    }
     // From an anchor the space is given and locked; from the palette it is the focused one, unlocked.
     const palette = !p.global && !p.space;
     const own = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
@@ -145,6 +157,15 @@ export default class CreateTask extends View {
     closeOverlay(props().overlay);
   }
 
+  steps() {
+    return this.task ? ["workspace", "space", "repo", "confirm"] : STEPS;
+  }
+
+  // The field has the keyboard, except on the screen with nothing to type.
+  focusMain() {
+    (this.step === "confirm" ? this.handle : this.input).focus();
+  }
+
   // Move to a step with an empty field; Repo picks the only repo by itself.
   go(step, cx) {
     this.step = step;
@@ -157,13 +178,15 @@ export default class CreateTask extends View {
       else if (found && found.length === 1) return this.pickRepo(found[0], cx);
     }
     if (step === "issue") this.loadIssues(this.repo.path, cx);
+    if (step === "confirm") cx.timer.after(0, () => this.focusMain());
     cx.notify();
   }
 
   // The step ⌫ goes back to: the one before, past a Repo step that had one repo, never into a locked one.
   backTo() {
-    for (let j = STEPS.indexOf(this.step) - 1; j >= 0; j--) {
-      const step = STEPS[j];
+    const steps = this.steps();
+    for (let j = steps.indexOf(this.step) - 1; j >= 0; j--) {
+      const step = steps[j];
       if (this.locked.has(step)) return null;
       if (step === "repo" && (this.repos.get(norm(this.space?.folder)) ?? []).length <= 1) continue;
       return step;
@@ -209,7 +232,7 @@ export default class CreateTask extends View {
 
   pickRepo(repo, cx) {
     this.repo = repo;
-    this.go("issue", cx);
+    this.go(this.task ? "confirm" : "issue", cx);
   }
 
   // The current step's list, each row { id, name, detail, badge, pick }.
@@ -229,6 +252,7 @@ export default class CreateTask extends View {
       return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
         id: `repo-${r.name}`, name: r.name, detail: r.path, pick: (cx) => this.pickRepo(r, cx),
       }));
+    if (this.step === "confirm") return [{ id: "start-task", name: this.task.title, pick: (cx) => this.start(cx, { task: this.task.id }) }];
     const issues = this.issues.get(norm(this.repo?.path)) ?? [];
     const issueRow = (it) => ({
       id: `issue-${it.number}`, number: it.number, name: it.title,
@@ -261,7 +285,7 @@ export default class CreateTask extends View {
     this.agentAt = 0;
     this.agentInput.set_value("");
     cx.notify();
-    cx.timer.after(30, () => (open ? this.agentInput : this.input).focus());
+    cx.timer.after(30, () => (open ? this.agentInput.focus() : this.focusMain()));
   }
 
   // One ↵ reaches both the dialog's key handler and the focused field's submit: act on the first
@@ -286,7 +310,7 @@ export default class CreateTask extends View {
   // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
   enter(cx) {
     if (this.phase === "ask") return this.start(cx, this.last, true);
-    if (this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(30, () => this.input.focus()); return; }
+    if (this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(30, () => this.focusMain()); return; }
     if (this.phase !== "form") return;
     if (this.agentOpen) return this.pickAgent(this.agentRows()[this.agentAt ?? 0], cx);
     const rows = this.rows();
@@ -301,7 +325,7 @@ export default class CreateTask extends View {
     const log = `${appHome()}/data/create-task/run-${Date.now()}.jsonl`;
     const repoSpace = spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
     const args = [SCRIPT(), "--repo", this.repo.path, "--folder", this.space.folder, "--stage", this.stage, "--log", log,
-      ...(what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
+      ...(what.task ? ["--task", String(what.task)] : what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
       "--agent", this.agent.key, ...(this.agent.run ? ["--agent-run", JSON.stringify(this.agent.run)] : []),
       ...(repoSpace ? ["--space", repoSpace.id] : []),
       ...(existing ? ["--existing"] : [])];
@@ -364,7 +388,7 @@ export default class CreateTask extends View {
       const n = Math.min(this.rows().length, ROWS);
       this.at = n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0;
       cx.notify();
-    } else if (k === "tab" && !control && !alt) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
+    } else if (k === "tab" && !control && !alt && !this.task) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
     else if (k === "backspace" && !shift && this.renderedText === "" && !this.agentOpen) this.back(cx);
     else done = false;
     if (done) cx.stop_propagation();
@@ -402,9 +426,9 @@ export default class CreateTask extends View {
 
   header(t) {
     const shown = this.agent ?? {};
-    const steps = STEPS.filter((s) => s !== "repo" || (this.repos.get(norm(this.space?.folder)) ?? []).length > 1);
+    const steps = this.task ? [] : STEPS.filter((s) => s !== "repo" || (this.repos.get(norm(this.space?.folder)) ?? []).length > 1);
     return h_flex().gap(10).items_center()
-      .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child("New task"))
+      .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(this.task ? "Start task" : "New task"))
       .child(h_flex().id("agent-button").h(28).px(9).gap(7).items_center().rounded(7).border(1).flex_none()
         .border_color(this.agentOpen ? t.accent : t.border).bg(this.agentOpen ? t.selected : t.background)
         .when(this.phase === "form", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.setAgentOpen(!this.agentOpen, cx)))
@@ -481,6 +505,32 @@ export default class CreateTask extends View {
         .child("Esc close"));
   }
 
+  // A backlog task about to start: the task, what was written about it, and what starting does.
+  confirm(t) {
+    const task = this.task;
+    const detail = (task.detail ?? "").replace(/\s+/g, " ").trim();
+    const back = this.backTo();
+    return v_flex().gap(12)
+      .child(h_flex().gap(8).items_start()
+        .child(div().flex_none().text_size(14).text_color(t.accent).child(`#${task.id}`))
+        .child(div().flex_1().min_w(0).text_size(14).font_semibold().text_color(t.foreground).child(task.title)))
+      .when(Boolean(detail), (el) => el.child(div().p(10).rounded(8).border(1).border_color(t.border).bg(t.background)
+        .text_size(12).text_color(t.muted).child(detail.length > 420 ? detail.slice(0, 420) + "…" : detail)))
+      .child(div().text_size(12).text_color(t.muted).child(task.issue
+        ? `Starts issue #${task.issue.number}: its branch in ${this.repo.name}, and ${this.agent.name} on it. The task moves to To do.`
+        : `Makes its branch and worktree in ${this.repo.name}, and opens ${this.agent.name} on it. The task moves to To do.`))
+      .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
+      .child(h_flex().gap(14).pt(10).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
+        .child(div().flex_1())
+        .child("Alt+A agent")
+        .when(Boolean(back), (el) => el.child(`⌫ back to ${back}`))
+        .child("Esc close")
+        .child(h_flex().id("start-task").h(30).px(12).gap(8).items_center().rounded(7).border(1).border_color(t.accent).bg(t.selected)
+          .text_size(12.5).font_medium().text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => this.start(cx, { task: task.id }))
+          .child("Start").child(this.kbd(t, "↵"))));
+  }
+
   stageChip(t, id, label) {
     const on = this.stage === id;
     return h_flex().id(`stage-${id}`).h(26).px(10).items_center().rounded(6).border(1).flex_none()
@@ -508,13 +558,14 @@ export default class CreateTask extends View {
     this.renderedText = this.text;
     const footer = { running: "Esc hides it; the work goes on", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
     const issue = this.what?.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === this.what.issue);
+    const about = issue ? issue.title : this.what?.text ?? (this.what?.task ? this.task.title : null);
     return v_flex().id("create-task").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .relative().w_full().p(20).gap(13).bg(t.popover).text_size(13)
       .child(this.header(t))
       .when(Boolean(this.chips(t)), (el) => el.child(this.chips(t)))
-      .when(this.phase === "form", (el) => el.child(this.form(t)))
+      .when(this.phase === "form", (el) => el.child(this.step === "confirm" ? this.confirm(t) : this.form(t)))
       .when(this.phase === "running", (el) => el
-        .when(Boolean(issue || this.what?.text), (e2) => e2.child(div().text_size(13).text_color(t.muted).child(issue ? issue.title : this.what.text)))
+        .when(Boolean(about), (e2) => e2.child(div().text_size(13).text_color(t.muted).child(about)))
         .child(h_flex().gap(12).items_center().p(14).rounded(9).border(1).border_color(t.border).bg(t.background)
           .child(div().text_color(t.accent).child(div().frames(SPINNER, 90)))
           .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.foreground).child(this.label))))

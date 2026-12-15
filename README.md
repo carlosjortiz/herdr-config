@@ -49,7 +49,7 @@ closes, and its buttons float the panel over the board instead.
 | Windows | `my-diff` | A file's changes side by side, with hunks to stage or revert |
 | | `my-graph` | The repository's history as a graph |
 | | `my-file-preview` | One file in the viewer for its kind |
-| Dialogs | `create-task`, `task-detail` | New task from an issue or a description; a task's card in full |
+| Dialogs | `create-task`, `task-detail` | New task from an issue or a description, or a backlog task started with an agent; a task's card in full |
 | | `my-worktree`, `subspace`, `workspace` | New, open or remove a worktree; pick a folder for a space; edit a workspace |
 | | `my-file-ops` | New file, new folder, delete |
 | | `agent-launch`, `my-new-menu`, `my-picker`, `my-menu` | Start an agent; the + menu; go to a tab; context menus |

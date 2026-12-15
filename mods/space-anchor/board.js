@@ -92,6 +92,11 @@ function openTask(task, entry) {
   openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
 }
 
+// A backlog task starts from the New task dialog (mods/create-task), which shows it and asks for the agent.
+function startTask(task) {
+  openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
+}
+
 // What the global board needs to say where each card belongs, read from Herdr once per render: every
 // space of this computer with its place, the parent map, and each top space's workspace. Asking spaces()
 // and panes() per card made a render with many spaces run out of time.
@@ -222,7 +227,8 @@ function chip(t, id, icon, label, color, url) {
 // A task, as a GitHub card: a header with its stage, its id and where it belongs, its workspace (on the global board),
 // the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
 // pull request, the session working on it, its branch (or how it ended) and the session's steps, and
-// why it is paused. What was written about it is read in the dialog, not cut short here.
+// why it is paused. What was written about it is read in the dialog, not cut short here. A backlog
+// task has a Start button in its header.
 function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
@@ -243,6 +249,12 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
       .child(stageIcon(t, task.stage, 14))
       .child(div().flex_1().min_w(0).child(lineageRow(t, `anchor-task-${task.id}`, task.cwd, ix, id)))
       .when(Boolean(mark), (el) => el.child(mark))
+      .when(task.stage === "backlog", (el) => el.child(h_flex().id(`anchor-task-${task.id}-start`).flex_none().h(20).px(7).gap(4).items_center()
+        .rounded(10).border(1).border_color(t.border).text_size(10.5).font_medium().text_color(t.muted).cursor_pointer()
+        .hover((st) => st.bg(t.selected).border_color(t.accent).text_color(t.foreground)).tooltip("Start it with an agent")
+        .on_click((_e, cx) => { cx.stop_propagation(); startTask(task); })
+        .child(svg("mods/space-anchor/icons/play.svg").size(9).flex_none().text_color(t.muted))
+        .child("Start")))
       .when(Boolean(ws), (el) => el.child(ws)))
     .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
     .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(5).flex_wrap().min_w(0)

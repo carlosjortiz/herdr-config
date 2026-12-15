@@ -4,7 +4,8 @@
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
 // the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step;
-// from the command palette, the focused space prefilled and unlocked.
+// from the command palette, the focused space prefilled and unlocked; a backlog task's Start ({ task }):
+// the task shown, ↵ runs --task with the agent picked, and a folder with two repos asks for the repo first.
 // Each case remounts the dialog; a failed check lands in the result's errors.
 import { ok, space, tab } from "./lib.mjs";
 import { serialize } from "../runtime.mjs";
@@ -206,5 +207,38 @@ export default {
     check(!text().includes("chip-space") && text().includes("sp-spS") && text().includes("chip-workspace"), "⌫ goes back to Space, the workspace kept");
     await key("backspace");
     check(text().includes("ws-w1") && !text().includes("chip-workspace"), "⌫ again goes back to Workspace");
+
+    // 8. A backlog task's Start: no field, the task and what was written about it; Tab changes nothing;
+    // Alt+A picks the agent; ↵ runs --task from the task's folder, and done closes.
+    const TASK = { id: "1504", title: "Verify the shared lib", detail: "After the next restart\nopen each panel once.", cwd: SANDBOX, stage: "backlog", issue: null };
+    await mount({ task: TASK, overlay: "ov10" });
+    check(text().includes("Start task") && text().includes("#1504") && text().includes("After the next restart open each panel once."), "the task and its detail are shown");
+    check(text().includes("chip-space") && text().includes("lock.svg") && !text().includes("stage-backlog") && !text().includes("issue-1072"), "its place locked, no issue list, no stage chips");
+    await key("tab");
+    await key("a", { alt: true });
+    await type("p", "agentInput");
+    await key("enter");
+    check(sim.view.agent.key === "pi" && text().includes("opens Pi on it"), "Alt+A picks the agent, and the screen names it");
+    before = closes();
+    await key("enter");
+    await sim.advance(400);
+    check(arg("--task") === "1504" && arg("--issue") === undefined && arg("--text") === undefined, "↵ runs --task, no issue, no text");
+    check(arg("--stage") === "todo" && arg("--folder") === SANDBOX && arg("--agent") === "pi" && arg("--repo") === "D:/personal/create-task-sandbox", "todo, from the task's folder, on its repo, with Pi");
+    check(closes() === before + 1, "done closes the dialog");
+    // The Start button does what ↵ does.
+    await mount({ task: TASK, overlay: "ov11" });
+    const ran = runs().length;
+    await sim.click("start-task");
+    await sim.advance(400);
+    check(runs().length === ran + 1 && arg("--task") === "1504", "the Start button runs it");
+    // A folder with two repos: Repo first, then the task; ⌫ goes back to Repo.
+    await mount({ task: { ...TASK, cwd: CAOS, issue: { number: 3, url: "u" } }, overlay: "ov12" });
+    check(text().includes("repo-caos-api") && !text().includes("#1504"), "two repos: the Repo step first");
+    await type("api");
+    await key("enter");
+    await sim.advance(200);
+    check(text().includes("#1504") && text().includes("Starts issue #3") && text().includes("back to repo"), "then the task, which says its issue starts");
+    await key("backspace");
+    check(text().includes("repo-caos-api"), "⌫ goes back to Repo");
   },
 };

@@ -1,9 +1,9 @@
 // A task of the anchor's board, read in a dialog: its stage, id and title, its issue and pull request,
 // why it is paused, what was written about it, where it came from, and a way to the agent working on
-// it. Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
+// it; a backlog task can start from here (the create-task dialog). Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { props, closeOverlay, theme, run, home } from "herdr";
+import { props, closeOverlay, openOverlay, theme, run, home } from "herdr";
 
 // Each stage's title and the theme color of its icon, as the anchor draws them.
 const STAGES = {
@@ -85,6 +85,10 @@ export default class TaskDetail extends View {
         .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch))))
       .child(h_flex().gap(8).justify_end()
         .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
+        .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", false, () => {
+          close();
+          openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
+        })))
         .child(button("td-close", "Close", true, close)));
   }
 }
