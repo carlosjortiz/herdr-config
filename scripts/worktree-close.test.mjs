@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide } from "./worktree-close.mjs";
+import { openFolders } from "./worktree-sweep.mjs";
 
 const TREE = "D:/code/app/.worktrees/feat-x";
 const term = (address, cwd, over = {}) => ({ address, cwd, state: "live", parent: null, labels: {}, status: null, ...over });
@@ -59,4 +60,15 @@ test("live terminals say whose a space is, over the finished ones", () => {
   const old = pane("t1", "D:\\code\\app", "spA", { state: "finished" });
   assert.deepEqual(decide(TREE, [old, pane("t2", TREE, "spA")]).spaces, ["spA"]);
   assert.deepEqual(decide(TREE, [pane("t3", TREE, "spB", { state: "finished" }), pane("t4", "D:\\code\\app", "spB")]).spaces, []);
+});
+
+test("the sweep looks at each folder of an existing space's terminals once", () => {
+  const all = [
+    pane("t1", "D:\\code\\app", "spMain"),
+    pane("t2", "d:/code/app/", "spMain", { state: "finished" }),
+    pane("t3", TREE, "spA", { state: "finished" }),
+    pane("t4", "D:\\gone", "spGone"),
+    term("t5", "D:\\helper"),
+  ];
+  assert.deepEqual(openFolders(all, ["spMain", "spA"]), ["D:\\code\\app", TREE]);
 });

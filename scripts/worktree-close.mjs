@@ -3,10 +3,11 @@
 // The board runs it (config.json's onMerged in ~/.agent-board) when a task taken in a linked
 // worktree reaches done by its merged pull request, and again every minute while it exits 1.
 //
-//   node ~/.config/herdr-app/scripts/worktree-close.mjs <folder> [--branch <b>] [--task <id>] [--pr <n>]
+//   node ~/.config/herdr-app/scripts/worktree-close.mjs <folder> [--branch <b>] [--head <sha>] [--task <id>] [--pr <n>]
 //
+// worktree-sweep.mjs runs the same once a day over every worktree open in Herdr.
 // Exit 0: removed, or nothing for it to do (no such folder, the main checkout, a locked worktree,
-// another branch checked out there since). Exit 1: left as it is for now, try again:
+// another branch checked out there since, commits made after the merged pull request's --head). Exit 1: left as it is for now, try again:
 //   - uncommitted changes, or commits that are on no remote (in a submodule too);
 //   - an agent of its space is at work;
 //   - a terminal of another space stands in the folder;
@@ -53,16 +54,16 @@ export function decide(path, terminals, known = null) {
   return { spaces, ends: addresses(ends), busy: addresses(busy), foreign: addresses(foreign) };
 }
 
-const run = (cmd, args, cwd) => {
+export const run = (cmd, args, cwd) => {
   try {
     return { ok: true, out: execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 30_000 }).trim() };
   } catch (error) {
     return { ok: false, out: String(error.stderr || error.stdout || error.message).trim() };
   }
 };
-const git = (cwd, ...args) => run("git", ["--no-optional-locks", ...args], cwd);
+export const git = (cwd, ...args) => run("git", ["--no-optional-locks", ...args], cwd);
 
-function terminals(all = true) {
+export function terminals(all = true) {
   const list = run("hc", ["ls", "--json", ...(all ? ["--all"] : [])]);
   if (!list.ok) return null;
   return JSON.parse(list.out).terminals.map((t) => {
@@ -86,17 +87,28 @@ function unsaved(dir, name) {
   return count.out === "0" ? "" : `${name} has ${count.out} commit(s) that are on no remote`;
 }
 
-function main() {
-  const { values: opts, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { branch: { type: "string" }, task: { type: "string" }, pr: { type: "string" } },
-  });
-  const given = positionals[0];
-  if (!given) {
-    console.error("worktree-close: give the worktree's folder.");
-    process.exit(2);
-  }
+// The ids of the spaces Herdr has now; null when it can't be read.
+export function knownSpaces() {
+  try { return Object.keys(JSON.parse(readFileSync(join(homedir(), ".config", "herdr-app", "view.json"), "utf8")).spaces); } catch { return null; }
+}
 
+class Ended {
+  constructor(code, message) { Object.assign(this, { code, message }); }
+}
+
+// Close the worktree holding `given`: { code, message }, code as this script exits. `opts.branch`:
+// the branch it must still be on. `opts.head`: the commit of its merged pull request, which must
+// hold every commit of the worktree. `opts.pr` is for the log.
+export function closeWorktree(given, opts = {}) {
+  try {
+    return closing(given, opts);
+  } catch (ended) {
+    if (ended instanceof Ended) return { code: ended.code, message: ended.message };
+    throw ended;
+  }
+}
+
+function closing(given, opts) {
   const data = join(homedir(), ".config", "herdr-app", "data", "worktree-close");
   const stateFile = join(data, "state.json");
   const what = `${given}${opts.pr ? ` (PR #${opts.pr})` : ""}`;
@@ -111,8 +123,7 @@ function main() {
       else state[norm(given)] = message;
       writeFileSync(stateFile, JSON.stringify(state));
     }
-    console.log(message);
-    process.exit(code);
+    throw new Ended(code, message);
   };
 
   if (!existsSync(given)) end(0, "no such folder, nothing to close");
@@ -130,6 +141,10 @@ function main() {
     .split(/\n\n+/).map((r) => r.split("\n")).find(([first]) => norm(first.replace(/^worktree /, "")) === norm(top.out));
   if (record?.some((field) => field === "locked" || field.startsWith("locked "))) end(0, "the worktree is locked, left alone");
 
+  const head = git(top.out, "rev-parse", "HEAD").out;
+  if (opts.head && head !== opts.head && !git(top.out, "merge-base", "--is-ancestor", head, opts.head).ok)
+    end(0, `${branch} went on after its pull request merged: left alone`);
+
   const dirty = unsaved(top.out, "the worktree");
   if (dirty) end(1, dirty);
   const subs = git(top.out, "submodule", "foreach", "--quiet", "--recursive", "echo $displaypath");
@@ -141,9 +156,7 @@ function main() {
 
   const all = terminals();
   if (!all) end(1, "hc did not list the terminals");
-  let known = null;
-  try { known = Object.keys(JSON.parse(readFileSync(join(homedir(), ".config", "herdr-app", "view.json"), "utf8")).spaces); } catch {}
-  const plan = decide(top.out, all, known);
+  const plan = decide(top.out, all, knownSpaces());
   if (plan.busy.length) end(1, `an agent is at work there (${plan.busy.join(", ")})`);
   if (plan.foreign.length) end(1, `a terminal of another space stands in it (${plan.foreign.join(", ")})`);
 
@@ -163,6 +176,20 @@ function main() {
   const removed = git(mainCheckout, "worktree", "remove", ...(submodules.length ? ["--force"] : []), top.out);
   if (!removed.ok) end(1, `git worktree remove failed: ${removed.out}`);
   end(0, `removed${plan.spaces.length ? `, with its space` : ""}; branch ${branch} kept`);
+}
+
+function main() {
+  const { values: opts, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { branch: { type: "string" }, task: { type: "string" }, pr: { type: "string" }, head: { type: "string" } },
+  });
+  if (!positionals[0]) {
+    console.error("worktree-close: give the worktree's folder.");
+    process.exit(2);
+  }
+  const { code, message } = closeWorktree(positionals[0], opts);
+  console.log(message);
+  process.exit(code);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
