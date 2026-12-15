@@ -58,4 +58,6 @@
   did goes to `data/claude-resume/log.txt`.
 - In a live test of the Inbox, a left click anywhere on a notification row opens it in the browser and marks
   it read on GitHub, which can't be undone. Leave the view with Esc, never with a click meant to drop focus,
-  and click only on coordinates you read from a fresh shot.
+  and click only on coordinates you read from a fresh shot. Move the pointer there first and wait a second
+  before the click: herdr hit-tests a press against the last pointer move, so a click sent with its move can
+  land on what was under the pointer before (a right-click opened All's menu instead of Treew's).
