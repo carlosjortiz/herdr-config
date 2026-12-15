@@ -74,6 +74,9 @@ export default class Inbox extends View {
     // A view's own rules are fixed: shown, never edited here.
     this.quick = { rules: [] };
     this.quickView = null;
+    // A view's rules being edited ({ id, name, rules }), saved only with Save rules: while it is there the
+    // chips, the picker and the list work on it instead of the quick filters.
+    this.draft = null;
     // The open value picker: { id: "add" or a chip's, field }, and the text that narrows its values.
     this.picking = null;
     this.pickQuery = "";
@@ -124,7 +127,14 @@ export default class Inbox extends View {
     // was chosen), except for Rename, whose name field takes it.
     if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
-    else if (rule && this.target) this.editQuick((f) => addRule(f, rule[1], rule[2], this.target[rule[1]]), cx);
+    else if (rule && this.target) this.editChips((f) => addRule(f, rule[1], rule[2], this.target[rule[1]]), cx);
+    else if (c === "edit" && this.filterId) {
+      const f = saved().find((x) => x.id === this.filterId);
+      if (f) {
+        setShared("inbox.active", f.id);
+        this.draft = { id: f.id, name: f.name, rules: f.rules };
+      }
+    }
     else if (c === "rename" && this.filterId) {
       const f = saved().find((x) => x.id === this.filterId);
       if (f) this.startNaming({ id: f.id }, f.name, cx);
@@ -136,8 +146,21 @@ export default class Inbox extends View {
     else if ((c === "up" || c === "down") && this.filterId) saveFilters(move(saved(), this.filterId, c === "up" ? -1 : 1));
   }
 
-  editQuick(edit, cx) {
-    this.quick = edit(this.quick);
+  // What the chips and the picker change: the rules being edited, else the quick filters.
+  get chips() {
+    return this.draft ?? this.quick;
+  }
+
+  editChips(edit, cx) {
+    if (this.draft) this.draft = edit(this.draft);
+    else this.quick = edit(this.quick);
+    cx.notify();
+  }
+
+  saveDraft(cx) {
+    const draft = this.draft;
+    this.draft = null;
+    if (draft) saveFilters(saved().map((f) => (f.id === draft.id ? { ...f, rules: draft.rules } : f)));
     cx.notify();
   }
 
@@ -255,7 +278,7 @@ export default class Inbox extends View {
     if (kept.length < Object.keys(read).length) setShared("inbox.read", Object.fromEntries(kept));
   }
 
-  // A filter's menu: Set as default (All too), Move up/down (All stays first), Rename…, Delete; only the
+  // A view's menu: Set as default (All too), Move up/down (All stays first), Edit rules…, Rename…, Delete; only the
   // items that would do something.
   filterMenu(d, f) {
     const at = d.filters.indexOf(f);
@@ -264,7 +287,7 @@ export default class Inbox extends View {
       [...(f.id !== d.def ? [["Set as default", "inbox.default", {}]] : []),
         ...(custom && at > 1 ? [["Move up", "inbox.up", {}]] : []),
         ...(custom && at < d.filters.length - 1 ? [["Move down", "inbox.down", {}]] : [])],
-      custom ? [["Rename…", "inbox.rename", {}], ["Delete", "inbox.delete", {}]] : [],
+      custom ? [["Edit rules…", "inbox.edit", {}], ["Rename…", "inbox.rename", {}], ["Delete", "inbox.delete", {}]] : [],
     ];
     if (!list.some((g) => g.length)) return;
     this.filterId = f.id;
@@ -299,8 +322,8 @@ export default class Inbox extends View {
     const field = this.picking.field;
     const label = (v) => (field === "reason" ? reasonLabel(v) : v);
     const q = this.pickQuery.trim().toLowerCase();
-    const values = pickValues(d.base, this.quick, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
-    const has = (op, v) => this.quick.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
+    const values = pickValues(this.draft ? d.items : d.base, this.chips, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
+    const has = (op, v) => this.chips.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
     const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
       .text_color(f === field ? t.foreground : t.muted).when(f === field, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => {
@@ -318,7 +341,7 @@ export default class Inbox extends View {
       return h_flex().id(`inbox-pick-${op}-${field}-${v}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6).border(1)
         .border_color(on ? color : t.border).when(on, (el) => el.bg(color)).cursor_pointer().hover((s) => s.border_color(color))
         .tooltip(on ? `${name} (on)` : name)
-        .on_click((_e, cx) => this.editQuick((f) => toggleValue(f, field, op, v), cx))
+        .on_click((_e, cx) => this.editChips((f) => toggleValue(f, field, op, v), cx))
         .child(svg(`mods/inbox/${op === "only" ? "check" : "minus"}.svg`).size(12).text_color(on ? t.background : t.muted));
     };
     const head = (text) => h_flex().w(26).flex_none().justify_center().child(text);
@@ -361,12 +384,12 @@ export default class Inbox extends View {
       .bg(t.raised).text_size(12.5).overflow_hidden()
       .child(div().px(9).text_color(t.muted).child(FIELD_NAME[r.field] ?? r.field))
       .child(seg(`inbox-chip-op-${key}`).text_color(only ? t.accent : t.ansi3).tooltip(only ? "Turn into is not" : "Turn into is")
-        .on_click((_e, cx) => this.editQuick((f) => flipRule(f, r.field, r.op), cx))
+        .on_click((_e, cx) => this.editChips((f) => flipRule(f, r.field, r.op), cx))
         .child(only ? "is" : "is not"))
       .child(this.picker(t, d, `chip-${key}`, r.field, seg(`inbox-chip-values-${key}`).text_color(t.foreground)
         .child(div().max_w(260).truncate().child(values))))
       .child(seg(`inbox-chip-x-${key}`).px(8).text_color(t.dim).tooltip("Remove this rule")
-        .on_click((_e, cx) => this.editQuick((f) => dropRule(f, r.field, r.op), cx))
+        .on_click((_e, cx) => this.editChips((f) => dropRule(f, r.field, r.op), cx))
         .child("×"));
   }
 
@@ -379,15 +402,27 @@ export default class Inbox extends View {
       .children(label);
     const add = h_flex().id("inbox-filter-add").flex_none().h(28).px(10).gap(6).items_center().rounded(7).border(1).border_dashed()
       .border_color(t.border).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .child("+ Filter");
-    const used = new Set(this.quick.rules.map((r) => r.field));
+      .child(this.draft ? "+ Rule" : "+ Filter");
+    const used = new Set(this.chips.rules.map((r) => r.field));
+    const first = ["org", "repo", "reason"].find((f) => !used.has(f)) ?? "org";
+    if (this.draft) {
+      return h_flex().flex_none().gap(8).items_center()
+        .child(h_flex().flex_1().min_w(0).gap(8).items_center().flex_wrap()
+          .child(div().flex_none().text_size(12.5).text_color(t.accent).child(`Rules of ${this.draft.name}`))
+          .children(this.draft.rules.map((r) => this.chip(t, d, r)))
+          .child(this.picker(t, d, "add", first, add)))
+        .child(button("inbox-edit-cancel", ["Cancel"], true, (_e, cx) => { this.draft = null; this.picking = null; cx.notify(); }))
+        .child(h_flex().id("inbox-edit-save").flex_none().h(30).px(12).items_center().rounded(7).bg(t.accent).text_size(12.5)
+          .text_color(t.accent_foreground).cursor_pointer().hover((s) => s.opacity(0.9)).on_click((_e, cx) => this.saveDraft(cx))
+          .child("Save rules"));
+    }
     const quick = this.quick.rules.length > 0;
     return h_flex().flex_none().gap(8).items_center()
       .child(h_flex().flex_1().min_w(0).gap(8).items_center().flex_wrap()
         .children(d.active.rules.map((r) => this.ruleChip(t, d, r)))
         .when(d.active.rules.length > 0, (el) => el.child(div().w(1).h(20).mx(2).flex_none().bg(t.border)))
         .children(this.quick.rules.map((r) => this.chip(t, d, r)))
-        .child(this.picker(t, d, "add", ["org", "repo", "reason"].find((f) => !used.has(f)) ?? "org", add))
+        .child(this.picker(t, d, "add", first, add))
         .when(quick, (el) => el.child(h_flex().id("inbox-save-view").flex_none().h(28).px(8).items_center().rounded(7)
           .text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip("A new view with these rules").on_click((_e, cx) => this.saveAsView(d, cx)).child("Save as view"))))
@@ -514,7 +549,8 @@ export default class Inbox extends View {
       this.quick = { rules: [] };
       this.picking = null;
     }
-    const passing = d.base.filter((it) => matches(this.quick, it));
+    if (this.draft && this.draft.id !== d.active.id) this.draft = null;
+    const passing = this.draft ? d.items.filter((it) => matches(this.draft, it)) : d.base.filter((it) => matches(this.quick, it));
     const shown = search(passing, this.query);
     // Picked rows no longer shown (read, filtered out) leave the selection.
     const ids = new Set(shown.map((it) => it.id));
@@ -526,6 +562,7 @@ export default class Inbox extends View {
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
         if (this.picking) { this.picking = null; this.handle.focus(); }
+        else if (this.draft) this.draft = null;
         else if (this.naming) { this.naming = null; this.handle.focus(); }
         else if (this.typing) { this.typing = false; this.handle.focus(); }
         else if (this.selecting) this.clearSelection();
@@ -541,7 +578,7 @@ export default class Inbox extends View {
           .child(this.toolbar(t, d, shown, picked))
           .child(this.list(t, d, passing, shown))))
       .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
-        .child(hint("Esc", this.selecting ? "clear the selection" : "back to work"))
+        .child(hint("Esc", this.draft ? "cancel editing" : this.selecting ? "clear the selection" : "back to work"))
         .child(hint("Click", this.selecting ? "select" : "open in the browser"))
         .when(this.selecting, (el) => el.child(hint("Shift-click", "select a range")))
         .child(hint("Right-click", "filter by it")));
