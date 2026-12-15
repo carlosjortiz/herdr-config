@@ -1,15 +1,91 @@
 # herdr-config
 
-My herdr setup in one repo: settings, keys, programs, my layout, my theme and my mods.
+My herdr setup in one repo: settings, keys, programs, my layout, my theme, my mods and the scripts around them.
 
 | Path | What it is |
 | --- | --- |
 | `settings.json` | Zoom, sounds, fonts, layout options, worktree folder |
 | `keys.json` | Every key binding |
-| `programs.json` | How programs show (name, icon, tile) |
+| `programs.json` | How programs show (name, icon, tile) and how they start |
 | `layouts/my-main.json` | My layout, a clone of herdr's `main` |
 | `themes/atom-one-dark.json` | My theme |
-| `mods/` | My mods: `agent-launch`, `my-agents`, `my-menu`, `my-pane`, `my-spaces`, `my-tabs`, `space-anchor`, `subspace`, `workspace` |
+| `mods/` | My 25 mods (below) |
+| `scripts/` | Helpers for agents, Claude Code hooks, and the mod simulator (below) |
+| `AGENTS.local.md` | Notes for agents that work on this setup: read it before a live test |
+| `.wade/tasks.json` | The GitHub project the task board mirrors this repo's tasks to |
+
+## The layout
+
+```
+┌ sidebar ──────┬ work ───────────────────────────────┬ panel ────┐
+│ my-brand      │ my-tabs                             │ my-files  │
+│ my-spaces     ├─────────────────────────────────────┤    or     │
+│ my-agents     │ panes, each under a my-pane header  │ my-changes│
+│ my-footer     │ (first tab of a space: space-anchor)│           │
+└───────────────┴─────────────────────────────────────┴───────────┘
+  my-brand swaps the work area for the global task board or the inbox
+```
+
+The side panel shows Files or Changes, one choice per space (my-tabs keeps it). On the anchor tab it
+closes, and its buttons float the panel over the board instead.
+
+## Mods
+
+| Where | Mod | What it does |
+| --- | --- | --- |
+| Sidebar | `my-brand` | Top bar: search, and the buttons that open the global task board and the inbox. Runs the inbox poller |
+| | `my-spaces` | Workspaces and their spaces, with worktrees and subspaces under their parent |
+| | `my-agents` | Agents or shells, grouped or by priority |
+| | `my-footer` | Settings and Add machine |
+| Work area | `my-tabs` | The tab bar, the side panel's buttons, pull and push chips |
+| | `my-pane` | A pane's header |
+| | `space-anchor` | A space's first tab: its task board by stage, its agents with no task, and a search over closed sessions to resume. With `{ global: true }`, the board of every workspace |
+| | `session-loader` | Shows a new tab at once while its program starts |
+| | `inbox` | GitHub notifications with saved views |
+| Side panel | `my-files` | File browser of the focused pane's folder |
+| | `my-changes` | Uncommitted changes, the session's commits, the branch against its remote |
+| Windows | `my-diff` | A file's changes side by side, with hunks to stage or revert |
+| | `my-graph` | The repository's history as a graph |
+| | `my-file-preview` | One file in the viewer for its kind |
+| Dialogs | `create-task`, `task-detail` | New task from an issue or a description; a task's card in full |
+| | `my-worktree`, `subspace`, `workspace` | New, open or remove a worktree; pick a folder for a space; edit a workspace |
+| | `my-file-ops` | New file, new folder, delete |
+| | `agent-launch`, `my-new-menu`, `my-picker`, `my-menu` | Start an agent; the + menu; go to a tab; context menus |
+| | `my-toast` | How notifications look |
+
+## Code shared by copy
+
+A mod can only import files from its own folder. Code that several mods need lives in one of them, the
+source, and a script copies it into the others. Edit the source, run the script, commit both.
+`--check` only says whether a copy is stale.
+
+| Script | Source | Copied into | What the code is |
+| --- | --- | --- | --- |
+| `sync-hunks.py` | `my-changes/hunks.js` | `my-diff` | Parse a diff into hunks, stage and revert one |
+| `sync-remote.py` | `my-changes/remote.js` | `my-graph`, `my-tabs`, `my-spaces` | The branch against its remote: pull, push, PR and their buttons |
+| `sync-folders.py` | `subspace/folders.js` (+ `dirs.cmd`) | `my-worktree` | The folder browser |
+| `sync-board-client.py` | `space-anchor/board-client.js` | `my-changes` | Reads of the task board |
+| `sync-inbox.py` | `inbox/inbox.js`, `poll.js` | `my-brand` | The inbox's core and its poller |
+
+## Other scripts
+
+| Script | What it does |
+| --- | --- |
+| `worktree.mjs` | Makes a worktree where the New worktree dialog would and opens its space |
+| `create-task.mjs` | Creates a task as the Create task button does: branch, board task, Claude session |
+| `claude-main.mjs` | Claude Code hook: labels a terminal `main=free` while only sub-agents run |
+| `claude-resume.mjs` | Claude Code hook: brings sessions back into their terminals after a reboot |
+| `shot.py` | Screenshot with a given side panel shown, then puts the person's panel back |
+| `perf-sample.ps1` | Samples what the herdr window and its mods cost while it runs |
+| `modsim/` | A fake herdr host: plays a scenario against one mod (`run.mjs`), or against the mod as committed and as it is now (`compare.mjs`) |
+
+## The task board
+
+Tasks come from the `board` CLI (`D:\personal\agent-plugins\board`): work put off, issues and features,
+each in a stage from backlog to done. `space-anchor` shows them; `my-changes` asks the board which
+session runs in a terminal. Claude Code's hooks report what each session does, so an agent writes
+nothing to the board to show progress. The mods read through `board serve`, which herdr-core runs as
+the terminal `board-server`.
 
 ## How herdr reads it
 
@@ -25,6 +101,8 @@ The script copies the live folder into the repo first (the live files win), keep
 
 ## Add a new mod
 
-Herdr writes a new mod to `mods/<name>/`. Add a line `!/mods/<name>/` to `.gitignore`, then commit.
+1. Add a line `!/mods/<name>/` to `.gitignore`.
+2. Write `mods/<name>/mod.json` first (`"place": "none"` for an overlay or a tab mod), then `main.js`. Herdr loads a mod as soon as `main.js` appears; with no `mod.json` it places the mod as a column in the layout and saves that.
+3. Commit.
 
 Herdr's own layouts and mods (`main`, `terminals`, `win98`, `files`, `spaces`...) are replaced on every start. Do not edit them. Clone one with `herdr-app do mod.clone` or `layout.clone` and edit the clone.
