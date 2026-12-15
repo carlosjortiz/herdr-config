@@ -2,9 +2,10 @@
 // Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get, and the download as it goes.
-// The card's Update button starts that agent's update, each on its own; a click on an icon does
-// nothing. While it downloads the card has Cancel, which drops what was downloaded, and for the two
-// big binaries Pause, which keeps it for Resume. One started here that fails turns its icon's dot red and says why in the card, until its
+// The card's buttons stand right of the versions, icons only, each named by its tooltip. Update
+// starts that agent's update, each on its own; a click on an icon in the bar does nothing. While it
+// downloads the card has Cancel, which drops what was downloaded, and for the two big binaries
+// Pause, which keeps it for Resume. One started here that fails turns its icon's dot red and says why in the card, until its
 // "Got it" is pressed or "Try again" is, which goes on from what it had downloaded. An update that
 // failed any other way says nothing.
 //
@@ -22,7 +23,7 @@ const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { available: 140, running: 182, installing: 142, paused: 182, failed: 168 };
+const CARD_W = 288, CARD_H = { available: 104, running: 144, paused: 144, failed: 134 };
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -109,8 +110,8 @@ function update(card) {
 
 const blockWidth = (count) => (count ? 2 * PAD + count * ICON + (count - 1) * GAP : 0);
 
-// What decides a card's height: its kind, and whether its update is past the point it can be stopped.
-const shape = (c) => (c.kind === "running" && c.phase === "installing" ? "installing" : c.kind);
+// What decides a card's height.
+const shape = (c) => c.kind;
 
 // Pause an agent's download, or with `discard` cancel it.
 function stop(card, discard) {
@@ -185,12 +186,23 @@ export default class Updates extends View {
         .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
     const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
-    // The card is a window: a press on a button must not drag it.
-    const button = (id, label, primary, action) => h_flex().id(id).flex_1().h(28).gap(6).items_center().justify_center().rounded(7).border(1)
-      .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised).text_size(12).font_medium()
-      .text_color(primary ? t.accent_foreground : t.foreground).cursor_pointer().hover((s) => (primary ? s.opacity(0.88) : s.bg(t.hover)))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).children(label);
-    const get = (label) => button("updates-go", [svg("mods/my-updates/download.svg").size(12).flex_none(), label], true, () => update(c));
+    // An icon button, named by its tooltip. The card is a window: a press on one must not drag it.
+    const button = (id, icon, tip, primary, action) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).border(1)
+      .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
+      .text_color(primary ? t.accent_foreground : t.muted).cursor_pointer().tooltip(tip)
+      .hover((s) => (primary ? s.opacity(0.88) : s.bg(t.hover).text_color(t.foreground)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
+      .child(svg(`mods/my-updates/${icon}.svg`).size(13).flex_none());
+    const cancel = () => button("updates-cancel", "close", "Cancel and drop what was downloaded", false, () => stop(c, true));
+    // What can be done now: get it; stop a download, dropping it or keeping it where its agent's
+    // goes on from a part; go on with a paused one; and for one that failed, say it was seen (the
+    // agent goes back to a plain update to get) or try again.
+    const actions = running
+      ? (stoppable ? [...(c.resume ? [button("updates-pause", "pause", "Pause", false, () => stop(c, false))] : []), cancel()] : [])
+      : paused ? [cancel(), button("updates-go", "play", "Resume", true, () => update(c))]
+      : failed ? [button("updates-seen", "check", "Got it", false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job })),
+        button("updates-go", "retry", "Try again", true, () => update(c))]
+      : [button("updates-go", "download", "Update", true, () => update(c))];
     // A press here must not drag the card, which is a window.
     return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -206,26 +218,17 @@ export default class Updates extends View {
           .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
         .when(!running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
           .text_size(10.5).text_color(t.muted).child(megabytes(c.size)))))
-      .child(h_flex().gap(8).items_center()
+      .child(h_flex().h(26).gap(8).items_center()
         .child(version(c.from, false))
         .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
-        .child(version(c.to, true)))
+        .child(version(c.to, true))
+        .child(div().flex_1())
+        .child(h_flex().flex_none().gap(6).items_center().children(actions)))
       .when(running || paused || failed, (el) => el.child(v_flex().gap(6)
         .when(running || paused, (el) => el.child(bar))
         .child(h_flex().gap(8).items_center().text_size(11.5)
           .child(div().flex_1().min_w(0).truncate().text_color(failed ? t.muted : t.dim).child(hint))
-          .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))))
-      // A download can be stopped: dropped, or kept to go on later where its agent's can.
-      .when(stoppable, (el) => el.child(h_flex().gap(8).items_center()
-        .child(button("updates-cancel", ["Cancel"], false, () => stop(c, true)))
-        .when(c.resume, (el) => el.child(button("updates-pause", ["Pause"], false, () => stop(c, false))))))
-      .when(paused, (el) => el.child(h_flex().gap(8).items_center()
-        .child(button("updates-cancel", ["Cancel"], false, () => stop(c, true)))
-        .child(get("Resume"))))
-      .when(!running && !paused, (el) => el.child(h_flex().gap(8).items_center()
-        // Seen: the agent goes back to a plain update to get.
-        .when(failed, (el) => el.child(button("updates-seen", ["Got it"], false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job }))))
-        .child(get(failed ? "Try again" : "Update"))));
+          .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))));
   }
 
   render() {
