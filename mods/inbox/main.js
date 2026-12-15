@@ -40,7 +40,7 @@ const short = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).f
 function menu(list, width) {
   const shown = list.filter((g) => g.length);
   const items = shown.flatMap((g, at) => g.map((it, i) => (at && !i ? [...it, true] : it)));
-  openOverlay({ mod: "my-menu", kind: "popup", width, height: MENU_PAD + items.length * MENU_ROW + (shown.length - 1) * MENU_LINE, props: { tab: "list", items } });
+  openOverlay({ mod: "my-menu", kind: "popup", width, height: MENU_PAD + items.length * MENU_ROW + (shown.length - 1) * MENU_LINE, props: { tab: "list", items, closed: "inbox.focus" } });
 }
 
 function kbd(t, label) {
@@ -99,6 +99,9 @@ export default class Inbox extends View {
   command(c, cx) {
     const rule = ROW_RULES.flat().find(([name]) => name === c);
     const add = /^add-(\d+)$/.exec(c);
+    // A menu took the keyboard: it comes back here when the menu closes (my-menu sends "focus" when nothing
+    // was chosen), except for Rename, whose name field takes it.
+    if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
     else if (rule && this.target) this.addToActive({ field: rule[1], op: rule[2], value: this.target[rule[1]] }, rule[3](this.target), cx);
     else if (add && this.adds[+add[1]]) this.addToActive(this.adds[+add[1]].rule, this.adds[+add[1]].label, cx);
@@ -190,7 +193,7 @@ export default class Inbox extends View {
 
   rowMenu(it) {
     this.target = it;
-    menu([[["Mark as read", "inbox.read", {}]], ...ROW_RULES.map((g) => g.map(([c, , , label]) => [label(it), `inbox.${c}`, {}]))], 240);
+    menu([[["Mark as read", "inbox.read", {}]], ...ROW_RULES.map((g) => g.map(([c, , op, label]) => [label(it), `inbox.${c}`, { op }]))], 320);
   }
 
   // Only and Hide for the two commonest orgs, repos and reasons among what the filter shows; Only is left
@@ -203,10 +206,10 @@ export default class Inbox extends View {
       return values.slice(0, 2).flatMap((value) => (values.length > 1 ? ["only", "not"] : ["not"]).map((op) => {
         const label = `${op === "only" ? "Only" : "Hide"} ${field} ${field === "reason" ? reasonLabel(value) : value}`;
         this.adds.push({ rule: { field, op, value }, label });
-        return [label, `inbox.add-${this.adds.length - 1}`, {}];
+        return [label, `inbox.add-${this.adds.length - 1}`, { op }];
       }));
     });
-    if (this.adds.length) menu(list, 280);
+    if (this.adds.length) menu(list, 340);
   }
 
   header(t, d, shown) {
