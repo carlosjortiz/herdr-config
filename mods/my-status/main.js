@@ -1,7 +1,7 @@
-// The status bar: Herdr's workspace-status, which Herdr ships and rewrites, cut in two so the agent
-// updates (my-updates) stand between its halves. The layout's status row holds this mod twice:
-// the machine, branch and agents on the left, and with props { part: "hint" } the palette hint at
-// the right end, in a block that takes the width of its text.
+// The status bar: Herdr's workspace-status, which Herdr ships and rewrites, cut in two. The layout's
+// status row holds this mod twice: the machine, branch and agents on the left, and with props
+// { part: "hint" } the palette hint, in a block that takes the width of its text. The installed
+// agents (my-updates) end the row, right of the hint.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";

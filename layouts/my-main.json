@@ -170,16 +170,6 @@
                   }
                 },
                 {
-                  "id": "updates",
-                  "type": "block",
-                  "content": {
-                    "mod": "my-updates"
-                  },
-                  "size": {
-                    "px": 0
-                  }
-                },
-                {
                   "id": "status-hint",
                   "type": "block",
                   "content": {
@@ -190,6 +180,16 @@
                   },
                   "size": {
                     "px": 110
+                  }
+                },
+                {
+                  "id": "updates",
+                  "type": "block",
+                  "content": {
+                    "mod": "my-updates"
+                  },
+                  "size": {
+                    "px": 0
                   }
                 }
               ],

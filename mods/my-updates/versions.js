@@ -74,6 +74,43 @@ export function megabytes(bytes) {
   return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+// The plan's limits an agent reports, as the bar and the card say them: [{ key, short, name, left, resets }]
+// or null with none. `limits` is Claude Code's statusline `rate_limits`: { five_hour, seven_day }, each
+// { used_percentage, resets_at (epoch seconds) }, either one missing at times. `left` is the whole
+// percent still to use; a window whose reset has passed is whole again, and `resets` (ms) is null.
+const WINDOWS = [["five_hour", "5h", "5-hour limit"], ["seven_day", "7d", "Weekly limit"]];
+export function quota(limits, now) {
+  const out = [];
+  for (const [key, short, name] of WINDOWS) {
+    const w = limits?.[key];
+    if (!w || !Number.isFinite(w.used_percentage)) continue;
+    const over = !(w.resets_at * 1000 > now);
+    out.push({ key, short, name, left: over ? 100 : Math.max(0, Math.min(100, Math.round(100 - w.used_percentage))), resets: over ? null : w.resets_at * 1000 });
+  }
+  return out.length ? out : null;
+}
+
+// How long until `at`: "12m", "3h 05m", "2d 4h".
+export function until(at, now) {
+  const minutes = Math.max(1, Math.ceil((at - now) / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+  return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
+}
+
+// Every installed agent, in the bar's order: its card from cards() when it has something to say, else
+// kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`.
+export function rows(status, list, limits, now) {
+  const by = new Map(list.map((c) => [c.id, c]));
+  const out = [];
+  for (const agent of AGENTS) {
+    const have = status?.agents?.[agent.id]?.installed;
+    const card = by.get(agent.id) ?? (have ? { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), kind: "current", from: have } : null);
+    if (card) out.push({ ...card, quota: quota(limits?.[agent.id], now) });
+  }
+  return out;
+}
+
 // What the bar shows of each agent: [{ id, name, icon, tint, kind, from, to, size, percent, downloaded,
 // total, phase, error, job, resume }], only those with something to say. kind: "running" (its update
 // is on: `phase` downloading or installing), "paused" (the person stopped its download, which waits

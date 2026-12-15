@@ -1,7 +1,7 @@
 // node --test mods/my-updates/versions.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards } from "./versions.js";
+import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, until, rows } from "./versions.js";
 
 test("a version is read out of what --version prints", () => {
   assert.equal(versionIn("2.1.346 (Claude Code)"), "2.1.346");
@@ -99,4 +99,31 @@ test("a paused download waits with what it has, on an agent that can go on from 
   assert.deepEqual([got[0].kind, got[0].percent, got[0].downloaded, got[0].resume], ["paused", 25, 100, true]);
   assert.deepEqual([got[1].kind, got[1].resume], ["available", false]);
   assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "paused" } }, [], 0), []);
+});
+
+test("the plan's limits say what is left, and a window past its reset is whole again", () => {
+  const now = 1_000_000_000_000;
+  const limits = { five_hour: { used_percentage: 63.4, resets_at: now / 1000 + 600 }, seven_day: { used_percentage: 52, resets_at: now / 1000 - 5 } };
+  assert.deepEqual(quota(limits, now), [
+    { key: "five_hour", short: "5h", name: "5-hour limit", left: 37, resets: now + 600_000 },
+    { key: "seven_day", short: "7d", name: "Weekly limit", left: 100, resets: null },
+  ]);
+  assert.equal(quota({ seven_day: { used_percentage: 120, resets_at: now / 1000 + 60 } }, now)[0].left, 0);
+  assert.equal(quota(null, now), null);
+  assert.equal(quota({}, now), null);
+});
+
+test("the time to a reset reads in minutes, hours or days", () => {
+  assert.equal(until(12 * 60_000, 0), "12m");
+  assert.equal(until(185 * 60_000, 0), "3h 05m");
+  assert.equal(until((2 * 1440 + 250) * 60_000, 0), "2d 4h");
+});
+
+test("every installed agent has a row: its update when it has one, else the version it has", () => {
+  const now = 1_000_000_000_000;
+  const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348" }, pi: { installed: "1.10.0", latest: "1.10.0" }, agy: { installed: null, latest: "1.5.31" } } };
+  const out = rows(status, cards(status, {}, [], now), { claude: { five_hour: { used_percentage: 10, resets_at: now / 1000 + 60 } } }, now);
+  assert.deepEqual(out.map((c) => [c.id, c.kind, c.from]), [["claude", "available", "2.1.346"], ["pi", "current", "1.10.0"]]);
+  assert.equal(out[0].quota[0].left, 90);
+  assert.equal(out[1].quota, null);
 });

@@ -1,7 +1,9 @@
-// Agent updates, in the status bar left of its palette hint: one icon per coding agent (Claude Code,
-// Antigravity, Pi, HyperFrames) that has a newer version to get, and none when all are current.
+// The agents, at the right end of the status bar: one icon per installed coding agent (Claude Code,
+// Antigravity, Pi, HyperFrames), with a dot when it has a newer version to get, and beside it what is
+// left of its plan's limits when the agent tells them (Claude Code: the 5-hour and the weekly one).
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
-// foot on the status bar: the version installed, the one to get, and the download as it goes.
+// foot on the status bar: the version installed, the one to get and the download as it goes, and
+// each limit with what is left and when it resets.
 // The card's buttons stand right of the versions, icons only, each named by its tooltip. Update
 // starts that agent's update, each on its own; a click on an icon in the bar does nothing. While it
 // downloads the card has Cancel, which drops what was downloaded, and for the two big binaries
@@ -13,17 +15,21 @@
 // terminal of its own (update-<id>), since a download outlasts exec's ten minutes. It writes
 // data/my-updates/status.json and job-<id>.json; a loop here reads them into shared "updates.state"
 // for the bar and the card, which is this same mod opened with props { card: <id> }.
+// Claude Code gives its limits only to its statusline: ~/.claude/statusline.sh keeps its last input in
+// data/my-updates/claude-statusline.json, read by the same loop.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
-import { AGENTS, cards, megabytes } from "./versions.js";
+import { AGENTS, cards, rows, until, megabytes } from "./versions.js";
 
-const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
+const BLOCK = "updates", STATUS = "status";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { available: 104, running: 144, paused: 144, failed: 134 };
+const CARD_W = 288, CARD_H = { current: 58, available: 104, running: 144, paused: 144, failed: 134 };
+// A limit's row in the card, the gap between two, and the gap above them; in the bar, a character's width.
+const LIMIT_H = 25, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9;
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -83,7 +89,8 @@ function start(cx) {
       const live = terminals().filter((t) => t.state === "live" && t.name).map((t) => t.name);
       if (memo.owner !== me) return;
       tell(jobs);
-      const next = { status, jobs, live };
+      const limits = { claude: (await readJson(`${data()}/claude-statusline.json`))?.rate_limits ?? null };
+      const next = { status, jobs, live, limits };
       if (JSON.stringify(next) !== JSON.stringify(shared("updates.state") ?? null)) setShared("updates.state", next);
       if (!status || Date.now() - (status.checkedAt ?? 0) > CHECK_EVERY) check();
       const busy = Object.values(jobs).some((j) => j?.state === "downloading" || j?.state === "installing") || Object.keys(shared("updates.pending") ?? {}).length > 0;
@@ -92,13 +99,14 @@ function start(cx) {
   });
 }
 
-// The cards to show now. A click counts as running until the updater's first word (it starts node,
+// The installed agents to show now, each with its card. A click counts as running until the updater's first word (it starts node,
 // then asks the agent its version), so the icon answers at once.
 function shown() {
   const state = shared("updates.state") ?? {}, now = Date.now();
   const pending = shared("updates.pending") ?? {};
-  return cards(state.status, state.jobs, state.live ?? [], now, shared("updates.seen") ?? {}).map((c) =>
+  const list = cards(state.status, state.jobs, state.live ?? [], now, shared("updates.seen") ?? {}).map((c) =>
     c.kind !== "running" && now - (pending[c.id] ?? 0) < 20_000 ? { ...c, kind: "running", phase: "starting", percent: null, downloaded: 0, total: c.size } : c);
+  return rows(state.status, list, state.limits, now);
 }
 
 function update(card) {
@@ -108,10 +116,16 @@ function update(card) {
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
-const blockWidth = (count) => (count ? 2 * PAD + count * ICON + (count - 1) * GAP : 0);
+// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%".
+const limitText = (w) => `${w.short} ${w.left}%`;
+const itemWidth = (c) => ICON + (c.quota ? Math.ceil((c.quota.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
+const blockWidth = (list) => (list.length ? 2 * PAD + list.reduce((sum, c) => sum + itemWidth(c), 0) + (list.length - 1) * GAP : 0);
 
 // What decides a card's height.
-const shape = (c) => c.kind;
+const shape = (c) => `${c.kind}+${c.quota?.length ?? 0}`;
+const cardHeight = (c) => CARD_H[c.kind] + (c.quota ? CARD_GAP + c.quota.length * LIMIT_H + (c.quota.length - 1) * LIMIT_GAP : 0);
+// A limit nearly used up warns, then alarms.
+const limitTone = (t, left, rest) => (left <= 10 ? t.blocked : left <= 25 ? t.working : rest);
 
 // Pause an agent's download, or with `discard` cancel it.
 function stop(card, discard) {
@@ -134,17 +148,18 @@ function leave(id, cx) {
   });
 }
 
-// Float the card of the icon at `index` of `count`: over the work area, centered on its icon as far
-// as the window lets it, its foot on the status bar. The bar's hint block stands right of the icons. Window sizes are window px, the layout's and a
-// mod's are script px.
-function openCard(card, index, count) {
+// Float the card of the agent at `index` of `list`: over the work area, centered on its place in the
+// bar as far as the window lets it, its foot on the status bar. The agents end the bar on the right.
+// Window sizes are window px, the layout's and a mod's are script px.
+function openCard(card, index, list) {
   if (memo.card?.id === card.id && memo.card.shape === shape(card)) return;
   closeCard();
   let view;
   try { view = globalThis.window.viewport_size(); } catch { return; }
-  const zoom = settings().zoom ?? 1, height = CARD_H[shape(card)];
+  const zoom = settings().zoom ?? 1, height = cardHeight(card);
   const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
-  const center = wide - (find(layout(), HINT)?.size?.px ?? 0) - blockWidth(count) + PAD + index * (ICON + GAP) + ICON / 2;
+  const before = list.slice(0, index).reduce((sum, c) => sum + itemWidth(c) + GAP, 0);
+  const center = wide - blockWidth(list) + PAD + before + itemWidth(card) / 2;
   const x = Math.max(8, Math.min(wide - CARD_W - 8, center - CARD_W / 2));
   const y = view.height / zoom - bar - height - 6;
   memo.card = { id: card.id, shape: shape(card), overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
@@ -154,6 +169,7 @@ function openCard(card, index, count) {
 const mark = (c, size, color) => (c.tint ? svg(c.icon).size(size).flex_none().text_color(color) : image(c.icon).w(size).h(size).flex_none());
 
 const SAYS = {
+  current: "Up to date",
   available: "Update available",
   starting: "Starting…",
   downloading: "Downloading…",
@@ -185,6 +201,14 @@ export default class Updates extends View {
       .child(div().h_full().rounded(2).bg(paused ? t.muted : tone).w(known ? Math.round((track * c.percent) / 100) : 0)
         .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
+    const now = Date.now();
+    const limit = (w) => v_flex().h(LIMIT_H).flex_none().justify_between()
+      .child(h_flex().gap(6).items_center().text_size(11.5)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.name))
+        .when(Boolean(w.resets), (el) => el.child(div().flex_none().text_color(t.dim).child(`resets in ${until(w.resets, now)}`)))
+        .child(div().flex_none().font_medium().text_color(limitTone(t, w.left, t.foreground)).child(`${w.left} % left`)))
+      .child(div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
+        .child(div().h_full().rounded(2).bg(limitTone(t, w.left, t.accent)).w(Math.round((track * w.left) / 100))));
     const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
     // An icon button, named by its tooltip. The card is a window: a press on one must not drag it.
     const button = (id, icon, tip, primary, action) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).border(1)
@@ -216,14 +240,16 @@ export default class Updates extends View {
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(c.name))
           .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
-        .when(!running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
+        .when(c.kind === "current", (el) => el.child(version(c.from, false)))
+        .when(c.kind !== "current" && !running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
           .text_size(10.5).text_color(t.muted).child(megabytes(c.size)))))
-      .child(h_flex().h(26).gap(8).items_center()
+      .when(c.kind !== "current", (el) => el.child(h_flex().h(26).gap(8).items_center()
         .child(version(c.from, false))
         .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
         .child(version(c.to, true))
         .child(div().flex_1())
-        .child(h_flex().flex_none().gap(6).items_center().children(actions)))
+        .child(h_flex().flex_none().gap(6).items_center().children(actions))))
+      .when(Boolean(c.quota), (el) => el.child(v_flex().flex_none().gap(LIMIT_GAP).children(c.quota.map(limit))))
       .when(running || paused || failed, (el) => el.child(v_flex().gap(6)
         .when(running || paused, (el) => el.child(bar))
         .child(h_flex().gap(8).items_center().text_size(11.5)
@@ -239,27 +265,32 @@ export default class Updates extends View {
     const pending = shared("updates.pending") ?? {}, state = shared("updates.state") ?? {};
     const stale = Object.keys(pending).filter((id) => Date.now() - pending[id] > 20_000 || ["downloading", "installing"].includes(state.jobs?.[id]?.state) && (state.jobs[id].at ?? 0) > pending[id]);
     if (stale.length) setShared("updates.pending", Object.fromEntries(Object.entries(pending).filter(([id]) => !stale.includes(id))));
-    const width = blockWidth(list.length);
+    const width = blockWidth(list);
     if ((find(layout(), BLOCK)?.size?.px ?? 0) !== width) run("layout.resize", { id: BLOCK, px: width });
     // The card open follows its agent: gone with it, and opened again when its state, so its height, changes.
     const open = memo.card ? list.findIndex((c) => c.id === memo.card.id) : -1;
     if (memo.card && open < 0) closeCard();
-    else if (memo.card && shape(list[open]) !== memo.card.shape) openCard(list[open], open, list.length);
+    else if (memo.card && shape(list[open]) !== memo.card.shape) openCard(list[open], open, list);
     const icon = (c, index) => {
       const running = c.kind === "running", failed = c.kind === "failed", paused = c.kind === "paused";
       const fill = (running || paused) && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
-      return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
+      const dot = failed ? t.blocked : c.kind === "available" ? t.accent : null;
+      return h_flex().id(`update-${c.id}`).w(itemWidth(c)).h(ICON).flex_none().items_center().rounded(6)
         .when(running, (el) => el.bg(t.accent + "1f")).hover((s) => s.bg(t.hover))
         .on_hover((on, cx) => {
           memo.hovered = on ? c.id : memo.hovered === c.id ? null : memo.hovered;
-          if (on) openCard(c, index, list.length);
+          if (on) openCard(c, index, list);
           else leave(c.id, cx);
         })
-        .child(mark(c, 14, t.foreground))
-        // An icon here already says there is an update: only one that failed gets a dot.
-        .when(failed, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)))
-        .when(running || paused, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(paused ? t.border : t.accent + "40")
-          .child(div().h_full().rounded(1).bg(paused ? t.muted : t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));
+        .child(div().relative().size(ICON).flex_none().flex().items_center().justify_center()
+          .child(mark(c, 14, t.foreground))
+          // A dot says there is an update to get; red, that the one started here failed.
+          .when(Boolean(dot), (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(dot)))
+          .when(running || paused, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(paused ? t.border : t.accent + "40")
+            .child(div().h_full().rounded(1).bg(paused ? t.muted : t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" })))))
+        .when(Boolean(c.quota), (el) => el.child(h_flex().flex_1().min_w(0).pl(2).gap(4).items_center().whitespace_nowrap().text_size(11).text_color(t.dim)
+          .children(c.quota.flatMap((w, i) => [...(i ? [div().flex_none().child("·")] : []),
+            div().flex_none().text_color(limitTone(t, w.left, t.muted)).child(limitText(w))]))));
     };
     return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().justify_end().overflow_hidden()
       .children(list.map(icon));
