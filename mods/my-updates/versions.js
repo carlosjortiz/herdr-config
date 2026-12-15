@@ -76,9 +76,11 @@ export function megabytes(bytes) {
 }
 
 // The plan's limits an agent reports, as the bar and the card say them: [{ key, short, name, left, resets }]
-// or null with none. `limits` is Claude Code's statusline `rate_limits`: { five_hour, seven_day }, each
-// { used_percentage, resets_at (epoch seconds) }, either one missing at times. `left` is the whole
-// percent still to use; a window whose reset has passed is whole again, and `resets` (ms) is null.
+// or null with none. `limits` is Claude Code's statusline `rate_limits`, which the updater gives Codex's
+// as too: { five_hour, seven_day }, each { used_percentage, resets_at (epoch seconds) }, either one
+// missing at times. `left` is the whole percent still to use; a window whose reset has passed is whole
+// again, and `resets` (ms) is null. An agent that counts credits (HyperFrames: { credits }) gets
+// { key: "credits", name, count } instead: how many are left, with no percent and no reset.
 const WINDOWS = [["five_hour", "5h", "5-hour limit"], ["seven_day", "7d", "Weekly limit"]];
 export function quota(limits, now) {
   const out = [];
@@ -88,8 +90,12 @@ export function quota(limits, now) {
     const over = !(w.resets_at * 1000 > now);
     out.push({ key, short, name, left: over ? 100 : Math.max(0, Math.min(100, Math.round(100 - w.used_percentage))), resets: over ? null : w.resets_at * 1000 });
   }
+  if (Number.isFinite(limits?.credits)) out.push({ key: "credits", name: "Credits", count: limits.credits });
   return out.length ? out : null;
 }
+
+// 4867 -> "4,867".
+export const grouped = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ",");
 
 // How long until `at`: "12m", "3h 05m", "2d 4h".
 export function until(at, now) {
@@ -100,14 +106,17 @@ export function until(at, now) {
 }
 
 // Every installed agent, in the bar's order: its card from cards() when it has something to say, else
-// kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`.
-export function rows(status, list, limits, now) {
+// kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`;
+// `why`: { id: why its limits could not be read }, kept on an agent that has none.
+export function rows(status, list, limits, now, why = {}) {
   const by = new Map(list.map((c) => [c.id, c]));
   const out = [];
   for (const agent of AGENTS) {
     const have = status?.agents?.[agent.id]?.installed;
     const card = by.get(agent.id) ?? (have ? { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), kind: "current", from: have } : null);
-    if (card) out.push({ ...card, quota: quota(limits?.[agent.id], now) });
+    if (!card) continue;
+    const left = quota(limits?.[agent.id], now);
+    out.push({ ...card, quota: left, why: left ? null : why?.[agent.id] ?? null });
   }
   return out;
 }

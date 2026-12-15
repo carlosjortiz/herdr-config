@@ -1,6 +1,8 @@
 // The agents, in the status bar after its machine, branch and agent count: one icon per installed
-// coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer version to get, and beside it what is
-// left of its plan's limits when the agent tells them (Claude Code: the 5-hour and the weekly one).
+// coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer
+// version to get, and beside it what is left of its plan when the agent tells: Claude Code's and Codex's 5-hour and weekly limits,
+// HyperFrames' credits. Pi has no plan of its own (it runs on another provider's), and Antigravity's
+// `agy usage --json` is refused for this account's location; its card says why when a read fails.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get and the download as it goes, and
 // each limit with what is left and when it resets.
@@ -16,20 +18,21 @@
 // data/my-updates/status.json and job-<id>.json; a loop here reads them into shared "updates.state"
 // for the bar and the card, which is this same mod opened with props { card: <id> }.
 // Claude Code gives its limits only to its statusline: ~/.claude/statusline.sh keeps its last input in
-// data/my-updates/claude-statusline.json, read by the same loop.
+// data/my-updates/claude-statusline.json, read by the same loop. The others' come from `updater.mjs
+// limits`, run every ten minutes, in limits.json.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
-import { AGENTS, cards, rows, until, megabytes } from "./versions.js";
+import { AGENTS, cards, rows, until, megabytes, grouped } from "./versions.js";
 
 const STATUS = "status";
-const CHECK_EVERY = 3 * 60 * 60_000;
+const CHECK_EVERY = 3 * 60 * 60_000, LIMITS_EVERY = 10 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
 const CARD_W = 288, CARD_H = { current: 58, available: 104, running: 144, paused: 144, failed: 134 };
 // A limit's row in the card, the gap between two, and the gap above them; in the bar, a character's width.
-const LIMIT_H = 25, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9;
+const LIMIT_H = 25, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9, WHY_H = 16;
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -66,6 +69,13 @@ async function check() {
   memo.checking = false;
 }
 
+async function readLimits() {
+  if (memo.limiting) return;
+  memo.limiting = true;
+  try { await exec("node", [updater(), "limits"], { timeout: 120_000 }); } catch {}
+  memo.limiting = false;
+}
+
 // Say once how an update ended: it went on in a terminal nobody watches.
 function tell(jobs) {
   for (const agent of AGENTS) {
@@ -89,10 +99,12 @@ function start(cx) {
       const live = terminals().filter((t) => t.state === "live" && t.name).map((t) => t.name);
       if (memo.owner !== me) return;
       tell(jobs);
-      const limits = { claude: (await readJson(`${data()}/claude-statusline.json`))?.rate_limits ?? null };
-      const next = { status, jobs, live, limits };
+      const told = await readJson(`${data()}/limits.json`);
+      const limits = { ...(told?.agents ?? {}), claude: (await readJson(`${data()}/claude-statusline.json`))?.rate_limits ?? null };
+      const next = { status, jobs, live, limits, why: told?.errors ?? {} };
       if (JSON.stringify(next) !== JSON.stringify(shared("updates.state") ?? null)) setShared("updates.state", next);
       if (!status || Date.now() - (status.checkedAt ?? 0) > CHECK_EVERY) check();
+      if (!told || Date.now() - (told.at ?? 0) > LIMITS_EVERY) readLimits();
       const busy = Object.values(jobs).some((j) => j?.state === "downloading" || j?.state === "installing") || Object.keys(shared("updates.pending") ?? {}).length > 0;
       await cx.sleep(busy ? 1000 : 4000);
     }
@@ -106,7 +118,7 @@ function shown() {
   const pending = shared("updates.pending") ?? {};
   const list = cards(state.status, state.jobs, state.live ?? [], now, shared("updates.seen") ?? {}).map((c) =>
     c.kind !== "running" && now - (pending[c.id] ?? 0) < 20_000 ? { ...c, kind: "running", phase: "starting", percent: null, downloaded: 0, total: c.size } : c);
-  return rows(state.status, list, state.limits, now);
+  return rows(state.status, list, state.limits, now, state.why);
 }
 
 function update(card) {
@@ -116,13 +128,16 @@ function update(card) {
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
-// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%".
-const limitText = (w) => `${w.short} ${w.left}%`;
+// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%", "4,867 cr".
+const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr` : `${w.short} ${w.left}%`);
 const itemWidth = (c) => ICON + (c.quota ? Math.ceil((c.quota.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
 
 // What decides a card's height.
-const shape = (c) => `${c.kind}+${c.quota?.length ?? 0}`;
-const cardHeight = (c) => CARD_H[c.kind] + (c.quota ? CARD_GAP + c.quota.length * LIMIT_H + (c.quota.length - 1) * LIMIT_GAP : 0);
+const limitHeight = (w) => (w.count !== undefined ? WHY_H : LIMIT_H);
+const shape = (c) => `${c.kind}+${(c.quota ?? []).map(limitHeight).join("+")}${c.why ? "+why" : ""}`;
+const cardHeight = (c) => CARD_H[c.kind]
+  + (c.quota ? CARD_GAP + c.quota.reduce((sum, w) => sum + limitHeight(w), 0) + (c.quota.length - 1) * LIMIT_GAP : 0)
+  + (c.why ? CARD_GAP + WHY_H : 0);
 // A limit nearly used up warns, then alarms.
 const limitTone = (t, left, rest) => (left <= 10 ? t.blocked : left <= 25 ? t.working : rest);
 
@@ -199,7 +214,11 @@ export default class Updates extends View {
         .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
     const now = Date.now();
-    const limit = (w) => v_flex().h(LIMIT_H).flex_none().justify_between()
+    const limit = (w) => w.count !== undefined
+      ? h_flex().h(WHY_H).flex_none().gap(6).items_center().text_size(11.5)
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.name))
+        .child(div().flex_none().font_medium().text_color(t.foreground).child(`${grouped(w.count)} left`))
+      : v_flex().h(LIMIT_H).flex_none().justify_between()
       .child(h_flex().gap(6).items_center().text_size(11.5)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.name))
         .when(Boolean(w.resets), (el) => el.child(div().flex_none().text_color(t.dim).child(`resets in ${until(w.resets, now)}`)))
@@ -247,6 +266,7 @@ export default class Updates extends View {
         .child(div().flex_1())
         .child(h_flex().flex_none().gap(6).items_center().children(actions))))
       .when(Boolean(c.quota), (el) => el.child(v_flex().flex_none().gap(LIMIT_GAP).children(c.quota.map(limit))))
+      .when(Boolean(c.why), (el) => el.child(div().id("updates-why").h(WHY_H).flex_none().truncate().text_size(11.5).text_color(t.dim).tooltip(c.why).child(`Limits: ${c.why}`)))
       .when(running || paused || failed, (el) => el.child(v_flex().gap(6)
         .when(running || paused, (el) => el.child(bar))
         .child(h_flex().gap(8).items_center().text_size(11.5)

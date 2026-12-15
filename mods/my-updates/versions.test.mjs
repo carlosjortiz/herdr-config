@@ -1,7 +1,7 @@
 // node --test mods/my-updates/versions.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, until, rows } from "./versions.js";
+import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, until, rows, grouped } from "./versions.js";
 
 test("a version is read out of what --version prints", () => {
   assert.equal(versionIn("2.1.346 (Claude Code)"), "2.1.346");
@@ -126,4 +126,14 @@ test("every installed agent has a row: its update when it has one, else the vers
   assert.deepEqual(out.map((c) => [c.id, c.kind, c.from]), [["claude", "available", "2.1.346"], ["pi", "current", "1.10.0"]]);
   assert.equal(out[0].quota[0].left, 90);
   assert.equal(out[1].quota, null);
+});
+
+test("credits are a count, and an agent whose limits could not be read says why", () => {
+  assert.deepEqual(quota({ credits: 4867 }, 0), [{ key: "credits", name: "Credits", count: 4867 }]);
+  assert.equal(grouped(4867), "4,867");
+  assert.equal(grouped(1234567), "1,234,567");
+  assert.equal(grouped(12), "12");
+  const status = { agents: { codex: { installed: "0.177.4", latest: "0.177.4" }, hyperframes: { installed: "0.10.44", latest: "0.10.44" } } };
+  const out = rows(status, [], { hyperframes: { credits: 10 } }, 0, { codex: "sign in again", hyperframes: "ignored" });
+  assert.deepEqual(out.map((c) => [c.id, c.why]), [["codex", "sign in again"], ["hyperframes", null]]);
 });

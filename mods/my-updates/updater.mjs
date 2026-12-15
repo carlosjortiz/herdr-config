@@ -2,7 +2,8 @@
 // The updater of the coding agents the status bar watches (the my-updates mod runs it; it works alone too).
 //
 //   node updater.mjs check           what is installed and what could be: writes status.json, prints it
-//   node updater.mjs update <id>     download and install one agent (claude, agy, pi, hyperframes)
+//   node updater.mjs limits          what is left of each agent's plan, where the agent tells: writes limits.json, prints it
+//   node updater.mjs update <id>     download and install one agent (claude, codex, agy, pi, hyperframes)
 //                                    --bar: started by a click in the status bar, which then shows a failure
 //   node updater.mjs stop <id>       pause its download: it ends, and what it has waits for the next update
 //                                    --discard: cancel it, dropping what it has
@@ -12,6 +13,9 @@
 //
 // Files, in ~/.config/herdr-app/data/my-updates:
 //   status.json    { checkedAt, agents: { <id>: { installed, latest, size, error } } }
+//   limits.json    { at, agents: { <id>: limits | null }, errors: { <id>: why it has none } }. Codex's are
+//                  { five_hour, seven_day }, each { used_percentage, resets_at (epoch seconds) }, as Claude
+//                  Code's statusline gives its own (the mod reads those); HyperFrames' are { credits }
 //   job-<id>.json  the update of one agent: { state: "downloading" | "installing" | "paused" | "done" | "failed",
 //                  from, to, downloaded, total, percent, error, bar, at }
 // and a line per step in ~/.claude/logs/agents-update.log.
@@ -290,6 +294,70 @@ async function update(id, bar) {
   await check().catch(() => {});
 }
 
+// ---------- limits ----------
+
+// Codex tells its plan's limits to its app-server: JSON lines over stdio, `initialize`, then
+// `account/rateLimits/read`. Its two windows come as primary and secondary, each with its length.
+function codexLimits() {
+  return new Promise((resolve, reject) => {
+    const child = spawn("codex app-server", { shell: true, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const end = (error, value) => {
+      clearTimeout(timer);
+      try { spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }); } catch {}
+      error ? reject(error) : resolve(value);
+    };
+    const timer = setTimeout(() => end(new Error("codex app-server didn't answer")), 30_000);
+    child.on("error", (error) => end(error));
+    child.on("exit", () => end(new Error("codex app-server ended before it answered")));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message.id !== 2) return;
+      if (message.error) {
+        const why = String(message.error.message ?? JSON.stringify(message.error)).replace(/\s+/g, " ");
+        return end(new Error(/\b401\b|sign(ing)? in/i.test(why) ? "its sign-in was refused: run `codex login` again" : why.slice(0, 200)));
+      }
+      const out = {};
+      for (const w of [message.result?.rateLimits?.primary, message.result?.rateLimits?.secondary]) {
+        if (!w || !Number.isFinite(w.usedPercent)) continue;
+        out[(w.windowDurationMins ?? 0) > 24 * 60 ? "seven_day" : "five_hour"] = { used_percentage: w.usedPercent, resets_at: w.resetsAt ?? null };
+      }
+      end(null, Object.keys(out).length ? out : null);
+    });
+    for (const message of [
+      { id: 1, method: "initialize", params: { clientInfo: { name: "herdr-updates", title: "Herdr", version: "1.0.0" } } },
+      { method: "initialized" },
+      { id: 2, method: "account/rateLimits/read" },
+    ]) child.stdin.write(JSON.stringify(message) + "\n");
+  });
+}
+
+// HyperFrames has credits, not a window: `hyperframes auth status --json` says how many are left.
+function hyperframesLimits() {
+  const r = spawnSync("hyperframes auth status --json", { shell: true, encoding: "utf8", timeout: 60_000, windowsHide: true });
+  let status;
+  try { status = JSON.parse(r.stdout); } catch { throw new Error(short(r.stderr) || "hyperframes auth status gave no JSON"); }
+  if (!status.configured) throw new Error("not signed in");
+  const credits = status.hyperframes?.credits ?? status.hyperframes_balance;
+  return Number.isFinite(credits) ? { credits } : null;
+}
+
+// Antigravity's `agy usage --json` and Pi have none to read here: see the mod's header.
+const LIMITS = { codex: codexLimits, hyperframes: hyperframesLimits };
+
+async function limits() {
+  const agents = {}, errors = {};
+  await Promise.all(Object.entries(LIMITS).map(async ([id, read]) => {
+    try { agents[id] = existsSync(SOURCES[id].bin) ? await read() : null; } catch (error) {
+      agents[id] = null;
+      errors[id] = short(error?.message ?? error);
+    }
+  }));
+  const out = { at: Date.now(), agents, errors };
+  writeJson(join(DATA, "limits.json"), out);
+  return out;
+}
+
 // End an agent's download, which runs in the terminal update-<id>. Pausing keeps its part and marks
 // the job paused; an agent with no part to go on from (a pnpm package), or --discard, is cancelled:
 // its parts and its job go. An update past its download is being put in place and is left to finish.
@@ -312,9 +380,10 @@ async function stop(id, discard) {
 
 const [command, id] = process.argv.slice(2);
 if (command === "check") console.log(JSON.stringify(await check(), null, 2));
+else if (command === "limits") console.log(JSON.stringify(await limits(), null, 2));
 else if (command === "update" && id) await update(id, process.argv.includes("--bar"));
 else if (command === "stop" && id) await stop(id, process.argv.includes("--discard"));
 else {
-  console.error("updater: check | update <claude|agy|pi|hyperframes> [--bar] | stop <id> [--discard]");
+  console.error("updater: check | limits | update <claude|codex|agy|pi|hyperframes> [--bar] | stop <id> [--discard]");
   process.exit(2);
 }
