@@ -87,6 +87,10 @@ function spaceIcon(id) {
   if (TYPE_ICONS[type]) return `mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`;
   return (shared("subspaces") ?? {})[id] ? "mods/workspace-chrome/layers.svg" : null;
 }
+// After a restart, how long a later mark or a done waits for its terminal, and how long that one
+// must sit at rest as an agent again before the usual rules take over.
+const RETURN = 300000;
+const REST = 15000;
 const SECTION_STATUS = { 5: "blocked", 4: "done", 3: "later", 2: "working" };
 // Later is green: work put off on purpose.
 const tone = (t, status) => (status === "later" ? t.ansi10 || t.ansi2 : t[status]);
@@ -131,6 +135,12 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     // Idle or done ones you marked to review later: they sit in Later until they work again or you clear them.
     this.flagged = new Set(JSON.parse(localStorage.getItem("flagged") ?? "[]"));
+    // The done ones as last shown, kept across restarts: a resumed Claude comes back idle.
+    this.carried = new Set(JSON.parse(localStorage.getItem("done") ?? "[]"));
+    this.doneKept = null;
+    this.shownDone = new Set();
+    // Terminals whose later mark or done waits for them to come back: when each went missing, and since when it rests.
+    this.away = new Map([...this.flagged, ...this.carried].map((k) => [k, { at: Date.now(), rest: null }]));
     // Each one's state as herdr last gave it, and the done ones you opened: they stay done until you look elsewhere.
     this.seen = new Map();
     this.held = new Set();
@@ -353,11 +363,48 @@ export default class Agents extends View {
     return list.map((a) => (a.status === "done" && this.tree(all, a.address).some(busy) ? { ...a, status: "idle" } : a));
   }
 
-  // A mark stays until the agent or shell works again (you answered it) or its terminal is gone.
-  applyFlags(list, all) {
+  // A restart loses every terminal: each comes back as a shell that runs the resume command, then as
+  // a resumed Claude. Its later mark and its done wait meanwhile, until it has rested REST ms as an
+  // agent again; one still gone after RETURN ms loses them.
+  comeBack(list, all, now) {
     const live = new Set(all.map((x) => x.address));
-    for (const a of list) if (this.flagged.has(a.address) && (a.status === "working" || a.status === "blocked")) this.flag(a.address, false);
-    if (all.length) for (const k of [...this.flagged]) if (!live.has(k)) this.flag(k, false);
+    for (const k of new Set([...this.flagged, ...this.carried])) if (!live.has(k) && !this.away.has(k)) this.away.set(k, { at: now, rest: null });
+    const status = new Map(list.map((a) => [a.address, a.status]));
+    for (const [k, w] of [...this.away]) {
+      const s = status.get(k);
+      w.rest = s === "idle" || s === "done" ? w.rest ?? now : null;
+      if (w.rest !== null && now - w.rest >= REST) this.away.delete(k);
+      else if (now - w.at >= RETURN) {
+        this.away.delete(k);
+        if (all.length && !live.has(k)) { this.flag(k, false); this.carried.delete(k); }
+      }
+    }
+  }
+
+  // A done one from before a restart reads done again once it is back, until you look at it or it works.
+  carry(list) {
+    return list.map((a) => {
+      if (!this.carried.has(a.address)) return a;
+      if (a.status === "idle" && !a.focused) return { ...a, status: "done" };
+      // Looked at: holdDone keeps it done until focus moves on.
+      if (a.status === "idle") this.held.add(a.address);
+      if (a.status === "idle" || a.status === "done" || !this.away.has(a.address)) this.carried.delete(a.address);
+      return a;
+    });
+  }
+
+  // Stores the done ones. One whose terminal went missing while done waits for it in `carried`.
+  keepDone(list, all) {
+    const live = new Set(all.map((x) => x.address));
+    for (const k of this.shownDone) if (!live.has(k)) this.carried.add(k);
+    this.shownDone = new Set(list.filter((a) => a.status === "done").map((a) => a.address));
+    const done = JSON.stringify([...new Set([...this.carried, ...this.shownDone])].sort());
+    if (done !== this.doneKept) localStorage.setItem("done", (this.doneKept = done));
+  }
+
+  // A mark stays until the agent or shell works again (you answered it) or its terminal is gone (comeBack).
+  applyFlags(list) {
+    for (const a of list) if (this.flagged.has(a.address) && !this.away.has(a.address) && (a.status === "working" || a.status === "blocked")) this.flag(a.address, false);
     return list.map((a) => this.flagged.has(a.address) ? { ...a, status: "later", flagged: true } : a);
   }
 
@@ -389,17 +436,22 @@ export default class Agents extends View {
     const isAgents = view.id === "agents";
     const sort = sortOf(view.id);
     const all = terminals();
+    const now = Date.now();
+    const core = agents();
+    this.comeBack(core, all, now);
     const lists = {
-      agents: () => this.awaitKids(this.holdDone(this.mainFree(agents(), all)), all),
+      agents: () => this.awaitKids(this.holdDone(this.carry(this.mainFree(core, all))), all),
       shells: () => this.holdDone(this.shells()),
     };
-    let list = this.applyFlags(lists[view.id](), all);
+    const mine = lists[view.id]();
+    const other = lists[isAgents ? "shells" : "agents"]();
+    this.keepDone(isAgents ? mine : other, all);
+    let list = this.applyFlags(mine);
     // The view you aren't looking at gets a dot when something there waits for you.
-    const waiting = this.applyFlags(lists[isAgents ? "shells" : "agents"](), all).some((a) => a.status === "done" || a.status === "blocked");
+    const waiting = this.applyFlags(other).some((a) => a.status === "done" || a.status === "blocked");
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.migratePins(all);
     const shown = focused()?.agent;
-    const now = Date.now();
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
