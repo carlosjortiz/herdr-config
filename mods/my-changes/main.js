@@ -7,7 +7,7 @@ import { branchSync, fetchedAt, FETCH_EVERY, prs, prKey, branchPr, REMOTE, runRe
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 
-// The agent you look at, as the Tasks panel finds it: the one in the focused pane, else the
+// The agent you look at: the one in the focused pane, else the
 // most recent one in the active tab, then in the space.
 function agentTerminal() {
   const f = focused(), space = spaces().find((s) => s.active), list = agents();
@@ -701,7 +701,7 @@ export default class Changes extends View {
     }
     const folders = [...byFolder].sort(([a], [b]) => a.localeCompare(b));
     const rootName = (this.root ?? "").split(/[\\/]/).pop() || "/";
-    // Two cards, like the Tasks panel: the changes take 60% of the height, the session's commits 40%.
+    // Two cards: the changes take 60% of the height, the session's commits 40%.
     const card = (grow) => v_flex().flex_basis(0).flex_grow(grow).min_h(0).overflow_hidden()
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border));
     return v_flex().id("changes").size_full().min_h(0).gap(8).text_color(t.foreground).text_size(13)

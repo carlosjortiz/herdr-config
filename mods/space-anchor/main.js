@@ -3,7 +3,7 @@
 // last tab). my-tabs creates one per permanent space, keeps it first and refuses to
 // close it. On top, the space (its name and where it lives) beside a tile per thing to open in a new
 // tab: a shell and each installed agent, each with a letter key. Below, the tasks of the space's place
-// (the folder and what is inside it, as the Tasks panel counts it) in five columns by stage, from
+// (the folder and what is inside it) in five columns by stage, from
 // backlog to done, each card with the status of the agent working on it; above them, the open agents
 // that work on no task. The keys row at the bottom starts with New task (the create-task dialog, with
 // its own letter). Under the tiles a search bar (F) drops down the folder's closed sessions to
@@ -323,7 +323,7 @@ export default class Anchor extends View {
       .sort((a, b) => b[0] - a[0] || b[1].mtimeMs - a[1].mtimeMs).map(([, x]) => x);
   }
 
-  // A closed session resumes in a new tab of this space, through session-loader, as the Tasks panel does.
+  // A closed session resumes in a new tab of this space, through session-loader.
   resume(x) {
     const s = this.space();
     if (!s) return;

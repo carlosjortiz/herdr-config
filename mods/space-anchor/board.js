@@ -288,8 +288,8 @@ function looseCard(t, { entry, agent, pane }, { ix, global }) {
   const named = (x) => (x && !/^\d+$/.test(x) ? x : null);
   const name = entry?.name || pane?.name || named(agent?.tab_name) || agent?.title || agent?.program?.name || entry?.sessionId || agent?.address;
   const mark = agent ? agentMark(t, agent.status) : null;
-  // A request with no plan yet has no goal: what the agent is doing stands in for it.
-  const work = entry?.goal || entry?.activity || (entry ? "No plan yet" : "No board");
+  // What the agent is doing stands in for a goal.
+  const work = entry?.goal || entry?.activity || (entry ? "Idle" : "No board");
   const focus = entry?.terminal ?? agent?.address ?? null;
   const id = `anchor-loose-${focus ?? entry?.sessionId}`;
   const ws = global ? workspaceCorner(t, id, entry?.cwd ?? pane?.cwd, ix) : null;

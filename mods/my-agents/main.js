@@ -88,7 +88,7 @@ function spaceIcon(id) {
   return (shared("subspaces") ?? {})[id] ? "mods/workspace-chrome/layers.svg" : null;
 }
 const SECTION_STATUS = { 5: "blocked", 4: "done", 3: "later", 2: "working" };
-// Later takes the green of the Tasks panel's To do items: both are work put off on purpose.
+// Later is green: work put off on purpose.
 const tone = (t, status) => (status === "later" ? t.ansi10 || t.ansi2 : t[status]);
 
 function duration(ms) {

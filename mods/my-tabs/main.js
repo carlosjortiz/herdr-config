@@ -183,7 +183,7 @@ export default class Tabs extends View {
   syncPanel(space, panel, body, enabled, onAnchor) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
-    // What the panel may show changes with the space, and with the tab (Tasks only on a Claude tab).
+    // What the panel may show changes with the space.
     const context = space.id + "|" + enabled.join(",");
     // The Spaces sidebar's ± asks for a space's Changes (shared "panel.request"). Once that space is
     // active it becomes the space's choice and opens, in place of what the switch would restore; on the
@@ -221,8 +221,8 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    // Closed because this tab can't show the space's choice (Tasks off a Claude tab, any panel on the
-    // anchor tab): keep the choice.
+    // Closed because this tab can't show the space's choice (any panel on the anchor tab): keep
+    // the choice.
     const stored = this.panels[space.id] ?? null;
     if (now === null && stored && !enabled.includes(stored)) return;
     if (stored === now) return;
@@ -282,11 +282,8 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
-    // Tasks (the agent task board) shows on a tab that holds a Claude session, before the panels the
-    // welcome enables.
-    const claude = panes().some(p => p.tab === selected && p.program?.key === "claude");
-    // Changes only where there is a git repository to show.
-    const offered = [...(claude ? ["tasks"] : []), ...(shared("workspace.panels") ?? ["files", "changes"])]
+    // The panels the welcome enables; Changes only where there is a git repository to show.
+    const offered = (shared("workspace.panels") ?? ["files", "changes"])
       .filter((id) => id !== "changes" || inRepo(cx));
     // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
     // its choice for the other tabs) and its buttons float the panel over the board instead.
@@ -327,7 +324,6 @@ export default class Tabs extends View {
       .when(offered.includes("changes") && Boolean(totals?.root && (totals.behind || totals.ahead)), el => el.child(h_flex().flex_none().gap(1).items_center()
         .when(totals.behind > 0, el => el.child(chip("pull")))
         .when(totals.ahead > 0, el => el.child(chip("push")))))
-      .when(offered.includes("tasks"), el => el.child(panelButton("tasks", "Tasks", "mods/tasks/tasks.svg")))
       .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

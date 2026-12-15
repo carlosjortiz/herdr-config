@@ -1,6 +1,6 @@
 # Notes for agents on this setup
 
-- Look at a side panel (Tasks, Files, Changes) with `python scripts/shot.py <panel> <out.png> [--right 560]`.
+- Look at a side panel (Files, Changes) with `python scripts/shot.py <panel> <out.png> [--right 560]`.
   Never switch the panel by hand with `layout.select`: the person keeps their own panel open in each
   space (my-tabs records it in `data/my-tabs/store.json`), and the script puts that one back.
 - Before a live test that moves focus (`space.select`, `pane.focus`), note the focused pane from a
@@ -23,8 +23,8 @@
   copies it into `mods/my-worktree/`.
   And `mods/my-changes/remote.js`, the branch against its remote (pull, push, PR and their buttons):
   `python scripts/sync-remote.py` copies it into `mods/my-graph/`, `mods/my-tabs/` and `mods/my-spaces/`.
-  And `mods/tasks/board-client.js`, the board's reads: `python scripts/sync-board-client.py` copies it
-  into `mods/space-anchor/` and `mods/my-changes/`.
+  And `mods/space-anchor/board-client.js`, the board's reads: `python scripts/sync-board-client.py` copies it
+  into `mods/my-changes/`.
   And `mods/inbox/inbox.js` + `poll.js`, the GitHub inbox's core and poller: `python scripts/sync-inbox.py`
   copies them into `mods/my-brand/`, which runs the poller (the Inbox view starts only once shown).
 - The panels read the board from `board serve` (127.0.0.1:47913), which herdr-core runs as the terminal

@@ -1,8 +1,8 @@
-// Generated from mods/tasks/board-client.js by scripts/sync-board-client.py: edit that file.
+// Generated from mods/space-anchor/board-client.js by scripts/sync-board-client.py: edit that file.
 // The board's reads for the panels (D:\personal\agent-plugins\board). `board serve` answers them in
 // milliseconds and says when the board changes; while it is down they fall back to the CLI (a node start
 // each) and herdr-core is asked to start it for the next read.
-// One source: mods/tasks/board-client.js; scripts/sync-board-client.py copies it into the other mods.
+// One source: mods/space-anchor/board-client.js; scripts/sync-board-client.py copies it into the other mods.
 import { exec, hc, watchFolder } from "herdr";
 
 const DIR = "D:/personal/agent-plugins/board";

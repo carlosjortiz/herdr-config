@@ -2,7 +2,7 @@
 
     python scripts/shot.py <panel|-> <out.png> [--right WIDTH] [--wait SECONDS]
 
-<panel> is a child of the layout's panel-body stack (tasks, files, changes); "-" keeps the window as
+<panel> is a child of the layout's panel-body stack (files, changes); "-" keeps the window as
 it is. The person's panel per space is what my-tabs records in data/my-tabs/store.json: an absent
 entry means the panel is closed. --right keeps only the rightmost WIDTH pixels.
 """
