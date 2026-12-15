@@ -3,10 +3,11 @@
 
 // The coding agents the status bar watches, in the order their icons show. Each icon is the agent's
 // own mark in its own colors; `tint` marks a one-color glyph, drawn in the theme's text color
-// (Pi's is white). hyperframes.svg is the project's favicon (github.com/heygen-com/hyperframes, Apache-2.0).
+// (Pi's is white). `resume`: its download goes on from where it stopped, so it can be paused.
+// hyperframes.svg is the project's favicon (github.com/heygen-com/hyperframes, Apache-2.0).
 export const AGENTS = [
-  { id: "claude", name: "Claude Code", icon: "icons/claude.svg" },
-  { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg" },
+  { id: "claude", name: "Claude Code", icon: "icons/claude.svg", resume: true },
+  { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg", resume: true },
   { id: "pi", name: "Pi", icon: "icons/pi.svg", tint: true, pkg: "@earendil-works/pi-coding-agent" },
   { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
 ];
@@ -74,9 +75,9 @@ export function megabytes(bytes) {
 }
 
 // What the bar shows of each agent: [{ id, name, icon, tint, kind, from, to, size, percent, downloaded,
-// total, phase, error, job }], only those with something to say. kind: "running" (its update is on:
-// `phase` downloading or installing), "failed" (its last update ended badly and there is still one
-// to get) or "available". `status` and `jobs` are the updater's files; `live` the names of the
+// total, phase, error, job, resume }], only those with something to say. kind: "running" (its update
+// is on: `phase` downloading or installing), "paused" (the person stopped its download, which waits
+// to go on), "failed" (its last update ended badly and there is still one to get) or "available". `status` and `jobs` are the updater's files; `live` the names of the
 // terminals running now, since a job whose terminal is gone (a reboot, a closed Herdr) stopped
 // without saying so.
 // A failure shows only for an update the person started from the bar (`bar` in its job), and until
@@ -90,8 +91,9 @@ export function cards(status, jobs, live, now, seen = {}) {
     const running = on && (live.includes(`update-${agent.id}`) || now - (job.at ?? 0) < 15_000);
     const available = newer(at?.latest, at?.installed);
     if (!running && !available) continue;
-    const base = { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
+    const base = { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), resume: Boolean(agent.resume), from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
     if (running) out.push({ ...base, kind: "running", from: job.from ?? base.from, to: job.to ?? base.to, phase: job.state, percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });
+    else if (job?.state === "paused") out.push({ ...base, kind: "paused", percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });
     else if ((on || job?.state === "failed") && job.bar && seen?.[agent.id] !== job.at)
       out.push({ ...base, kind: "failed", job: job.at, error: on ? "It stopped before it finished" : job.error || "It failed" });
     else out.push({ ...base, kind: "available" });

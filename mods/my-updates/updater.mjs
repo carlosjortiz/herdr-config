@@ -4,13 +4,15 @@
 //   node updater.mjs check           what is installed and what could be: writes status.json, prints it
 //   node updater.mjs update <id>     download and install one agent (claude, agy, pi, hyperframes)
 //                                    --bar: started by a click in the status bar, which then shows a failure
+//   node updater.mjs stop <id>       pause its download: it ends, and what it has waits for the next update
+//                                    --discard: cancel it, dropping what it has
 //
 // Nothing here updates by itself: `check` only reads versions, and each agent's own auto-update is
 // off (see D:\personal\scripts\agents-daily-update, the script this replaces).
 //
 // Files, in ~/.config/herdr-app/data/my-updates:
 //   status.json    { checkedAt, agents: { <id>: { installed, latest, size, error } } }
-//   job-<id>.json  the update of one agent: { state: "downloading" | "installing" | "done" | "failed",
+//   job-<id>.json  the update of one agent: { state: "downloading" | "installing" | "paused" | "done" | "failed",
 //                  from, to, downloaded, total, percent, error, bar, at }
 // and a line per step in ~/.claude/logs/agents-update.log.
 //
@@ -173,6 +175,9 @@ async function download(url, part, { size, algorithm, sum }, onBytes) {
   throw new Error("The download didn't finish");
 }
 
+// Where the downloads that go on from a part keep it: [folder, the start of its name].
+const PARTS = { claude: [CACHE, "claude-"], agy: [AGY_BIN, "agy-"] };
+
 // Parts of versions that are no longer the one to get.
 function dropOldParts(folder, prefix, keep) {
   for (const name of existsSync(folder) ? readdirSync(folder) : []) {
@@ -285,10 +290,31 @@ async function update(id, bar) {
   await check().catch(() => {});
 }
 
+// End an agent's download, which runs in the terminal update-<id>. Pausing keeps its part and marks
+// the job paused; an agent with no part to go on from (a pnpm package), or --discard, is cancelled:
+// its parts and its job go. An update past its download is being put in place and is left to finish.
+async function stop(id, discard) {
+  if (!AGENTS.some((a) => a.id === id)) throw new Error(`no agent "${id}"`);
+  const file = join(DATA, `job-${id}.json`), job = readJson(file);
+  if (job?.state === "installing") throw new Error("it is being installed: too late to stop");
+  const hc = (...args) => spawnSync("hc", args, { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+  hc("kill", `update-${id}`);
+  for (let i = 0; i < 40 && /"state":"live"/.test(hc("get", `update-${id}`, "--json").stdout ?? ""); i++) await new Promise((r) => setTimeout(r, 250));
+  if (discard || !PARTS[id] || !job) {
+    if (PARTS[id]) dropOldParts(...PARTS[id], null);
+    rmSync(file, { force: true });
+    log(`${id}: update cancelled`);
+  } else {
+    writeJson(file, { ...job, state: "paused", at: Date.now() });
+    log(`${id}: update paused at ${job.percent ?? 0} %`);
+  }
+}
+
 const [command, id] = process.argv.slice(2);
 if (command === "check") console.log(JSON.stringify(await check(), null, 2));
 else if (command === "update" && id) await update(id, process.argv.includes("--bar"));
+else if (command === "stop" && id) await stop(id, process.argv.includes("--discard"));
 else {
-  console.error("updater: check | update <claude|agy|pi|hyperframes>");
+  console.error("updater: check | update <claude|agy|pi|hyperframes> [--bar] | stop <id> [--discard]");
   process.exit(2);
 }

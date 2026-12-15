@@ -92,3 +92,11 @@ test("a failure shows only for an update started from the bar, until it is ackno
   assert.equal(kind({ state: "failed", bar: true, error: "x", at: 5 }, { claude: 5 }), "available");
   assert.equal(kind({ state: "failed", bar: true, error: "x", at: 9 }, { claude: 5 }), "failed");
 });
+
+test("a paused download waits with what it has, on an agent that can go on from it", () => {
+  const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348", size: 400 }, pi: { installed: "1.8.0", latest: "1.10.0" } } };
+  const got = cards(status, { claude: { state: "paused", downloaded: 100, total: 400, percent: 25, at: 5 } }, [], 100_000);
+  assert.deepEqual([got[0].kind, got[0].percent, got[0].downloaded, got[0].resume], ["paused", 25, 100, true]);
+  assert.deepEqual([got[1].kind, got[1].resume], ["available", false]);
+  assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "paused" } }, [], 0), []);
+});

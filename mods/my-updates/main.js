@@ -3,7 +3,8 @@
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get, and the download as it goes.
 // The card's Update button starts that agent's update, each on its own; a click on an icon does
-// nothing. One started here that fails turns its icon's dot red and says why in the card, until its
+// nothing. While it downloads the card has Cancel, which drops what was downloaded, and for the two
+// big binaries Pause, which keeps it for Resume. One started here that fails turns its icon's dot red and says why in the card, until its
 // "Got it" is pressed or "Try again" is, which goes on from what it had downloaded. An update that
 // failed any other way says nothing.
 //
@@ -21,7 +22,7 @@ const BLOCK = "updates", STATUS = "status", HINT = "status-hint";
 const CHECK_EVERY = 3 * 60 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { available: 140, running: 142, failed: 168 };
+const CARD_W = 288, CARD_H = { available: 140, running: 182, installing: 142, paused: 182, failed: 168 };
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
@@ -108,6 +109,17 @@ function update(card) {
 
 const blockWidth = (count) => (count ? 2 * PAD + count * ICON + (count - 1) * GAP : 0);
 
+// What decides a card's height: its kind, and whether its update is past the point it can be stopped.
+const shape = (c) => (c.kind === "running" && c.phase === "installing" ? "installing" : c.kind);
+
+// Pause an agent's download, or with `discard` cancel it.
+function stop(card, discard) {
+  const pending = { ...(shared("updates.pending") ?? {}) };
+  delete pending[card.id];
+  setShared("updates.pending", pending);
+  exec("node", [updater(), "stop", card.id, ...(discard ? ["--discard"] : [])], { timeout: 30_000 }).catch(() => {});
+}
+
 function closeCard() {
   if (memo.card) closeOverlay(memo.card.overlay);
   memo.card = null;
@@ -125,16 +137,16 @@ function leave(id, cx) {
 // as the window lets it, its foot on the status bar. The bar's hint block stands right of the icons. Window sizes are window px, the layout's and a
 // mod's are script px.
 function openCard(card, index, count) {
-  if (memo.card?.id === card.id && memo.card.kind === card.kind) return;
+  if (memo.card?.id === card.id && memo.card.shape === shape(card)) return;
   closeCard();
   let view;
   try { view = globalThis.window.viewport_size(); } catch { return; }
-  const zoom = settings().zoom ?? 1, height = CARD_H[card.kind];
+  const zoom = settings().zoom ?? 1, height = CARD_H[shape(card)];
   const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
   const center = wide - (find(layout(), HINT)?.size?.px ?? 0) - blockWidth(count) + PAD + index * (ICON + GAP) + ICON / 2;
   const x = Math.max(8, Math.min(wide - CARD_W - 8, center - CARD_W / 2));
   const y = view.height / zoom - bar - height - 6;
-  memo.card = { id: card.id, kind: card.kind, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
+  memo.card = { id: card.id, shape: shape(card), overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
 }
 
 // An agent's mark: in its own colors, or a one-color glyph in `color`.
@@ -145,6 +157,7 @@ const SAYS = {
   starting: "Starting…",
   downloading: "Downloading…",
   installing: "Installing…",
+  paused: "Paused",
   failed: "Didn't update",
 };
 
@@ -160,17 +173,18 @@ export default class Updates extends View {
     const c = shown().find((x) => x.id === props().card);
     // Its update ended while it was open: nothing left to say.
     if (!c) return div().size_full();
-    const running = c.kind === "running", failed = c.kind === "failed";
+    const running = c.kind === "running", failed = c.kind === "failed", paused = c.kind === "paused";
+    const stoppable = running && c.phase !== "installing";
     const tone = failed ? t.blocked : t.accent;
     const version = (text, on) => div().flex_none().h(22).px(8).flex().items_center().rounded(6).border(1).text_size(12).font_medium()
       .border_color(on ? tone + "40" : t.border).bg(on ? tone + "14" : t.background).text_color(on ? tone : t.muted).child(text ?? "?");
     const track = CARD_W - 2 * 14 - 2;
-    const known = running && c.percent !== null && c.phase !== "starting";
+    const known = (running || paused) && c.percent !== null && c.phase !== "starting";
     const bar = div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
-      .child(div().h_full().rounded(2).bg(tone).w(known ? Math.round((track * c.percent) / 100) : 0)
+      .child(div().h_full().rounded(2).bg(paused ? t.muted : tone).w(known ? Math.round((track * c.percent) / 100) : 0)
         .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
-    const hint = running ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
+    const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
     // The card is a window: a press on a button must not drag it.
     const button = (id, label, primary, action) => h_flex().id(id).flex_1().h(28).gap(6).items_center().justify_center().rounded(7).border(1)
       .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised).text_size(12).font_medium()
@@ -190,18 +204,25 @@ export default class Updates extends View {
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(c.name))
           .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
-        .when(!running && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
+        .when(!running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
           .text_size(10.5).text_color(t.muted).child(megabytes(c.size)))))
       .child(h_flex().gap(8).items_center()
         .child(version(c.from, false))
         .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
         .child(version(c.to, true)))
-      .when(running || failed, (el) => el.child(v_flex().gap(6)
-        .when(running, (el) => el.child(bar))
+      .when(running || paused || failed, (el) => el.child(v_flex().gap(6)
+        .when(running || paused, (el) => el.child(bar))
         .child(h_flex().gap(8).items_center().text_size(11.5)
           .child(div().flex_1().min_w(0).truncate().text_color(failed ? t.muted : t.dim).child(hint))
           .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))))
-      .when(!running, (el) => el.child(h_flex().gap(8).items_center()
+      // A download can be stopped: dropped, or kept to go on later where its agent's can.
+      .when(stoppable, (el) => el.child(h_flex().gap(8).items_center()
+        .child(button("updates-cancel", ["Cancel"], false, () => stop(c, true)))
+        .when(c.resume, (el) => el.child(button("updates-pause", ["Pause"], false, () => stop(c, false))))))
+      .when(paused, (el) => el.child(h_flex().gap(8).items_center()
+        .child(button("updates-cancel", ["Cancel"], false, () => stop(c, true)))
+        .child(get("Resume"))))
+      .when(!running && !paused, (el) => el.child(h_flex().gap(8).items_center()
         // Seen: the agent goes back to a plain update to get.
         .when(failed, (el) => el.child(button("updates-seen", ["Got it"], false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job }))))
         .child(get(failed ? "Try again" : "Update"))));
@@ -220,10 +241,10 @@ export default class Updates extends View {
     // The card open follows its agent: gone with it, and opened again when its state, so its height, changes.
     const open = memo.card ? list.findIndex((c) => c.id === memo.card.id) : -1;
     if (memo.card && open < 0) closeCard();
-    else if (memo.card && list[open].kind !== memo.card.kind) openCard(list[open], open, list.length);
+    else if (memo.card && shape(list[open]) !== memo.card.shape) openCard(list[open], open, list.length);
     const icon = (c, index) => {
-      const running = c.kind === "running", failed = c.kind === "failed";
-      const fill = running && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
+      const running = c.kind === "running", failed = c.kind === "failed", paused = c.kind === "paused";
+      const fill = (running || paused) && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
       return div().id(`update-${c.id}`).relative().size(ICON).flex_none().flex().items_center().justify_center().rounded(6)
         .when(running, (el) => el.bg(t.accent + "1f")).hover((s) => s.bg(t.hover))
         .on_hover((on, cx) => {
@@ -234,8 +255,8 @@ export default class Updates extends View {
         .child(mark(c, 14, t.foreground))
         // An icon here already says there is an update: only one that failed gets a dot.
         .when(failed, (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(t.blocked)))
-        .when(running, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(t.accent + "40")
-          .child(div().h_full().rounded(1).bg(t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));
+        .when(running || paused, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(paused ? t.border : t.accent + "40")
+          .child(div().h_full().rounded(1).bg(paused ? t.muted : t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" }))));
     };
     return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().justify_end().overflow_hidden()
       .children(list.map(icon));
