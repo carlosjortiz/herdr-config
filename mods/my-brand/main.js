@@ -3,13 +3,14 @@
 // (the global task board, space-anchor with props { global: true }) or its "inbox" child (GitHub
 // notifications, mods/inbox), and again shows "work". The bell's badge counts the unread notifications
 // that pass the inbox's default filter (the one it opens on), whichever filter the Inbox shows now. The
-// inbox's poller runs here, since this bar always shows: poll.js and inbox.js are copies made by
-// scripts/sync-inbox.py.
+// inbox's poller runs here, since this bar always shows. For the same reason this mod holds the code
+// several mods use (lib/index.js).
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
-import { startInbox } from "./poll.js";
-import { visible, matches, findFilter } from "./inbox.js";
+import "./lib/index.js";
+import { startInbox } from "./lib/poll.js";
+import { visible, matches, findFilter } from "./lib/inbox.js";
 
 const WORK_STACK = "work-stack";
 

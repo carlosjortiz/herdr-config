@@ -11,7 +11,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared } from "herdr";
-import { FolderBrowser, norm, asDir, within, split } from "./folders.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, ps) {
@@ -23,18 +26,30 @@ function place(s, ps) {
 function workspaceRoots() {
   const list = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
   const w = list.find((x) => x.id === shared("workspace.active")) ?? list[0];
-  return (w?.roots ?? []).map(asDir);
+  return (w?.roots ?? []).map(lib.folders.asDir);
 }
 
 export default class Subspace extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.error = "";
     this.busy = false;
     this.kind = props()?.space ?? null; // null: add a subspace
     this.roots = this.kind ? workspaceRoots() : [];
     const parent = this.parent();
     const start = parent ? place(parent, panes()) : this.roots[0] ?? home();
-    this.browser = new FolderBrowser(cx, { mod: "subspace", start, allowed: (folder) => this.allowed(folder), onChange: () => { this.error = ""; } });
+    this.browser = new lib.folders.FolderBrowser(cx, { start, allowed: (folder) => this.allowed(folder), onChange: () => { this.error = ""; } });
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.browser.focus();
@@ -47,19 +62,19 @@ export default class Subspace extends View {
 
   // A permanent space stays inside the workspace's folders (none set: anywhere).
   allowed(folder) {
-    return this.kind !== "permanent" || !this.roots.length || this.roots.some((r) => within(folder, r));
+    return this.kind !== "permanent" || !this.roots.length || this.roots.some((r) => lib.folders.within(folder, r));
   }
 
   // The "Start at" chips: [label, folder].
   starts() {
     const named = this.roots.map((r) => [r.replace(/\\+$/, "").split("\\").pop() || r, r]);
-    return this.kind === "temporary" ? [["~", asDir(home())], ...named] : this.kind === "permanent" ? named : [];
+    return this.kind === "temporary" ? [["~", lib.folders.asDir(home())], ...named] : this.kind === "permanent" ? named : [];
   }
 
   // The space already in `folder`, if any.
   spaceAt(folder, ps) {
-    const key = norm(folder);
-    return spaces().find((s) => !s.machine && norm(place(s, ps)) === key);
+    const key = lib.folders.norm(folder);
+    return spaces().find((s) => !s.machine && lib.folders.norm(place(s, ps)) === key);
   }
 
   create(cx) {
@@ -126,13 +141,14 @@ export default class Subspace extends View {
     cx.notify();
   }
 
-  render() {
+  render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     const b = this.browser;
     const parent = this.parent();
     const listing = b.listing();
     const starts = this.starts();
-    const pick = b.target() ?? split(b.text)[0];
+    const pick = b.target() ?? lib.folders.split(b.text)[0];
     const outside = Boolean(pick) && !this.allowed(pick);
     const ps = panes();
     const open = (folder) => this.spaceAt(folder, ps) ? div().flex_none().text_size(11).text_color(t.accent).child("open") : null;

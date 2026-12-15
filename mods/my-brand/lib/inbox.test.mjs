@@ -1,4 +1,4 @@
-// node --test mods/inbox/inbox.test.mjs
+// node --test mods/my-brand/lib/inbox.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
 import {

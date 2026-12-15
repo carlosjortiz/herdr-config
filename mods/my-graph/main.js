@@ -8,8 +8,11 @@ import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, InputState, Input, Popover } from "gpui-base";
 import { exec, readTextFile, writeTextFile, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, appHome } from "herdr";
 import { layout, parseRefs, chips } from "./lanes.js";
-import { branchSync, prs, prKey, branchPr, FETCH_EVERY, REMOTE, runRemote, syncButtons, ongoing, opBar } from "./remote.js";
 import { git } from "./actions.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const LIMIT = 3000;
@@ -45,7 +48,7 @@ async function branchState(root, on, branch) {
   if (branch === "detached HEAD") return null;
   const status = await exec("git", [...READ, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"], { cwd: root, on });
   const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((e) => e.slice(3)) : [];
-  return branchSync(root, on, branch, dirty).catch(() => null);
+  return lib.remote.branchSync(root, on, branch, dirty).catch(() => null);
 }
 
 // Reword and squash rewrite history with a rebase whose todo todo.mjs edits; the message it sets is
@@ -238,7 +241,19 @@ function rowPaths(row, refs, flat) {
 }
 
 export default class Graph extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.commits = []; this.rows = []; this.width = 1; this.paths = []; this.error = null; this.loading = true;
     // The commit clicked, and what was read of it: { hash, message, files, tree } once loaded.
     this.selected = null; this.detail = null;
@@ -278,7 +293,7 @@ export default class Graph extends View {
         if (!where) throw new Error("Not a git repository");
         Object.assign(this, where);
         const [{ commits, limited, origin }, sync, op] = await Promise.all([
-          history(where.root, where.on, { range: this.compare ? `HEAD...${this.compare.name}` : null, ...this.filter }), branchState(where.root, where.on, where.branch), ongoing(where.root, where.on),
+          history(where.root, where.on, { range: this.compare ? `HEAD...${this.compare.name}` : null, ...this.filter }), branchState(where.root, where.on, where.branch), lib.remote.ongoing(where.root, where.on),
         ]);
         this.sync = sync; this.op = op;
         const { rows, width } = layout(commits, commits.find((c) => c.chips.some((ch) => ch.head))?.hash);
@@ -301,11 +316,11 @@ export default class Graph extends View {
       finally { this.loading = false; cx.notify(); }
       // The branch's pull request: the one known (the Changes panel asks too), else asked of gh at the
       // fetch's pace.
-      const key = prKey(this.root, this.branch), asked = prs.get(key);
-      if (this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= FETCH_EVERY) {
-        prs.set(key, { url: asked?.url ?? null, at: Date.now() });
-        const url = await branchPr(this.root, this.on).catch(() => null);
-        prs.set(key, { url, at: Date.now() });
+      const key = lib.remote.prKey(this.root, this.branch), asked = lib.remote.prs.get(key);
+      if (this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= lib.remote.FETCH_EVERY) {
+        lib.remote.prs.set(key, { url: asked?.url ?? null, at: Date.now() });
+        const url = await lib.remote.branchPr(this.root, this.on).catch(() => null);
+        lib.remote.prs.set(key, { url, at: Date.now() });
         if (url !== (asked?.url ?? null)) cx.notify();
       }
       // The pictures of the authors of the latest commits.
@@ -364,8 +379,8 @@ export default class Graph extends View {
     const { root, on, branch } = this;
     this.syncing = action; this.note = null;
     cx.spawn(async (cx) => {
-      try { await runRemote(action, { root, on, branch }); }
-      catch (e) { this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
+      try { await lib.remote.runRemote(action, { root, on, branch }); }
+      catch (e) { this.note = `${lib.remote.REMOTE[action].name} failed: ${e.message ?? e}`; }
       finally { this.syncing = null; if (action !== "pr") this.load(cx); cx.notify(); }
     });
     cx.notify();
@@ -577,8 +592,8 @@ export default class Graph extends View {
         if (reload) this.load(cx); else { this.refilter(); cx.notify(); }
       })))
       // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
-      .child(syncButtons({
-        sync: this.sync, pr: prs.get(prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.loading, t,
+      .child(lib.remote.syncButtons({
+        sync: this.sync, pr: lib.remote.prs.get(lib.remote.prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.loading, t,
         icon, onAction: (action, cx) => this.remote(action, cx),
       }));
   }
@@ -851,7 +866,8 @@ export default class Graph extends View {
       .child(this.textButton(t, "compare-exit", "Exit", (_e, cx) => this.endCompare(cx)));
   }
 
-  render() {
+  render(cx) {
+    if (this.waiting) return div();
     const t = theme(), mono = settings().font_family ?? "JetBrains Mono";
     const { overlay, mode } = props() ?? {}, root = this.root, branch = this.branch;
     const graphWidth = Math.max(GRAPH_MIN, PAD * 2 + (Math.min(this.width, MAX_LANES) - 1) * LANE);
@@ -893,7 +909,7 @@ export default class Graph extends View {
         .child(this.button(t, "reload", `refresh-${this.spin}`, "Reload", (_e, cx) => this.load(cx)))
         .when(mode !== "window" && Boolean(overlay), (e) => e.child(this.textButton(t, "keep", "↗ keep", () => this.popOut())))
         .when(Boolean(overlay), (e) => e.child(this.textButton(t, "close", "✕", () => closeOverlay(overlay)))))
-      .when(Boolean(this.op), (e) => e.child(opBar({ op: this.op, t, onContinue: (cx) => this.goOn(cx), onAbort: (cx) => this.goBack(cx) })))
+      .when(Boolean(this.op), (e) => e.child(lib.remote.opBar({ op: this.op, t, onContinue: (cx) => this.goOn(cx), onAbort: (cx) => this.goBack(cx) })))
       .when(Boolean(this.compare), (e) => e.child(this.compareView(t)))
       .child(this.filterBar(t))
       .child(h_flex().flex_1().min_h(0)

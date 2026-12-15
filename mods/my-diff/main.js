@@ -12,7 +12,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { exec, readTextFile, watchFolder, theme, settings, props, run, closeOverlay, shared, setShared } from "herdr";
-import { fileDiff, parseDiff, applyHunks, splittable, ownsPicks, picksOf, setPicks, pickState } from "./hunks.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
 const READ = ["--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -125,7 +128,7 @@ async function loadCommitFile({ root, on, commit }, file, ignore) {
   const diff = await git(!hash ? ["diff", ...flags, parent, "--", file.path]
     : parent ? ["diff", ...flags, parent, hash, "--", file.path] : ["show", "--format=", ...flags, hash, "--", file.path]);
   if (diff.code !== 0) throw new Error(diff.stderr.trim() || "git diff failed");
-  const { hunks } = parseDiff(diff.stdout);
+  const { hunks } = lib.hunks.parseDiff(diff.stdout);
   if (!hunks.length) return { ...base, note: /^Binary files/m.test(diff.stdout) ? "Binary file changed" : "No text differences" };
   const show = async (rev) => {
     const r = await git(["show", `${rev}:${file.path}`]);
@@ -152,7 +155,7 @@ async function readDiff(git, root, on, file, hasHead, ignore) {
     return { oldLines: [], newLines: lines, hunks: [{ key: "all", oldStart: 0, oldCount: 0, newStart: 1, newCount: lines.length, lines: lines.map((l) => "+" + l) }] };
   }
   const shown = added ? null : await git(["show", `HEAD:${file.path}`]);
-  const { hunks } = await fileDiff({ root, on, path: file.path, ignore });
+  const { hunks } = await lib.hunks.fileDiff({ root, on, path: file.path, ignore });
   if (!hunks.length) return { note: file.binary ? "Binary file changed" : "No text differences" };
   return { oldLines: added ? [] : shown?.code === 0 ? linesOf(shown.stdout) : null, newLines: linesOf(newText), hunks };
 }
@@ -251,7 +254,19 @@ function buildRows(ops, { oldLines, newLines }, { view, collapse, open }) {
 }
 
 export default class Diff extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     const p = props() ?? {};
     this.files = p.files?.length ? p.files : [{ path: p.path, status: p.status, fresh: p.fresh, binary: p.binary }];
     this.index = Math.max(0, this.files.findIndex((f) => f.path === p.path));
@@ -337,9 +352,9 @@ export default class Diff extends View {
   // ── Picks: whole file or some hunks, shared with the Changes panel ──
 
   // A commit's diff is read only: nothing to pick or revert.
-  canPick() { return !props()?.commit && ownsPicks(props()?.root); }
-  canSplit() { return this.canPick() && splittable(this.file()) && prefs().ignore === "none" && Boolean(this.data?.hunks); }
-  pick() { return picksOf(props()?.root)[this.files[this.index].path]; }
+  canPick() { return !props()?.commit && lib.hunks.ownsPicks(props()?.root); }
+  canSplit() { return this.canPick() && lib.hunks.splittable(this.file()) && prefs().ignore === "none" && Boolean(this.data?.hunks); }
+  pick() { return lib.hunks.picksOf(props()?.root)[this.files[this.index].path]; }
 
   // Hunks picked before the file changed no longer match a hunk: forget them.
   dropStalePicks(hunks) {
@@ -353,7 +368,7 @@ export default class Diff extends View {
     const root = props()?.root, picks = { ...picksOf(root) }, path = this.files[this.index].path;
     if (value === undefined) delete picks[path];
     else picks[path] = value;
-    setPicks(root, picks);
+    lib.hunks.setPicks(root, picks);
   }
 
   toggleFile(cx) {
@@ -382,7 +397,7 @@ export default class Diff extends View {
     this.confirm = null; this.note = "Reverting…";
     cx.spawn(async (cx) => {
       try {
-        if (!await applyHunks(root, path, [key], { revert: true })) throw new Error("the file changed: look again");
+        if (!await lib.hunks.applyHunks(root, path, [key], { revert: true })) throw new Error("the file changed: look again");
         const pick = this.pick();
         if (Array.isArray(pick)) this.writePick(pick.filter((k) => k !== key).length ? pick.filter((k) => k !== key) : undefined);
         else if (pick === true) this.writePick(this.data.hunks.length > 1 ? this.data.hunks.map((h) => h.key).filter((k) => k !== key) : undefined);
@@ -680,7 +695,8 @@ export default class Diff extends View {
       .child(label);
   }
 
-  render() {
+  render(cx) {
+    if (this.waiting) return div();
     const t = theme(), size = settings().font_size ?? 13, mono = settings().font_family ?? "JetBrains Mono";
     const { overlay, ...p } = props() ?? {};
     const { view, ignore, highlight, collapse } = prefs();
@@ -689,7 +705,7 @@ export default class Diff extends View {
     const picked = this.data?.hunks ? marks.filter((m) => this.hunkPicked(m.hunk)).length : 0;
     const stop = (e) => e.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
     const pickBox = this.canPick()
-      ? this.checkbox("pick-file", pickState(this.pick()), (cx) => this.toggleFile(cx), t)
+      ? this.checkbox("pick-file", lib.hunks.pickState(this.pick()), (cx) => this.toggleFile(cx), t)
       : null;
     const gutterWidth = this.gutterLayout(size).width;
 

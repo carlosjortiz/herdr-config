@@ -17,16 +17,13 @@
   `active` as saved there, not as on screen: the person's open panel closes and my-tabs records it closed
   for the space on screen. Note the panel shown (`python scripts/shot.py -`) before, and put it back after
   (`layout.select` panel-body + `layout.show` panel).
-- A mod can only import files from its own folder. `mods/my-changes/hunks.js` is the one source of
-  the hunk code; `python scripts/sync-hunks.py` copies it into `mods/my-diff/` (`--check` compares).
-  Likewise `mods/subspace/folders.js` (+ `dirs.cmd`), the folder browser: `python scripts/sync-folders.py`
-  copies it into `mods/my-worktree/`.
-  And `mods/my-changes/remote.js`, the branch against its remote (pull, push, PR and their buttons):
-  `python scripts/sync-remote.py` copies it into `mods/my-graph/`, `mods/my-tabs/` and `mods/my-spaces/`.
-  And `mods/space-anchor/board-client.js`, the board's reads: `python scripts/sync-board-client.py` copies it
-  into `mods/my-changes/`.
-  And `mods/inbox/inbox.js` + `poll.js`, the GitHub inbox's core and poller: `python scripts/sync-inbox.py`
-  copies them into `mods/my-brand/`, which runs the poller (the Inbox view starts only once shown).
+- A mod can only import files from its own folder. Code several mods use lives in `mods/my-brand/lib/`
+  (`hunks.js`, `remote.js`, `folders.js` + `dirs.cmd`, `board-client.js`, `inbox.js`; `index.js` lists them):
+  my-brand, always shown, publishes it on `globalThis[Symbol.for("herdr.lib.v1")]`, and the other mods call
+  `lib.remote.runRemote(...)`, `lib.hunks...`, `lib.folders...`, `lib.board...`, `lib.inbox...`. Call `lib` only
+  inside functions; a view waits for `lib.rev` before it sets up (see any mod's `init`). Saving a file there
+  reloads my-brand and strands the calls then running: save the mod whose panel stays busy.
+  modsim loads `lib` before the mod (`lib: false` in a scenario starts without it).
 - The panels read the board from `board serve` (127.0.0.1:47913), which herdr-core runs as the terminal
   `board-server`; the first read that finds it down starts it, and reads go through the CLI meanwhile.
   It exits when the board's code changes and comes back on the next read: never kill it to reload.

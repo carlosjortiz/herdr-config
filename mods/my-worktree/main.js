@@ -2,14 +2,17 @@
 // { folder, machine } for a repo without a space; optional { branch, tab, argv, place }.
 // New worktree picks where the checkout goes (see paths.js): Default is the
 // repo's .worktrees/, Global is Herdr's worktrees.directory, Custom shows the
-// folder browser (folders.js, synced from the subspace dialog) under the choices.
+// folder browser (lib.folders, the subspace dialog's too) under the choices.
 // That dialog is opened without a height, so it grows to fit the browser.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, terminals, exec, home, appHome, readTextFile } from "herdr";
 import { slug, folderFor, GLOBAL_DEFAULT } from "./paths.js";
-import { FolderBrowser, asDir } from "./folders.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 const PLACES = [["repo", "Default", "The repo's .worktrees folder"], ["global", "Global", "Herdr's worktrees.directory"], ["custom", "Custom", "A folder you pick"]];
 
@@ -126,7 +129,19 @@ async function repoOf(folder, on) {
 }
 
 export default class Worktree extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.cx = cx;
     this.on = this.space()?.machine;
     this.userHome = this.on ? null : home();
@@ -151,7 +166,7 @@ export default class Worktree extends View {
     // props.place: "repo" | "global" | a folder (Custom, already picked).
     const asked = props()?.place ?? "repo";
     this.place = asked === "repo" || asked === "global" ? asked : "custom";
-    this.browser = this.place === "custom" ? new FolderBrowser(cx, { mod: "my-worktree", start: asked, onChange: () => { this.error = ""; } }) : null;
+    this.browser = this.place === "custom" ? new lib.folders.FolderBrowser(cx, { start: asked, onChange: () => { this.error = ""; } }) : null;
     this.ignored = true; // .worktrees/ is in the repo's ignore rules
     cx.spawn(async (cx) => {
       try {
@@ -222,7 +237,7 @@ export default class Worktree extends View {
     this.place = place;
     this.error = "";
     if (place !== "custom") return this.input.focus();
-    this.browser ??= new FolderBrowser(this.cx, { mod: "my-worktree", start: this.repo.root, onChange: () => { this.error = ""; } });
+    this.browser ??= new lib.folders.FolderBrowser(this.cx, { start: this.repo.root, onChange: () => { this.error = ""; } });
     this.browser.focus();
   }
 
@@ -398,7 +413,7 @@ export default class Worktree extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(problem ? t.blocked : t.muted).child(problem || path)))
       .when(Boolean(b), (el) => el.child(v_flex().gap(8).pt(2)
         .child(b.field(t))
-        .child(b.starts(t, [[this.repo.name, asDir(this.repo.root)], ["~", asDir(home())]]))
+        .child(b.starts(t, [[this.repo.name, lib.folders.asDir(this.repo.root)], ["~", lib.folders.asDir(home())]]))
         .child(b.crumbs(t))
         .child(b.rows(t, { height: 224 }))))
       .when(this.place === "repo" && !this.ignored, (el) => el.child(div().text_size(11.5).text_color(t.blocked)
@@ -406,6 +421,7 @@ export default class Worktree extends View {
   }
 
   render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     if (this.opening) return this.renderOpen(t);
     const remove = props()?.action === "remove";

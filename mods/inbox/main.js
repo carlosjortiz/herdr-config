@@ -7,7 +7,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
 import { theme, run, shared, setShared, layout, focused, exec, notify, openOverlay, nextCommand, checking } from "herdr";
-import { ALL, visible, matches, search, addRule, toggleValue, flipRule, dropRule, pickValues, parseFilters, findFilter, move, reasonLabel, groups, ago } from "./inbox.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 const WORK_STACK = "work-stack";
 // my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
@@ -21,7 +24,7 @@ const REASON_COLOR = { mention: "ansi3", team_mention: "ansi3", review_requested
 // The row menu's filter items, by group: [command, field, op, label].
 const ROW_RULES = [
   [["only-org", "org", "only", (it) => `Only ${it.org}`], ["hide-org", "org", "not", (it) => `Hide ${it.org}`], ["hide-repo", "repo", "not", (it) => `Hide ${it.repo}`]],
-  [["only-reason", "reason", "only", (it) => `Only reason ${reasonLabel(it.reason)}`], ["hide-reason", "reason", "not", (it) => `Hide reason ${reasonLabel(it.reason)}`]],
+  [["only-reason", "reason", "only", (it) => `Only reason ${lib.inbox.reasonLabel(it.reason)}`], ["hide-reason", "reason", "not", (it) => `Hide reason ${lib.inbox.reasonLabel(it.reason)}`]],
 ];
 
 function findNode(node, id) {
@@ -34,7 +37,7 @@ function findNode(node, id) {
 }
 const inboxShown = () => findNode(layout(), WORK_STACK)?.active === "inbox";
 const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
-const saved = () => parseFilters(shared("inbox.filters")).slice(1);
+const saved = () => lib.inbox.parseFilters(shared("inbox.filters")).slice(1);
 const saveFilters = (list) => setShared("inbox.filters", list);
 const short = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 140) ?? "";
 
@@ -52,7 +55,19 @@ function kbd(t, label) {
 }
 
 export default class Inbox extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.handle = cx.focus_handle();
     this.query = "";
     this.typing = false;
@@ -97,7 +112,7 @@ export default class Inbox extends View {
       if (shown && this.shownAt === null) {
         this.shownAt = focusAt();
         // It opens on the default filter; picking others while it shows changes only the active one.
-        const start = findFilter(shared("inbox.filters"), shared("inbox.default")).id;
+        const start = lib.inbox.findFilter(shared("inbox.filters"), shared("inbox.default")).id;
         if (shared("inbox.active") !== start) setShared("inbox.active", start);
         cx.timer.after(0, () => this.handle.focus());
       } else if (!shown) this.shownAt = null;
@@ -114,11 +129,11 @@ export default class Inbox extends View {
 
   data() {
     const state = shared("inbox.state");
-    const filters = parseFilters(shared("inbox.filters"));
-    const active = filters.find((f) => f.id === shared("inbox.active")) ?? ALL;
-    const def = (filters.find((f) => f.id === shared("inbox.default")) ?? ALL).id;
-    const items = visible(state?.items ?? [], shared("inbox.read"));
-    return { state, filters, active, def, items, base: items.filter((it) => matches(active, it)) };
+    const filters = lib.inbox.parseFilters(shared("inbox.filters"));
+    const active = filters.find((f) => f.id === shared("inbox.active")) ?? lib.inbox.ALL;
+    const def = (filters.find((f) => f.id === shared("inbox.default")) ?? lib.inbox.ALL).id;
+    const items = lib.inbox.visible(state?.items ?? [], shared("inbox.read"));
+    return { state, filters, active, def, items, base: items.filter((it) => lib.inbox.matches(active, it)) };
   }
 
   command(c, cx) {
@@ -127,7 +142,7 @@ export default class Inbox extends View {
     // was chosen), except for Rename, whose name field takes it.
     if (c !== "rename" && inboxShown()) this.handle.focus();
     if (c === "read" && this.target) this.markRead([this.target], cx);
-    else if (rule && this.target) this.editChips((f) => addRule(f, rule[1], rule[2], this.target[rule[1]]), cx);
+    else if (rule && this.target) this.editChips((f) => lib.inbox.addRule(f, rule[1], rule[2], this.target[rule[1]]), cx);
     else if (c === "edit" && this.filterId) {
       const f = saved().find((x) => x.id === this.filterId);
       if (f) {
@@ -140,10 +155,10 @@ export default class Inbox extends View {
       if (f) this.startNaming({ id: f.id }, f.name, cx);
     } else if (c === "delete" && this.filterId) {
       saveFilters(saved().filter((f) => f.id !== this.filterId));
-      if (shared("inbox.active") === this.filterId) setShared("inbox.active", ALL.id);
-      if (shared("inbox.default") === this.filterId) setShared("inbox.default", ALL.id);
+      if (shared("inbox.active") === this.filterId) setShared("inbox.active", lib.inbox.ALL.id);
+      if (shared("inbox.default") === this.filterId) setShared("inbox.default", lib.inbox.ALL.id);
     } else if (c === "default" && this.filterId) setShared("inbox.default", this.filterId);
-    else if ((c === "up" || c === "down") && this.filterId) saveFilters(move(saved(), this.filterId, c === "up" ? -1 : 1));
+    else if ((c === "up" || c === "down") && this.filterId) saveFilters(lib.inbox.move(saved(), this.filterId, c === "up" ? -1 : 1));
   }
 
   // What the chips and the picker change: the rules being edited, else the quick filters.
@@ -167,7 +182,7 @@ export default class Inbox extends View {
   // Save as view: a new view whose rules are the active one's plus the quick filters, named in place.
   saveAsView(d, cx) {
     let rules = { rules: d.active.rules };
-    for (const r of this.quick.rules) for (const v of r.values) rules = addRule(rules, r.field, r.op, v);
+    for (const r of this.quick.rules) for (const v of r.values) rules = lib.inbox.addRule(rules, r.field, r.op, v);
     this.startNaming({ rules: rules.rules }, "New view", cx);
   }
 
@@ -282,7 +297,7 @@ export default class Inbox extends View {
   // items that would do something.
   filterMenu(d, f) {
     const at = d.filters.indexOf(f);
-    const custom = f.id !== ALL.id;
+    const custom = f.id !== lib.inbox.ALL.id;
     const list = [
       [...(f.id !== d.def ? [["Set as default", "inbox.default", {}]] : []),
         ...(custom && at > 1 ? [["Move up", "inbox.up", {}]] : []),
@@ -320,9 +335,9 @@ export default class Inbox extends View {
 
   pickerBody(t, d) {
     const field = this.picking.field;
-    const label = (v) => (field === "reason" ? reasonLabel(v) : v);
+    const label = (v) => (field === "reason" ? lib.inbox.reasonLabel(v) : v);
     const q = this.pickQuery.trim().toLowerCase();
-    const values = pickValues(this.draft ? d.items : d.base, this.chips, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
+    const values = lib.inbox.pickValues(this.draft ? d.items : d.base, this.chips, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
     const has = (op, v) => this.chips.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
     const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
       .text_color(f === field ? t.foreground : t.muted).when(f === field, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
@@ -341,7 +356,7 @@ export default class Inbox extends View {
       return h_flex().id(`inbox-pick-${op}-${field}-${v}`).w(26).h(24).flex_none().items_center().justify_center().rounded(6).border(1)
         .border_color(on ? color : t.border).when(on, (el) => el.bg(color)).cursor_pointer().hover((s) => s.border_color(color))
         .tooltip(on ? `${name} (on)` : name)
-        .on_click((_e, cx) => this.editChips((f) => toggleValue(f, field, op, v), cx))
+        .on_click((_e, cx) => this.editChips((f) => lib.inbox.toggleValue(f, field, op, v), cx))
         .child(svg(`mods/inbox/${op === "only" ? "check" : "minus"}.svg`).size(12).text_color(on ? t.background : t.muted));
     };
     const head = (text) => h_flex().w(26).flex_none().justify_center().child(text);
@@ -363,7 +378,7 @@ export default class Inbox extends View {
 
   // A rule of the active view: fixed, so a plain chip with a lock and no controls.
   ruleChip(t, d, r) {
-    const values = r.values.map((v) => (r.field === "reason" ? reasonLabel(v) : v)).join(", ");
+    const values = r.values.map((v) => (r.field === "reason" ? lib.inbox.reasonLabel(v) : v)).join(", ");
     return h_flex().id(`inbox-rule-${r.field}-${r.op}`).flex_none().h(28).px(9).gap(6).items_center().rounded(7).border(1)
       .border_color(t.border).text_size(12.5).tooltip(`${d.active.name}'s rule: always applies here`)
       .child(svg("mods/inbox/lock.svg").size(11).flex_none().text_color(t.dim))
@@ -379,17 +394,17 @@ export default class Inbox extends View {
     const key = `${r.field}-${r.op}`;
     const seg = (id) => h_flex().id(id).h_full().px(9).items_center().border_l(1).border_color(t.border).cursor_pointer()
       .hover((s) => s.bg(t.hover));
-    const values = r.values.map((v) => (r.field === "reason" ? reasonLabel(v) : v)).join(", ");
+    const values = r.values.map((v) => (r.field === "reason" ? lib.inbox.reasonLabel(v) : v)).join(", ");
     return h_flex().id(`inbox-chip-${key}`).flex_none().h(28).items_center().rounded(7).border(1).border_color(t.border)
       .bg(t.raised).text_size(12.5).overflow_hidden()
       .child(div().px(9).text_color(t.muted).child(FIELD_NAME[r.field] ?? r.field))
       .child(seg(`inbox-chip-op-${key}`).text_color(only ? t.accent : t.ansi3).tooltip(only ? "Turn into is not" : "Turn into is")
-        .on_click((_e, cx) => this.editChips((f) => flipRule(f, r.field, r.op), cx))
+        .on_click((_e, cx) => this.editChips((f) => lib.inbox.flipRule(f, r.field, r.op), cx))
         .child(only ? "is" : "is not"))
       .child(this.picker(t, d, `chip-${key}`, r.field, seg(`inbox-chip-values-${key}`).text_color(t.foreground)
         .child(div().max_w(260).truncate().child(values))))
       .child(seg(`inbox-chip-x-${key}`).px(8).text_color(t.dim).tooltip("Remove this rule")
-        .on_click((_e, cx) => this.editChips((f) => dropRule(f, r.field, r.op), cx))
+        .on_click((_e, cx) => this.editChips((f) => lib.inbox.dropRule(f, r.field, r.op), cx))
         .child("×"));
   }
 
@@ -436,7 +451,7 @@ export default class Inbox extends View {
   header(t, d, shown) {
     const st = d.state;
     const [line, color] = st?.error ? [`GitHub · ${st.error}`, t.blocked]
-      : [`GitHub · unread · ${st?.checkedAt ? `checked ${ago(st.checkedAt, Date.now())}` : "checking…"}`, t.dim];
+      : [`GitHub · unread · ${st?.checkedAt ? `checked ${lib.inbox.ago(st.checkedAt, Date.now())}` : "checking…"}`, t.dim];
     return h_flex().flex_none().gap(10).items_center()
       .child(div().flex_none().text_size(22).font_semibold().text_color(t.foreground).child("Inbox"))
       .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(shown.length)))
@@ -468,7 +483,7 @@ export default class Inbox extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.filterMenu(d, f); })
         .child(div().flex_1().min_w(0).truncate().text_size(13).child(f.name))
         .when(f.id === d.def, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("default")))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => matches(f, it)).length)));
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => lib.inbox.matches(f, it)).length)));
     };
     return v_flex().id("inbox-filters").w(220).flex_none().gap(4)
       .child(div().px(10).pb(6).text_size(11).font_semibold().text_color(t.dim).child("VIEWS"))
@@ -507,8 +522,8 @@ export default class Inbox extends View {
       .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(t[color]))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
-        .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
-      .child(div().flex_none().px(7).py(2).rounded(10).bg(t.raised).text_size(11).text_color(t[REASON_COLOR[it.reason] ?? "muted"]).child(reasonLabel(it.reason)))
+        .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, lib.inbox.ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
+      .child(div().flex_none().px(7).py(2).rounded(10).bg(t.raised).text_size(11).text_color(t[REASON_COLOR[it.reason] ?? "muted"]).child(lib.inbox.reasonLabel(it.reason)))
       .child(this.hovered === it.id && !busy
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
           .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
@@ -525,7 +540,7 @@ export default class Inbox extends View {
       : !d.items.length ? (d.state.error ? "GitHub could not be read." : "No unread notifications.")
       : !passing.length ? "Nothing passes this filter." : "No notification matches the search.";
     const card = () => v_flex().flex_none().rounded(10).border(1).border_color(t.border).bg(t.surface);
-    const days = groups(shown, now);
+    const days = lib.inbox.groups(shown, now);
     this.order = days.flatMap((g) => g.items.map((it) => it.id));
     // Each day is a card of its own; its header: a checkbox for all its rows, the day, how many, and a
     // Mark read for that day.
@@ -543,7 +558,8 @@ export default class Inbox extends View {
         .children(g.items.map((it, i) => this.row(t, it, now, i === 0, i === g.items.length - 1)))));
   }
 
-  render() {
+  render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     const d = this.data();
     if (this.quickView !== d.active.id) {
@@ -552,8 +568,8 @@ export default class Inbox extends View {
       this.picking = null;
     }
     if (this.draft && this.draft.id !== d.active.id) this.draft = null;
-    const passing = this.draft ? d.items.filter((it) => matches(this.draft, it)) : d.base.filter((it) => matches(this.quick, it));
-    const shown = search(passing, this.query);
+    const passing = this.draft ? d.items.filter((it) => lib.inbox.matches(this.draft, it)) : d.base.filter((it) => lib.inbox.matches(this.quick, it));
+    const shown = lib.inbox.search(passing, this.query);
     // Picked rows no longer shown (read, filtered out) leave the selection.
     const ids = new Set(shown.map((it) => it.id));
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);

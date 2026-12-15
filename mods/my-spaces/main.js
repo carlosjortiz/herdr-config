@@ -9,7 +9,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
-import { branchSync, fetchedAt, FETCH_EVERY, REMOTE, runRemote, syncChip } from "./remote.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -162,7 +165,19 @@ function showWork() {
 const selectSpace = (args) => { showWork(); run("space.select", args); };
 
 export default class Spaces extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.scroll = ScrollHandle.new();
     this.revealed = null; // the active space last scrolled into view
     this.git = {}; // where() -> { name, branch, files, upstream, ahead, behind, conflict, repo, top, linked }, null: not a repo
@@ -250,8 +265,8 @@ export default class Spaces extends View {
     this.syncing[key] = { action };
     cx.spawn(async (cx) => {
       let error = null;
-      try { await runRemote(action, { root: g.top, on: JSON.parse(key)[0], branch: g.branch }); }
-      catch (e) { error = e.message || `${REMOTE[action].name} failed`; }
+      try { await lib.remote.runRemote(action, { root: g.top, on: JSON.parse(key)[0], branch: g.branch }); }
+      catch (e) { error = e.message || `${lib.remote.REMOTE[action].name} failed`; }
       const ps = panes();
       const keys = new Set(this.sameRepo(key, new Set(spaces().map((s) => where(s, ps)))));
       await Promise.all([...keys].map((k) => this.check(k, cx)));
@@ -280,13 +295,13 @@ export default class Spaces extends View {
       const g = this.git[k];
       if (g?.upstream && !this.folded.has(JSON.parse(k)[0])) tops.set(g.repo, [...(tops.get(g.repo) ?? []), g.top]);
     }
-    const due = [...tops].filter(([, list]) => Date.now() - Math.max(...list.map((top) => fetchedAt.get(top) ?? 0)) >= FETCH_EVERY);
+    const due = [...tops].filter(([, list]) => Date.now() - Math.max(...list.map((top) => lib.remote.fetchedAt.get(top) ?? 0)) >= lib.remote.FETCH_EVERY);
     if (!due.length) return;
     this.fetching = true;
     cx.spawn(async (cx) => {
       for (const [repo, list] of due) {
         if (!window().active) break;
-        for (const top of list) fetchedAt.set(top, Date.now());
+        for (const top of list) lib.remote.fetchedAt.set(top, Date.now());
         const on = JSON.parse(repo)[0];
         const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: list[0], on, timeout: 60000 }).catch(() => null);
         if (on && fetched?.code === 0) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === repo), cx);
@@ -397,7 +412,7 @@ export default class Spaces extends View {
       const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") : null;
       const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)) : [];
       // A detached HEAD has nothing to pull or push.
-      const { upstream, ahead, behind, conflict } = branch ? await branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false };
+      const { upstream, ahead, behind, conflict } = branch ? await lib.remote.branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false };
       // A devspace is marked by the config the create-devspace skill seeds at its top.
       const devspace = (await readTextFile(`${top}/.wade/devspace.config.json`, { on }).catch(() => null)) !== null;
       const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
@@ -725,7 +740,7 @@ export default class Spaces extends View {
   // chips' width and the name gets the rest. A chip's hover differs from the row's.
   gitTail(g, where, key, w, t) {
     const hover = w.active ? t.hover : t.selected;
-    const chip = (action) => syncChip({ action, sync: g, run: this.syncing[key], size: 11, hover, t,
+    const chip = (action) => lib.remote.syncChip({ action, sync: g, run: this.syncing[key], size: 11, hover, t,
       onAction: (action, cx) => this.remote(key, g, action, cx) }).px(3).rounded(4);
     return h_flex()
       .when(!where, (el) => el.flex_none())
@@ -859,6 +874,7 @@ export default class Spaces extends View {
   }
 
   render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];

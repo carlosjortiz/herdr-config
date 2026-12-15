@@ -1,9 +1,10 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
-import { boardRead } from "./board-client.js";
-import { picksOf, setPicks, keepPicks, pickState, applyHunks } from "./hunks.js";
-import { branchSync, fetchedAt, FETCH_EVERY, prs, prKey, branchPr, REMOTE, runRemote, syncButtons, ongoing, opBar } from "./remote.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // The `board` CLI knows which Claude Code session runs in a terminal and when it started.
 
@@ -24,7 +25,7 @@ async function sessionCommits(cwd, root, on) {
   if (on || !terminal) return { commits: [], note: "Focus an agent pane to see its session's commits" };
   let d;
   try {
-    d = await boardRead("view", { cwd, terminal });
+    d = await lib.board.boardRead("view", { cwd, terminal });
   } catch (e) {
     return { commits: [], note: String(e?.message ?? e) };
   }
@@ -157,7 +158,19 @@ const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
 export default class Changes extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     // The ticked files and picked hunks are shared (hunks.js), so the diff window ticks the same boxes.
     this.branch = null; this.sync = null; this.op = null; this.picking = false; this.repoTotals = new Map();
     // Folders whose files are hidden: a click on a folder's row folds or unfolds it.
@@ -306,14 +319,14 @@ export default class Changes extends View {
         const [{ files, limited, hasHead }, session, sync, last, op] = await Promise.all([
           changedFiles(root, on, status.stdout),
           sessionCommits(cwd, root, on).catch((e) => ({ commits: [], note: String(e?.message ?? e) })),
-          head.code === 0 ? branchSync(root, on, branch, changedPaths(status.stdout)).catch(() => null) : null,
+          head.code === 0 ? lib.remote.branchSync(root, on, branch, changedPaths(status.stdout)).catch(() => null) : null,
           exec("git", [...READ, "log", "-1", "--format=%B"], { cwd: root, on }),
-          ongoing(root, on).catch(() => null),
+          lib.remote.ongoing(root, on).catch(() => null),
         ]);
         if (!this.current(context)) return;
         this.commits = session.commits; this.commitsNote = session.note ?? null;
         this.branch = branch; this.sync = sync; this.op = op; this.lastMessage = last.code === 0 ? last.stdout.trim() : null;
-        keepPicks(root, new Set(files.map((f) => f.path)));
+        lib.hunks.keepPicks(root, new Set(files.map((f) => f.path)));
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = limited; this.error = null;
         this.shareTotals(files);
       } catch (e) { if (this.current(context)) this.error = String(e); }
@@ -322,18 +335,18 @@ export default class Changes extends View {
         cx.notify();
       }
       const repo = this.root, machine = this.on, onBranch = this.branch;
-      const asked = prs.get(prKey(repo, onBranch));
-      if (this.current(context) && repo && this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= FETCH_EVERY) {
-        prs.set(prKey(repo, onBranch), { url: asked?.url ?? null, at: Date.now() });
-        const url = await branchPr(repo, machine).catch(() => null);
-        prs.set(prKey(repo, onBranch), { url, at: Date.now() });
+      const asked = lib.remote.prs.get(lib.remote.prKey(repo, onBranch));
+      if (this.current(context) && repo && this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= lib.remote.FETCH_EVERY) {
+        lib.remote.prs.set(lib.remote.prKey(repo, onBranch), { url: asked?.url ?? null, at: Date.now() });
+        const url = await lib.remote.branchPr(repo, machine).catch(() => null);
+        lib.remote.prs.set(lib.remote.prKey(repo, onBranch), { url, at: Date.now() });
         if (url !== (asked?.url ?? null) && this.current(context) && this.root === repo) cx.notify();
       }
-      if (!this.current(context) || !repo || !this.sync || Date.now() - (fetchedAt.get(repo) ?? 0) < FETCH_EVERY) return;
-      fetchedAt.set(repo, Date.now());
+      if (!this.current(context) || !repo || !this.sync || Date.now() - (lib.remote.fetchedAt.get(repo) ?? 0) < lib.remote.FETCH_EVERY) return;
+      lib.remote.fetchedAt.set(repo, Date.now());
       const fetched = await exec("git", ["-c", "credential.interactive=never", "fetch", "--quiet", "--no-tags"], { cwd: repo, on: machine, timeout: 60000 }).catch(() => null);
       if (fetched?.code !== 0 || !this.current(context) || this.root !== repo) return;
-      const fresh = await branchSync(repo, machine, onBranch, this.files.map((f) => f.path)).catch(() => null);
+      const fresh = await lib.remote.branchSync(repo, machine, onBranch, this.files.map((f) => f.path)).catch(() => null);
       if (fresh && this.current(context) && this.root === repo) { this.sync = fresh; this.shareTotals(this.files); cx.notify(); }
     });
   }
@@ -344,8 +357,8 @@ export default class Changes extends View {
     const root = this.root, on = this.on, context = this.context, branch = this.branch;
     this.syncing = action; this.note = null;
     cx.spawn(async (cx) => {
-      try { await runRemote(action, { root, on, branch }); }
-      catch (e) { if (this.current(context)) this.note = `${REMOTE[action].name} failed: ${e.message ?? e}`; }
+      try { await lib.remote.runRemote(action, { root, on, branch }); }
+      catch (e) { if (this.current(context)) this.note = `${lib.remote.REMOTE[action].name} failed: ${e.message ?? e}`; }
       finally { this.syncing = null; this.refresh(cx, true); cx.notify(); }
     });
     cx.notify();
@@ -405,9 +418,9 @@ export default class Changes extends View {
     if (!this.canCommit() || this.context?.key !== key()) return;
     const root = this.root, on = this.on, context = this.context, message = this.message.trim();
     const amend = this.amend && this.canAmend(), hasCommit = this.lastMessage != null;
-    const picks = picksOf(root);
+    const picks = lib.hunks.picksOf(root);
     const paths = this.files.filter((f) => picks[f.path] === true).map((f) => f.path);
-    const parts = this.files.filter((f) => pickState(picks[f.path]) === "some").map((f) => [f.path, picks[f.path]]);
+    const parts = this.files.filter((f) => lib.hunks.pickState(picks[f.path]) === "some").map((f) => [f.path, picks[f.path]]);
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       const git = async (args) => {
@@ -426,10 +439,10 @@ export default class Changes extends View {
           if (i < paths.length) { batch.push(paths[i]); size += paths[i].length + 3; }
         }
         for (const [path, keys] of parts) {
-          if (await applyHunks(root, path, keys) < keys.length) throw new Error(`${path} changed after its hunks were picked: pick them again`);
+          if (await lib.hunks.applyHunks(root, path, keys) < keys.length) throw new Error(`${path} changed after its hunks were picked: pick them again`);
         }
         await git(["commit", ...(amend ? ["--amend"] : []), "-m", message]);
-        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; setPicks(root, {}); }
+        if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; lib.hunks.setPicks(root, {}); }
       } catch (e) { if (this.current(context)) this.note = `${amend ? "Amend" : "Commit"} failed: ${e.message ?? e}`; }
       finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
     });
@@ -506,7 +519,7 @@ export default class Changes extends View {
     const picks = { ...picksOf(this.root) };
     if (picks[path] === true) delete picks[path];
     else picks[path] = true;
-    setPicks(this.root, picks);
+    lib.hunks.setPicks(this.root, picks);
     cx.notify();
   }
 
@@ -661,20 +674,20 @@ export default class Changes extends View {
   toggleFolder(paths, cx) {
     const picks = { ...picksOf(this.root) }, all = paths.every((path) => picks[path] === true);
     for (const path of paths) all ? delete picks[path] : picks[path] = true;
-    setPicks(this.root, picks);
+    lib.hunks.setPicks(this.root, picks);
     cx.notify();
   }
 
   toggleAll(cx) {
-    const picks = picksOf(this.root), all = this.files.every((f) => picks[f.path] === true);
-    setPicks(this.root, all ? {} : Object.fromEntries(this.files.map((f) => [f.path, true])));
+    const picks = lib.hunks.picksOf(this.root), all = this.files.every((f) => picks[f.path] === true);
+    lib.hunks.setPicks(this.root, all ? {} : Object.fromEntries(this.files.map((f) => [f.path, true])));
     cx.notify();
   }
 
   // Pull, push, publish and PR (remote.js).
   syncButtons(t) {
-    return syncButtons({
-      sync: this.sync, pr: prs.get(prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.busy, t,
+    return lib.remote.syncButtons({
+      sync: this.sync, pr: lib.remote.prs.get(lib.remote.prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.busy, t,
       icon: (name) => `mods/my-changes/icons/${name}.svg`, onAction: (action, cx) => this.remote(action, cx),
     });
   }
@@ -683,16 +696,17 @@ export default class Changes extends View {
   close() { if (props()?.overlay) globalThis[Symbol.for("herdr.floatPanel.closed.v1")]?.set(props().overlay, Date.now()); }
 
   render(cx) {
+    if (this.waiting) return div();
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const enabled = this.canCommit(), canAmend = this.canAmend(), amend = this.amend && canAmend;
     const bare = props()?.bare === true;
-    const picks = picksOf(this.root), state = (paths) => {
+    const picks = lib.hunks.picksOf(this.root), state = (paths) => {
       const whole = paths.filter((path) => picks[path] === true).length;
-      return whole === paths.length ? true : whole === 0 && !paths.some((path) => pickState(picks[path])) ? false : "some";
+      return whole === paths.length ? true : whole === 0 && !paths.some((path) => lib.hunks.pickState(picks[path])) ? false : "some";
     };
-    const ticked = this.files.filter((f) => pickState(picks[f.path])).length;
+    const ticked = this.files.filter((f) => lib.hunks.pickState(picks[f.path])).length;
     // The changed files by folder, folders in path order; files at the root sit under the repository's name.
     const byFolder = new Map();
     for (const f of this.files) {
@@ -726,7 +740,7 @@ export default class Changes extends View {
         .child(div().flex_1()).child(div().text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`))
         .when(this.files.length > 0, (e) => e.child(this.discardButton("all", t)).child(this.checkbox("check-all", state(this.files.map((f) => f.path)), (cx) => this.toggleAll(cx), t))))
       // A merge, rebase, cherry-pick or revert stopped half way: what it is, Continue and Abort.
-      .when(Boolean(this.op), (e) => e.child(opBar({ op: this.op, t, onContinue: (cx) => this.opAction("next", cx),
+      .when(Boolean(this.op), (e) => e.child(lib.remote.opBar({ op: this.op, t, onContinue: (cx) => this.opAction("next", cx),
         onAbort: (cx) => this.opAction("back", cx), abortLabel: this.abortArmed ? "Confirm abort" : "Abort" })))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).relative()
@@ -754,7 +768,7 @@ export default class Changes extends View {
           .child(div().flex_1().min_w(0).truncate().when(f.status === "D", (e) => e.text_color(t.dim).line_through()).child(f.path.split("/").pop()))
           .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`)))
           .child(this.discardButton(f, t))
-          .child(this.checkbox(`check-${f.path}`, pickState(picks[f.path]), (cx) => this.toggleFile(f.path, cx), t)))];
+          .child(this.checkbox(`check-${f.path}`, lib.hunks.pickState(picks[f.path]), (cx) => this.toggleFile(f.path, cx), t)))];
       })).when(!this.files.length, (e) => e.child(div().p(8).text_color(t.dim).child(this.error || (this.loading ? "Loading changes…" : this.root ? "No uncommitted changes" : "No folder")))))
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))

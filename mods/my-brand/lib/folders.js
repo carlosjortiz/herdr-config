@@ -1,11 +1,9 @@
-// Generated from mods/subspace/folders.js by scripts/sync-folders.py: edit that file.
 // A folder browser: a path input with completion, the folders walked through
 // (each a way back) and the typed folder's folders, filtered by what follows
 // its last separator. Tab or Enter completes, Up/Down choose, Backspace right
 // after a separator goes up a folder. this.target() is the folder picked: the
 // typed one when it exists, else the highlighted one.
-// The subspace dialog and my-worktree use it: scripts/sync-folders.py copies
-// this file and dirs.cmd into my-worktree, since a mod imports only its own files.
+// The subspace dialog and my-worktree use it, as lib.folders; dirs.cmd lists the folders.
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -34,11 +32,11 @@ function up(dir) {
 }
 
 export class FolderBrowser {
-  // mod: the mod whose dirs.cmd lists folders. allowed(folder): where it may go.
+  // allowed(folder): where it may go.
   // onChange(cx): after the typed path changes.
-  constructor(cx, { mod, start, allowed = () => true, onChange = () => {} }) {
+  constructor(cx, { start, allowed = () => true, onChange = () => {} }) {
     this.cx = cx;
-    this.lister = `${appHome().replace(/\//g, "\\")}\\mods\\${mod}\\dirs.cmd`;
+    this.lister = `${appHome().replace(/\//g, "\\")}\\mods\\my-brand\\lib\\dirs.cmd`;
     this.allowed = allowed;
     this.listings = {}; // norm(dir) -> { entries: [{ name, git }] } | { error } | "loading"
     this.at = 0;

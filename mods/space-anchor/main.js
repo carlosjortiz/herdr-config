@@ -16,7 +16,10 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, Popover } from "gpui-base";
 import { spaces, panes, focused, props, run, theme, shared, setShared, knownAgents, checking, exec, layout, home, openOverlay } from "herdr";
 import { norm, under, fold, age, shortFolder, agentIcon, heading, boardItems, taskBoard } from "./board.js";
-import { boardRead, onBoardChange } from "./board-client.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
@@ -131,7 +134,19 @@ function kbd(t, label) {
 }
 
 export default class Anchor extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.repo = null;
     this.repoFor = null;
     this.closed = [];
@@ -167,7 +182,7 @@ export default class Anchor extends View {
     });
     cx.timer.every(3000, (cx) => { if (this.global && boardShown()) this.refreshKanban(this.space(), cx); });
     // A change of the board makes the shared run's answers old: the next one reads it.
-    cx.spawn((cx) => onBoardChange(home().replace(/[\\/]+$/, "") + "/.agent-board", () => {
+    cx.spawn((cx) => lib.board.onBoardChange(home().replace(/[\\/]+$/, "") + "/.agent-board", () => {
       kanbans.at = 0;
       const s = this.space();
       if (this.global ? boardShown() : s) this.refreshKanban(s, cx);
@@ -246,7 +261,7 @@ export default class Anchor extends View {
     this.sessionsBusy = true;
     cx.spawn(async (cx) => {
       try {
-        const all = (await boardRead("view", { cwd: key })).sessions ?? [];
+        const all = (await lib.board.boardRead("view", { cwd: key })).sessions ?? [];
         this.closed = all.filter((x) => !x.running).sort((a, b) => b.mtimeMs - a.mtimeMs);
         this.closedFor = key;
         localStorage.setItem(`sessions:${key}`, JSON.stringify(this.closed));
@@ -283,7 +298,7 @@ export default class Anchor extends View {
       for (const [where, at] of kanbans.asked) if (now - at > ASKED_FOR) kanbans.asked.delete(where);
       const places = [...kanbans.asked.keys()];
       try {
-        const out = await boardRead("agents", { cwd: places });
+        const out = await lib.board.boardRead("agents", { cwd: places });
         const each = places.length > 1 ? out.places : { [places[0]]: out };
         for (const p of places) if (each[p]) kanbans.answers.set(p, { ...each[p], for: p, at: Date.now() });
       } catch (e) {
@@ -530,6 +545,7 @@ export default class Anchor extends View {
   }
 
   render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     const s = this.space();
     if (this.global) return this.renderGlobal(t, s, cx);

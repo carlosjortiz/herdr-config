@@ -3,7 +3,10 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking, appHome } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
-import { REMOTE, runRemote, syncChip } from "./remote.js";
+
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // Claude Code reports working while only its in-process sub-agents run. Its Stop hook labels the
 // terminal main=free (scripts/claude-main.mjs): that reads done, then idle once my-agents has
@@ -105,7 +108,19 @@ function inRepo(cx) {
 }
 
 export default class Tabs extends View {
-  init(_props, cx) {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
+  init(props, cx) {
+    if (lib.rev) return this.setup(props, cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      await this.setup(props, cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
@@ -176,8 +191,8 @@ export default class Tabs extends View {
     if (this.syncing[root] && !this.syncing[root].error) return;
     this.syncing[root] = { action };
     cx.spawn(async (cx) => {
-      try { await runRemote(action, { root, on, branch }); delete this.syncing[root]; }
-      catch (e) { this.syncing[root] = { action, error: e.message || `${REMOTE[action].name} failed`, seen: JSON.stringify(shared("changes.totals")) }; }
+      try { await lib.remote.runRemote(action, { root, on, branch }); delete this.syncing[root]; }
+      catch (e) { this.syncing[root] = { action, error: e.message || `${lib.remote.REMOTE[action].name} failed`, seen: JSON.stringify(shared("changes.totals")) }; }
       cx.notify();
     });
     cx.notify();
@@ -236,6 +251,7 @@ export default class Tabs extends View {
   }
 
   render(cx) {
+    if (this.waiting) return div();
     const t = theme();
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
@@ -304,7 +320,7 @@ export default class Tabs extends View {
     // those to push (remote.js), which run on that repository. A failure shows until its totals change.
     const mine = totals && this.syncing[totals.root];
     if (mine?.error && mine.seen !== JSON.stringify(totals)) delete this.syncing[totals.root];
-    const chip = (action) => syncChip({ action, sync: totals, run: this.syncing[totals.root], size: 13, hover: t.hover, t,
+    const chip = (action) => lib.remote.syncChip({ action, sync: totals, run: this.syncing[totals.root], size: 13, hover: t.hover, t,
       onAction: (action, cx) => this.remote(action, totals, cx) }).h(26).px(6).rounded(6).text_size(12);
     const panelButton = (id, label, icon, status = []) => {
       const on = !onAnchor && panel && !panel.hidden && body?.active === id;

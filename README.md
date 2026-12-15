@@ -55,19 +55,30 @@ closes, and its buttons float the panel over the board instead.
 | | `agent-launch`, `my-new-menu`, `my-picker`, `my-menu` | Start an agent; the + menu; go to a tab; context menus |
 | | `my-toast` | How notifications look |
 
-## Code shared by copy
+## Shared code
 
-A mod can only import files from its own folder. Code that several mods need lives in one of them, the
-source, and a script copies it into the others. Edit the source, run the script, commit both.
-`--check` only says whether a copy is stale.
+A mod can only import files from its own folder, but all mods run in one VM. Code that several mods
+need lives in `mods/my-brand/lib/`: my-brand, whose bar always shows, imports it and publishes it on one
+object, and the other mods call it from there.
 
-| Script | Source | Copied into | What the code is |
+```js
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
+lib.remote.runRemote(action, where);
+```
+
+| On `lib` | File | Used by | What the code is |
 | --- | --- | --- | --- |
-| `sync-hunks.py` | `my-changes/hunks.js` | `my-diff` | Parse a diff into hunks, stage and revert one |
-| `sync-remote.py` | `my-changes/remote.js` | `my-graph`, `my-tabs`, `my-spaces` | The branch against its remote: pull, push, PR and their buttons |
-| `sync-folders.py` | `subspace/folders.js` (+ `dirs.cmd`) | `my-worktree` | The folder browser |
-| `sync-board-client.py` | `space-anchor/board-client.js` | `my-changes` | Reads of the task board |
-| `sync-inbox.py` | `inbox/inbox.js`, `poll.js` | `my-brand` | The inbox's core and its poller |
+| `hunks` | `hunks.js` | `my-changes`, `my-diff` | Parse a diff into hunks, stage and revert one |
+| `remote` | `remote.js` | `my-changes`, `my-graph`, `my-tabs`, `my-spaces` | The branch against its remote: pull, push, PR and their buttons |
+| `folders` | `folders.js` (+ `dirs.cmd`) | `subspace`, `my-worktree` | The folder browser |
+| `board` | `board-client.js` | `space-anchor`, `my-changes` | Reads of the task board |
+| `inbox` | `inbox.js` | `inbox`, `my-brand` | The inbox's core (`poll.js`, its poller, runs in my-brand) |
+
+- Saving a file there reloads my-brand, and the other mods call the new code from then on. A call that
+  was running at that moment never ends: if a panel stays busy after an edit, save that mod's `main.js`.
+- A mod that uses `lib` waits for it: a view made before `lib.rev` is set draws nothing and sets up in a
+  task once it is (see any of those mods' `init`). Call `lib` inside functions, never at the top of a file.
+- To share something new, add the file to `lib/` and its name to `lib/index.js`.
 
 ## Other scripts
 
