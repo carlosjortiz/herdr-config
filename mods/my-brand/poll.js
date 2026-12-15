@@ -52,7 +52,7 @@ export function startInbox(cx) {
   const me = {};
   loop.owner = me;
   cx.spawn(async (cx) => {
-    const memo = { etag: null, fullAt: 0, items: [], interval: 60 };
+    const memo = { etag: null, fullAt: 0, items: shared("inbox.state")?.items ?? [], interval: 60 };
     while (loop.owner === me) {
       const started = Date.now();
       let error = null;
