@@ -56,3 +56,6 @@
   records `{session, cwd, pid}` in `data/claude-resume/<terminal>.json`, SessionEnd drops it, and my-tabs runs
   `resume` once per app start, which types the resume command into each terminal whose pid changed. What it
   did goes to `data/claude-resume/log.txt`.
+- In a live test of the Inbox, a left click anywhere on a notification row opens it in the browser and marks
+  it read on GitHub, which can't be undone. Leave the view with Esc, never with a click meant to drop focus,
+  and click only on coordinates you read from a fresh shot.
