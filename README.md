@@ -72,6 +72,7 @@ source, and a script copies it into the others. Edit the source, run the script,
 | Script | What it does |
 | --- | --- |
 | `worktree.mjs` | Makes a worktree where the New worktree dialog would and opens its space |
+| `worktree-close.mjs` | Closes a worktree's space and removes its checkout once its pull request merged; the board runs it (`onMerged` in `~/.agent-board/config.json`) and it logs to `data/worktree-close/log.txt` |
 | `create-task.mjs` | Creates a task as the Create task button does: branch, board task, Claude session |
 | `claude-main.mjs` | Claude Code hook: labels a terminal `main=free` while only sub-agents run |
 | `claude-resume.mjs` | Claude Code hook: brings sessions back into their terminals after a reboot |
