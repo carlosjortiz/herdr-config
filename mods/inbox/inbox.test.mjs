@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, findFilter,
-  move, describe, choices, arrivals, news, groups, ago, ALL,
+  move, describe, choices, toggleValue, flipRule, dropRule, pickValues, arrivals, news, groups, ago, ALL,
 } from "./inbox.js";
 
 const thread = (over = {}) => ({
@@ -175,4 +175,36 @@ test("ages read as just now, minutes, hours, then days", () => {
   assert.equal(ago(now - 3 * 3600_000, now), "3h ago");
   assert.equal(ago(now - 26 * 3600_000, now), "1d ago");
   assert.equal(ago(now + 5000, now), "just now");
+});
+test("a picked value goes into its rule, out of the opposite one, and a second pick takes it out", () => {
+  let f = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["acme"] }] };
+  f = toggleValue(f, "org", "only", "acme");
+  assert.deepEqual(f.rules, [{ field: "org", op: "only", values: ["acme"] }]);
+  f = toggleValue(f, "org", "only", "acme");
+  assert.deepEqual(f.rules, []);
+});
+
+test("flipping a rule keeps its place and merges into the opposite rule of its field", () => {
+  const f = { id: "f", name: "F", rules: [
+    { field: "reason", op: "only", values: ["mention"] },
+    { field: "org", op: "not", values: ["acme", "beta"] },
+    { field: "org", op: "only", values: ["beta", "zed"] },
+  ] };
+  assert.deepEqual(flipRule(f, "reason", "only").rules[0], { field: "reason", op: "not", values: ["mention"] });
+  assert.deepEqual(flipRule(f, "org", "not").rules, [
+    { field: "reason", op: "only", values: ["mention"] },
+    { field: "org", op: "only", values: ["beta", "zed", "acme"] },
+  ]);
+  assert.equal(flipRule(f, "repo", "only"), f);
+});
+
+test("dropping a rule takes out only that field and op", () => {
+  const f = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["a"] }, { field: "org", op: "only", values: ["b"] }] };
+  assert.deepEqual(dropRule(f, "org", "not").rules, [{ field: "org", op: "only", values: ["b"] }]);
+});
+
+test("a picker lists the field's values by count, plus the filter's own values that no item has", () => {
+  const items = [{ org: "a" }, { org: "b" }, { org: "b" }];
+  const f = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["gone", "a"] }] };
+  assert.deepEqual(pickValues(items, f, "org"), [["b", 2], ["a", 1], ["gone", 0]]);
 });

@@ -81,6 +81,34 @@ export function removeValue(filter, field, op, value) {
   return { ...filter, rules: rules.filter((r) => r.values.length) };
 }
 
+// A picker's toggle: a value already in `op`'s rule comes out; otherwise it goes in (and out of the other).
+export function toggleValue(filter, field, op, value) {
+  const on = filter.rules.some((r) => r.field === field && r.op === op && r.values.includes(value));
+  return on ? removeValue(filter, field, op, value) : addRule(filter, field, op, value);
+}
+
+// A chip's is / is not: the rule takes the other op where it stands, its values joining that op's rule.
+export function flipRule(filter, field, op) {
+  const rule = filter.rules.find((r) => r.field === field && r.op === op);
+  if (!rule) return filter;
+  const other = op === "only" ? "not" : "only";
+  const twin = filter.rules.find((r) => r.field === field && r.op === other);
+  const values = twin ? [...twin.values, ...rule.values.filter((v) => !twin.values.includes(v))] : rule.values;
+  return { ...filter, rules: filter.rules.flatMap((r) => (r === rule ? [{ field, op: other, values }] : r === twin ? [] : [r])) };
+}
+
+export function dropRule(filter, field, op) {
+  return { ...filter, rules: filter.rules.filter((r) => !(r.field === field && r.op === op)) };
+}
+
+// A picker's values: the field's among the items, by count, then the filter's own that no item has.
+export function pickValues(items, filter, field) {
+  const list = choices(items, field);
+  const known = new Set(list.map(([v]) => v));
+  for (const r of filter.rules) if (r.field === field) for (const v of r.values) if (!known.has(v)) { known.add(v); list.push([v, 0]); }
+  return list;
+}
+
 // Saved filters come from shared state: keep only well-formed ones, with All first.
 export function parseFilters(saved) {
   const good = (Array.isArray(saved) ? saved : [])
