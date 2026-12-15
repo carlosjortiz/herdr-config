@@ -136,6 +136,11 @@ const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book
 const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []);
 
 function menuIcon(command, args) {
+  if (command.startsWith("inbox.")) {
+    if (command === "inbox.read") return "mods/inbox/check.svg";
+    if (command === "inbox.delete") return "mods/my-menu/trash.svg";
+    if (args?.op) return args.op === "only" ? "mods/inbox/eye.svg" : "mods/inbox/eye-off.svg";
+  }
   if (FILE_ICONS[command]) return FILE_ICONS[command];
   if (command === "file.dialog") return FILE_ICONS[args.action];
   if (command === "clipboard.text") return "mods/my-menu/link.svg";
@@ -179,9 +184,16 @@ export default class Menu extends View {
       });
   }
 
+  // props.closed: a command run when the menu closes with nothing chosen (Esc or a click beside it),
+  // so the mod that opened it can take the keyboard back.
+  async close() {
+    if (props()?.closed && !this.chosen) run(props().closed, {});
+  }
+
   choose(i, cx) {
     const it = items(props(), this.git)[i];
     if (!it) return;
+    this.chosen = true;
     if (it[1] === "clipboard.text") cx.write_to_clipboard(it[2].text);
     closeOverlay(props()?.overlay);
     if (it[1] === "clipboard.text") return;
