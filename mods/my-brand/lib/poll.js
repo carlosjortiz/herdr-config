@@ -1,9 +1,10 @@
 // The inbox's poller: GitHub's unread notifications through gh, every X-Poll-Interval seconds (at least
-// 60), into shared "inbox.state", with a toast for each new one that passes the default filter (the one
-// the Inbox opens on: browsing other filters there changes no alert). my-brand runs it, since a
+// 60), into shared "inbox.state", with an alert for the new ones that pass the default filter (the one
+// the Inbox opens on: browsing other filters there changes no alert). The alert comes out of the bell
+// (mods/inbox-alert); with the sidebar folded to its rail there is no bell, and each is a toast. my-brand runs it, since a
 // work-stack child (the Inbox view) only starts once shown; the view only reads what it writes, and
 // writes "inbox.refresh" to ask for a poll now.
-import { exec, shared, setShared, notify, checking } from "herdr";
+import { exec, shared, setShared, notify, checking, layout, settings, openOverlay, closeOverlay } from "herdr";
 import { toItem, parseResponse, nextLink, visible, findFilter, news } from "./inbox.js";
 
 const FIRST = "notifications?per_page=50";
@@ -13,6 +14,46 @@ const PAGES = 10;
 const FULL_EVERY = 5 * 60_000;
 const ICON = "mods/inbox/toast-bell.svg";
 const OPEN = { name: "layout.select", args: { stack: "work-stack", child: "inbox" } };
+// The bell in my-brand's row, from the sidebar's right edge: the row's padding, two buttons and their
+// gaps, half the bell. Its badge's centre from the bell's. Keep them with my-brand's render.
+const BELL_FROM_RIGHT = 10 + 26 + 4 + 26 + 4 + 13;
+const BADGE = { x: 10.5, y: -8.5 };
+const CARD_W = 340, ROW = 50, MARGIN = 16;
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// Shows what is new: out of the bell when it is on screen, else as toasts.
+export function announce(items) {
+  if (!items.length) return;
+  const side = find(layout(), "sidebar")?.size?.px, head = find(layout(), "brand")?.size?.px;
+  if (!(side >= 160) || !head) {
+    for (const t of items) notify({ ...t, level: "info", icon: ICON, action: OPEN });
+    return;
+  }
+  const zoom = settings().zoom ?? 1;
+  const bell = { x: side - BELL_FROM_RIGHT, y: head / 2 }, height = 16 + ROW * items.length;
+  // The window: from the top of the header to under the notification, with room for its shadow.
+  const cardX = Math.max(8, bell.x - CARD_W / 2), x = Math.max(0, cardX - MARGIN);
+  if (loop.alert) closeOverlay(loop.alert);
+  loop.alert = openOverlay({
+    mod: "inbox-alert", kind: "window", frame: "none",
+    width: cardX - x + CARD_W + MARGIN, height: head + 6 + height + MARGIN + 8, at: { x: x * zoom, y: 0 },
+    props: {
+      items,
+      badge: { x: bell.x + BADGE.x - x, y: bell.y + BADGE.y },
+      grow: bell.y + 13 + 4,
+      card: { x: cardX - x, y: head + 6, w: CARD_W, h: height },
+    },
+  });
+}
+
 // One poller per VM: the last start owns it, and an older loop (a reloaded build's) stops at its next step.
 const loop = globalThis[Symbol.for("herdr.inbox.poller.v1")] ??= { owner: null };
 
@@ -66,7 +107,7 @@ export function startInbox(cx) {
       if (!error) {
         const filter = findFilter(shared("inbox.filters"), shared("inbox.default"));
         const { toasts, seen } = news(shared("inbox.seen"), visible(memo.items, shared("inbox.read")), filter);
-        for (const t of toasts) notify({ ...t, level: "info", icon: ICON, action: OPEN });
+        announce(toasts);
         setShared("inbox.seen", seen);
       }
       // In one-second steps, so a newer "inbox.refresh" starts the next poll at once.
