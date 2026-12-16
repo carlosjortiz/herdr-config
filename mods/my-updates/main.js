@@ -130,9 +130,10 @@ function update(card) {
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
-// In the bar an agent is its icon and, with limits, what is left of each: "5h 37% · 7d 48%", "4,867 cr left".
+// In the bar an agent is its icon and what is left of its 5-hour limit, of its weekly one too once over half
+// of that is used, or its credits: "5h 37% · 7d 48%", "4,867 cr left". Its card says every limit.
 const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr left` : `${w.short} ${w.left}%`);
-const itemWidth = (c) => ICON + (c.quota ? Math.ceil((c.quota.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
+const itemWidth = (c) => ICON + (c.bar ? Math.ceil((c.bar.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
 
 // What decides a card's height.
 const limitHeight = (w) => (w.count !== undefined ? WHY_H : LIMIT_H);
@@ -307,8 +308,8 @@ export default class Updates extends View {
           .when(Boolean(dot), (el) => el.child(div().absolute().top(2).right(2).size(6).rounded_full().border(1).border_color(t.chrome).bg(dot)))
           .when(running || paused, (el) => el.child(div().absolute().bottom(2).left(3).w(ICON - 6).h(2).rounded(1).bg(paused ? t.border : t.accent + "40")
             .child(div().h_full().rounded(1).bg(paused ? t.muted : t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" })))))
-        .when(Boolean(c.quota), (el) => el.child(h_flex().flex_1().min_w(0).pl(2).gap(4).items_center().whitespace_nowrap().text_size(11).text_color(t.dim)
-          .children(c.quota.flatMap((w, i) => [...(i ? [div().flex_none().child("·")] : []),
+        .when(Boolean(c.bar), (el) => el.child(h_flex().flex_1().min_w(0).pl(2).gap(4).items_center().whitespace_nowrap().text_size(11).text_color(t.dim)
+          .children(c.bar.flatMap((w, i) => [...(i ? [div().flex_none().child("·")] : []),
             div().flex_none().text_color(limitTone(t, w.left, t.muted)).child(limitText(w))]))));
     };
     return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().overflow_hidden()

@@ -97,6 +97,13 @@ export function quota(limits, now) {
   return out.length ? out : null;
 }
 
+// What of an agent's quota the status bar says, the card saying all of it: the 5-hour limit and credits
+// always, the weekly limit once more than half of it is used, a limit kept for one model never.
+export function inBar(quota) {
+  const out = (quota ?? []).filter((w) => w.key === "five_hour" || w.key === "credits" || (w.key === "seven_day" && w.left < 50));
+  return out.length ? out : null;
+}
+
 // 4867 -> "4,867".
 export const grouped = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ",");
 
@@ -109,7 +116,7 @@ export function until(at, now) {
 }
 
 // Every installed agent, in the bar's order: its card from cards() when it has something to say, else
-// kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`;
+// kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`, and `bar`, the part of it the bar says;
 // `why`: { id: why its limits could not be read }, kept on an agent that has none.
 export function rows(status, list, limits, now, why = {}) {
   const by = new Map(list.map((c) => [c.id, c]));
@@ -119,7 +126,7 @@ export function rows(status, list, limits, now, why = {}) {
     const card = by.get(agent.id) ?? (have ? { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), kind: "current", from: have } : null);
     if (!card) continue;
     const left = quota(limits?.[agent.id], now);
-    out.push({ ...card, quota: left, why: left ? null : why?.[agent.id] ?? null });
+    out.push({ ...card, quota: left, bar: inBar(left), why: left ? null : why?.[agent.id] ?? null });
   }
   return out;
 }

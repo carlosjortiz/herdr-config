@@ -27,7 +27,7 @@ export default {
     let bar = text();
     check(bar.includes("update-claude") && bar.includes("update-agy") && bar.includes("update-pi") && bar.includes("update-codex") && bar.includes("update-hyperframes"), "an icon per installed agent");
     check(bar.includes("4,867 cr left"), "HyperFrames' credits in the bar");
-    check(bar.includes("5h 37%") && bar.includes("7d 9%") && bar.includes("Fable 35%"), "Claude Code's limits say what is left, its one model's too");
+    check(bar.includes("5h 37%") && bar.includes("7d 9%") && !bar.includes("Fable"), "the bar: Claude Code's 5-hour limit, its weekly one once over half is used, never one model's");
     sim.snapshot("bar");
     await sim.mount(View, { card: "claude" });
     let card = text();

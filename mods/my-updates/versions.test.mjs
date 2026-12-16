@@ -1,7 +1,7 @@
 // node --test mods/my-updates/versions.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, until, rows, grouped } from "./versions.js";
+import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, inBar, until, rows, grouped } from "./versions.js";
 
 test("a version is read out of what --version prints", () => {
   assert.equal(versionIn("2.1.346 (Claude Code)"), "2.1.346");
@@ -124,6 +124,15 @@ test("a limit kept for one model follows the plan's windows, under that model's 
     { key: "scoped-fable", short: "Fable", name: "Fable weekly limit", left: 35, resets: now + 900_000 },
     { key: "scoped-old", short: "Old", name: "Old weekly limit", left: 100, resets: null },
   ]);
+});
+
+test("the bar keeps the 5-hour limit and credits, the weekly one once over half is used, never one model's", () => {
+  const w = (key, left) => ({ key, short: key, name: key, left, resets: 1 });
+  const credits = { key: "credits", name: "Credits", count: 12 };
+  assert.deepEqual(inBar([w("five_hour", 90), w("seven_day", 50), w("scoped-fable", 5), credits]).map((x) => x.key), ["five_hour", "credits"]);
+  assert.deepEqual(inBar([w("five_hour", 90), w("seven_day", 49), w("scoped-fable", 5)]).map((x) => x.key), ["five_hour", "seven_day"]);
+  assert.equal(inBar([w("seven_day", 80), w("scoped-fable", 5)]), null);
+  assert.equal(inBar(null), null);
 });
 
 test("the time to a reset reads in minutes, hours or days", () => {
