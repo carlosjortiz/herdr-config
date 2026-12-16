@@ -45,6 +45,7 @@ export default {
       space("spD", 3, DEVSPACE, [tab("t3", 1)], { name: "space-dev" }),
       space("spW", 4, `${SANDBOX}\\.worktrees\\feat-2-x`, [tab("t4", 1)], { name: "feat-2-x" }),
       space("spC", 5, CAOS, [tab("t5", 1)], { name: "caos-devspace" }),
+      space("spDR", 6, `${DEVSPACE}\\repos\\space-dev`, [tab("t6", 1)], { name: "space-dev-repo" }),
     ],
     panes: [], agents: [], focused: { space: "spS", tab: "t2", pane: null },
     shared: {
@@ -53,7 +54,7 @@ export default {
         { id: "w2", name: "bussinet", roots: ["D:\\businet"] },
       ],
       "new-menu.agents": { "": AGENTS },
-      subspaces: { spW: "spS", spX: "spS" },
+      subspaces: { spW: "spS", spX: "spS", spDR: "spD" },
       "space.types": { spD: "devspace" },
     },
   },
@@ -83,7 +84,7 @@ export default {
     // number lists the open issues it starts; ↓ then ↵ creates with the second one.
     await mount({ global: true, overlay: "ov1" });
     check(text().includes("ws-w1") && text().includes("ws-w2") && !text().includes("chip-workspace"), "starts at Workspace, nothing picked");
-    check(text().includes("mods/workspace/icons/user.svg") && text().includes("3 spaces"), "workspaces show their badge and space count (its root too, no worktree)");
+    check(text().includes("mods/workspace/icons/user.svg") && text().includes("4 spaces"), "workspaces show their badge and space count (its root too, no worktree)");
     await type("bu");
     check(text().includes("ws-w2") && !text().includes("ws-w1"), "typing filters the workspaces");
     await key("enter");
@@ -92,7 +93,7 @@ export default {
     check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Ctrl+← goes back to Workspace");
     await type("per");
     await key("enter");
-    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("2 subspaces") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "spaces show their avatar, folder and subspace count");
+    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("1 subspace") && !text().includes("sp-spDR") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "the top spaces show their avatar, folder and subspace count; a subspace waits inside its space");
     await type("sand");
     check(text().includes("sp-spS") && !text().includes("sp-spD") && !text().includes("sp-spW") && !text().includes("sp-spRoot"), "spaces filter; no worktree");
     await key("enter");
@@ -262,5 +263,30 @@ export default {
     await key("enter");
     await sim.advance(400);
     check(runs().length === before9 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === "D:\\personal" && arg("--text") === "Review the week's notes", "the task goes to the folder, with no repo");
+
+    // 10. The tree of spaces, a level at a time: a space with subspaces opens them, itself first, so any
+    // level is a place to stop; Ctrl+← goes up a level. From that space's anchor it starts there, never above.
+    await mount({ global: true, overlay: "ov15" });
+    await type("per");
+    await key("enter");
+    await type("space");
+    await key("enter");
+    check(text().includes("sp-here") && text().includes("this space") && text().includes("sp-spDR") && !text().includes("sp-spS"), "a space with subspaces opens: itself first, then them");
+    check(text().includes("chip-space") && !text().includes("chip-issue"), "the chip shows the way down");
+    await key("left", { control: true });
+    check(text().includes("sp-spS") && text().includes("sp-spD") && !text().includes("sp-here"), "Ctrl+← goes up a level");
+    await type("space");
+    await key("enter");
+    await key("enter");
+    await sim.advance(300);
+    check(text().includes("issue-1072") && !text().includes("sp-here"), "↵ on the first row stops at the space itself");
+    await key("left", { control: true });
+    check(text().includes("sp-here") && text().includes("sp-spDR"), "back from Issue returns to that level");
+    await key("down");
+    await key("enter");
+    await sim.advance(300);
+    check(text().includes("space-dev › space-dev-repo") && text().includes("What the task is about"), "a subspace picked: the way down in the chip (no repo in the fake: a description)");
+    await mount({ space: "spD", overlay: "ov16" });
+    check(text().includes("sp-here") && text().includes("sp-spDR") && !text().includes("back to"), "the anchor of a space with subspaces starts at its level, with no way above");
   },
 };

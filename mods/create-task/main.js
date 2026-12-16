@@ -2,7 +2,9 @@
 // Keyboard first, one step at a time: Workspace, Space, Repo (only when the space has several),
 // then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
 // moves the pick up to the chips row; Ctrl+← goes back a step and Ctrl+→ on to the next with the
-// highlighted row. A workspace's own root is a space like the others. In the Issue step a
+// highlighted row. A workspace's own root is a space like the others. Space follows herdr's tree of
+// spaces, one level at a time: a space with subspaces opens them, with itself as the first row ("this
+// space"), so any level is a place to stop; Ctrl+← goes up a level. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
 // task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
@@ -54,7 +56,6 @@ function spaceAvatar(s, size, t) {
     .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
 }
 
-const subspacesOf = (id) => Object.values(shared("subspaces") ?? {}).filter((parent) => parent === id).length;
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -85,9 +86,22 @@ function spacesIn(ws) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// herdr's tree of spaces, among those a task can go to (`list`): a space's parent, its subspaces, the
+// spaces with no parent there, and the spaces above one, outermost first.
+const parentOf = (s, list) => list.find((x) => x.id === (shared("subspaces") ?? {})[s.id]) ?? null;
+const childrenOf = (s, list) => list.filter((x) => (shared("subspaces") ?? {})[x.id] === s.id);
+const topSpaces = (list) => list.filter((s) => !parentOf(s, list));
+function ancestorsOf(s, list) {
+  const out = [];
+  for (let p = parentOf(s, list); p && !out.includes(p) && p !== s; p = parentOf(p, list)) out.unshift(p);
+  return out;
+}
+
 export default class CreateTask extends View {
   init(_props, cx) {
     this.phase = "form"; // form | running | ask | exists | error
+    this.path = []; // the spaces opened on the way down the tree, outermost first
+    this.floor = 0; // how many of them Ctrl+← never leaves (an anchor's own space)
     this.stage = "todo";
     this.text = "";
     this.at = 0;
@@ -143,6 +157,17 @@ export default class CreateTask extends View {
     this.locked = new Set();
     if (!p.global && ws && !root) {
       this.ws = ws;
+      const all = spacesIn(ws);
+      const inTree = all.find((s) => s.id === own.id);
+      const kids = inTree ? childrenOf(inTree, all) : [];
+      if (!palette && kids.length) {
+        // The anchor of a space with subspaces: here or one of them, never above it.
+        this.path = [inTree];
+        this.floor = 1;
+        this.locked.add("workspace");
+        return this.go("space", cx);
+      }
+      this.path = inTree ? [...ancestorsOf(inTree, all), ...(kids.length ? [inTree] : [])] : [];
       this.space = own;
       if (!palette) this.locked.add("workspace").add("space");
       this.go("repo", cx);
@@ -188,6 +213,7 @@ export default class CreateTask extends View {
 
   // The step Ctrl+← goes back to: the one before, past a Repo step that had one repo, never into a locked one.
   backTo() {
+    if (this.step === "space" && this.path.length > this.floor) return "space";
     const steps = this.steps();
     for (let j = steps.indexOf(this.step) - 1; j >= 0; j--) {
       const step = steps[j];
@@ -200,8 +226,13 @@ export default class CreateTask extends View {
 
   back(cx) {
     const step = this.backTo();
+    // Up a level of the tree of spaces.
+    if (step && this.step === "space" && this.path.length > this.floor) {
+      this.path.pop();
+      return this.go("space", cx);
+    }
     if (step) {
-      if (step === "workspace") { this.ws = null; this.space = null; this.repo = null; }
+      if (step === "workspace") { this.ws = null; this.space = null; this.repo = null; this.path = []; }
       if (step === "space") { this.space = null; this.repo = null; }
       if (step === "repo") this.repo = null;
       return this.go(step, cx);
@@ -233,6 +264,20 @@ export default class CreateTask extends View {
     });
   }
 
+  // A space with subspaces opens them; one with none is where the task goes.
+  pickSpace(s, cx) {
+    if (childrenOf(s, spacesIn(this.ws)).length) {
+      this.path.push(s);
+      return this.go("space", cx);
+    }
+    this.chooseSpace(s, cx);
+  }
+
+  chooseSpace(s, cx) {
+    this.space = s;
+    this.go("repo", cx);
+  }
+
   pickRepo(repo, cx) {
     this.repo = repo;
     this.go(this.task ? "confirm" : "issue", cx);
@@ -246,11 +291,18 @@ export default class CreateTask extends View {
         id: `ws-${w.id}`, name: w.name, mark: (t) => workspaceBadge(w, 20, t), detail: w.roots[0], aside: plural(spacesIn(w).length, "space"),
         pick: (cx) => { this.ws = w; this.go("space", cx); },
       }));
-    if (this.step === "space")
-      return ranked(this.ws ? spacesIn(this.ws) : [], q, (s) => s.name).map((s) => ({
-        id: `sp-${s.id}`, name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder,
-        aside: subspacesOf(s.id) ? plural(subspacesOf(s.id), "subspace") : "", pick: (cx) => { this.space = s; this.go("repo", cx); },
-      }));
+    if (this.step === "space") {
+      // One level of the tree: the workspace's top spaces, or the opened space ("this space", first) and its subspaces.
+      const all = this.ws ? spacesIn(this.ws) : [];
+      const open = this.path.at(-1);
+      const here = open ? ranked([open], q, (s) => s.name).map((s) => ({
+        id: "sp-here", name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder, aside: "this space", pick: (cx) => this.chooseSpace(s, cx),
+      })) : [];
+      return [...here, ...ranked(open ? childrenOf(open, all) : topSpaces(all), q, (s) => s.name).map((s) => {
+        const kids = childrenOf(s, all).length;
+        return { id: `sp-${s.id}`, name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder, aside: kids ? plural(kids, "subspace") : "", pick: (cx) => this.pickSpace(s, cx) };
+      })];
+    }
     if (this.step === "repo")
       return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
         id: `repo-${r.name}`, name: r.name, detail: r.path, pick: (cx) => this.pickRepo(r, cx),
@@ -430,7 +482,9 @@ export default class CreateTask extends View {
       .when(Boolean(extra), (el) => el.child(div().text_color(t.muted).child(extra)));
     const list = [];
     if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name));
-    if (this.space) list.push(chip("space", "Space", this.space.name, this.space.branch ? `· ${this.space.branch}` : ""));
+    // The way down the tree, then the space picked.
+    const way = [...this.path, ...(this.space && !this.path.some((s) => s.id === this.space.id) ? [this.space] : [])];
+    if (way.length) list.push(chip("space", "Space", way.map((s) => s.name).join(" › "), this.space?.branch ? `· ${this.space.branch}` : ""));
     if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
     if (this.phase === "running" && this.what?.issue) list.push(chip("issue", "Issue", `#${this.what.issue}`, this.stage === "todo" ? "To do" : "Backlog"));
     return list.length ? h_flex().flex_wrap().gap(8).children(list) : null;
