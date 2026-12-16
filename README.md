@@ -49,7 +49,7 @@ closes, and its buttons float the panel over the board instead.
 | Windows | `my-diff` | A file's changes side by side, with hunks to stage or revert |
 | | `my-graph` | The repository's history as a graph |
 | | `my-file-preview` | One file in the viewer for its kind |
-| Dialogs | `create-task`, `task-detail` | New task from an issue or a description, or a backlog task started with an agent; a task's card in full |
+| Dialogs | `create-task`, `task-detail`, `task-schedule` | New task from an issue or a description, or a backlog task started with an agent; a task's card in full; when a backlog task starts by itself, and with which agent, model and place |
 | | `my-worktree`, `subspace`, `workspace` | New, open or remove a worktree; pick a folder for a space; edit a workspace |
 | | `my-file-ops` | New file, new folder, delete |
 | | `agent-launch`, `my-new-menu`, `my-picker`, `my-menu` | Start an agent; the + menu; go to a tab; context menus |
@@ -89,6 +89,7 @@ lib.remote.runRemote(action, where);
 | `worktree-sweep.mjs` | Once a day, closes every worktree of the repositories open in Herdr whose pull request merged, as `worktree-close.mjs` does (`--dry-run` only lists them); the last run is in `data/worktree-close/sweep.txt` |
 | `worktree-sweep-task.ps1` | Registers the scheduled task that runs the sweep every day at 18:00 |
 | `create-task.mjs` | Creates a task as the Create task button does: branch, board task, Claude session |
+| `scheduled-tasks.mjs` | Starts the backlog tasks whose schedule is due (`board schedule`), each with its agent, model and place; my-brand runs it when one is due (`--dry-run` only lists them); what it did is in `data/scheduled-tasks/log.txt` |
 | `claude-main.mjs` | Claude Code hook: labels a terminal `main=free` while only sub-agents run |
 | `claude-resume.mjs` | Claude Code hook: brings sessions back into their terminals after a reboot |
 | `shot.py` | Screenshot with a given side panel shown, then puts the person's panel back |

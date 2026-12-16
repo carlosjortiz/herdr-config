@@ -1,6 +1,7 @@
 // task-detail: a paused task with an issue, a pull request, a detail of several lines and an agent.
 // The dialog shows them all; its links open their pages, "Go to" closes it and focuses the agent.
-// A backlog task has a Start button, which hands the task to the create-task dialog.
+// A backlog task has a Start button, which hands the task to the create-task dialog, and a Schedule
+// button, which hands it to the task-schedule dialog.
 const FOLDER = "D:\\personal\\herdr-config";
 const task = {
   id: "1290", title: "Task entity in board", detail: "First line of what to do.\nSecond line, with the context.", stage: "progress",
@@ -27,5 +28,14 @@ export default {
     const opened = sim.trace.filter((e) => e.kind === "openOverlay").at(-1);
     if (opened?.spec.mod !== "create-task" || opened.spec.props.task.id !== "1289") sim.errors.push("check failed: Start opens create-task with the task");
     if (sim.trace.filter((e) => e.kind === "closeOverlay").length !== 2) sim.errors.push("check failed: Start closes the dialog");
+    // A backlog task can also be scheduled: the button hands it to the task-schedule dialog; a scheduled one says when it starts.
+    await sim.mount(View, { task: later, agent: null, overlay: "ov3" });
+    await sim.click("td-schedule");
+    const scheduling = sim.trace.filter((e) => e.kind === "openOverlay").at(-1);
+    if (scheduling?.spec.mod !== "task-schedule" || scheduling.spec.props.task.id !== "1289") sim.errors.push("check failed: Schedule opens task-schedule with the task");
+    await sim.mount(View, { task: { ...later, schedule: { at: sim.now + 3600000 * 30, every: "day", model: "opus", where: "space" } }, agent: null, overlay: "ov4" });
+    sim.snapshot("scheduled");
+    const shown = JSON.stringify(sim.result());
+    if (!shown.includes("Change schedule") || !shown.includes("daily · opus · in the space")) sim.errors.push("check failed: a scheduled task says when and how it starts");
   },
 };

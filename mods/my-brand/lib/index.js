@@ -12,8 +12,9 @@ import * as folders from "./folders.js";
 import * as hunks from "./hunks.js";
 import * as inbox from "./inbox.js";
 import * as remote from "./remote.js";
+import * as schedule from "./schedule.js";
 
 const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
-Object.assign(lib, { board, folders, hunks, inbox, remote, rev: Date.now() });
+Object.assign(lib, { board, folders, hunks, inbox, remote, schedule, rev: Date.now() });
 
 export default lib;

@@ -23,6 +23,11 @@
 //   --agent <key> --agent-run '<json argv>'  the agent the session runs (default: Claude Code). Claude
 //                 gets --name and its first message as arguments; another agent gets herdr's tab name
 //                 and first message (tab.new task)
+//   --model <m>   the model the agent runs with (its --model)
+//   --where space start a backlog task (--task) where it is: a session in its folder (--folder), with
+//                 no branch, no worktree and no --repo. Claude's session holds the task from the start
+//   A task a schedule fired (`board fire`) says how to run it (its `run`: agent, model, where, repo):
+//   --task alone starts it that way, and a flag given here wins.
 //
 // Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
@@ -51,6 +56,7 @@
 //   { ask: { branch } }           the branch exists; rerun with --existing to open it   exit 3
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -361,6 +367,37 @@ function openIssues(main) {
   });
 }
 
+// The command line of the session's tab: Claude takes its session name and first message as arguments
+// (and the id of a session that already holds its task); another agent gets them from herdr.
+function tabOf({ agent, agentRun, model, session, firstPrompt, sessionId }) {
+  const with_model = model ? ["--model", model] : [];
+  if (agent === "claude")
+    return { argv: ["claude", "--name", session, ...with_model, ...(sessionId ? ["--session-id", sessionId] : []), ...(firstPrompt ? [firstPrompt] : [])] };
+  return { argv: [...(agentRun ?? [agent]), ...with_model], name: session, ...(firstPrompt ? { task: firstPrompt } : {}) };
+}
+
+// The open space of this computer whose folder is `folder`, or null.
+function spaceOf(folder) {
+  const open = json(run("herdr-app", ["ls"])).spaces ?? [];
+  return open.find((s) => !s.machine && s.folder && norm(s.folder) === norm(folder))?.id ?? null;
+}
+
+// Start a backlog task where it is: its session in its folder, as the folder stands.
+function startInPlace(from, folder, how, background) {
+  const prompt = [from.title, from.detail].filter(Boolean).join("\n\n");
+  const session = sessionName(null, from.title, false);
+  step("board", "Moving the task to To do…");
+  // Claude's session is given its id here, so it holds the task before its first prompt.
+  const sessionId = how.agent === "claude" ? randomUUID() : null;
+  const op = sessionId ? { op: "take", id: from.id, auto: true } : { op: "stage", id: from.id, stage: "todo" };
+  run(process.execPath, [BOARD, "ops", JSON.stringify([op]), "--session", sessionId ?? BOARD_SESSION], { cwd: folder });
+  step("session", "Opening the session…");
+  const space = spaceOf(folder) ?? openSpace(folder, !background);
+  run("herdr-app", ["do", "tab.new", JSON.stringify({ space, folder, ...tabOf({ ...how, session, firstPrompt: prompt, sessionId }), focus: !background })]);
+  emit({ done: { task: from.id, title: from.title, branch: null, path: folder, space, warnings: [] } });
+  return 0;
+}
+
 // ---------- the run ----------
 
 function main() {
@@ -371,7 +408,7 @@ function main() {
       existing: { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false },
       background: { type: "boolean", default: false },
       log: { type: "string" }, repos: { type: "boolean", default: false }, issues: { type: "boolean", default: false },
-      agent: { type: "string", default: "claude" }, "agent-run": { type: "string" },
+      agent: { type: "string" }, "agent-run": { type: "string" }, model: { type: "string" }, where: { type: "string" },
     },
   });
   if (opts.log) {
@@ -388,17 +425,32 @@ function main() {
     emit({ issues: openIssues(worktrees(opts.repo)[0]?.path ?? opts.repo) });
     return 0;
   }
-  if (!opts.repo) fail("give --repo <checkout>");
+  if (!opts.repo && !opts.task) fail("give --repo <checkout>");
   // A backlog task starts as its issue when it has one, else as a description: its title and detail.
   let from = null;
   if (opts.task) {
     if (opts.issue || opts.text) fail("--task goes without --issue and --text");
     const id = String(opts.task).replace(/^#/, "");
+    if (!opts.folder && !opts.repo) fail("give --folder <space folder> or --repo <checkout>");
     from = json(run(process.execPath, [BOARD, "agents", "--cwd", opts.folder ?? opts.repo])).tasks.find((t) => String(t.id) === id);
     if (!from) fail(`the board has no task #${id} in ${opts.folder ?? opts.repo}`);
     if (from.stage !== "backlog") fail(`task #${id} is not in the backlog (${from.stage})`);
     opts.stage = "todo";
   }
+  // How to run it: the flags, else what the schedule that fired the task said, else Claude in a worktree.
+  const how = {
+    agent: opts.agent ?? from?.run?.agent ?? "claude",
+    agentRun: opts["agent-run"] ? json(opts["agent-run"]) : opts.agent ? null : from?.run?.agentRun ?? null,
+    model: opts.model ?? from?.run?.model ?? null,
+  };
+  const where = opts.where ?? from?.run?.where ?? "worktree";
+  if (!["worktree", "space"].includes(where)) fail("--where is worktree or space");
+  if (where === "space") {
+    if (!from) fail("--where space starts a backlog task: give --task <id>");
+    return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
+  }
+  opts.repo ??= from?.run?.repo;
+  if (!opts.repo) fail("give --repo <checkout>");
   const asIssue = from ? from.issue?.number : opts.issue;
   const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();
   if (!asIssue === !text) fail("give --issue <n>, --text \"<description>\" or --task <id>, one of them");
@@ -495,11 +547,7 @@ function main() {
   let space = null;
   if (now) {
     step("session", "Opening the session…");
-    // Claude takes its session name and first message as arguments; another agent gets them from herdr.
-    const claude = opts.agent === "claude";
-    const tab = claude
-      ? { argv: ["claude", "--name", session, ...(firstPrompt ? [firstPrompt] : [])] }
-      : { argv: opts["agent-run"] ? json(opts["agent-run"]) : [opts.agent], name: session, ...(firstPrompt ? { task: firstPrompt } : {}) };
+    const tab = tabOf({ ...how, session, firstPrompt });
     space = story && opts.space ? opts.space : openSpace(path, !opts.background);
     run("herdr-app", ["do", "tab.new", JSON.stringify({ space, folder: path, ...tab, focus: !opts.background })]);
   }

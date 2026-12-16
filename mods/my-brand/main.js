@@ -9,6 +9,7 @@ import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
 import "./lib/index.js";
 import { startInbox } from "./lib/poll.js";
+import { startSchedule } from "./lib/schedule.js";
 import { visible } from "./lib/inbox.js";
 
 const WORK_STACK = "work-stack";
@@ -41,6 +42,7 @@ function unread() {
 export default class Brand extends View {
   init(_props, cx) {
     startInbox(cx);
+    startSchedule(cx);
   }
 
   button(id, label, action, tip, on = false) {

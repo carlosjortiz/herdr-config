@@ -1,6 +1,7 @@
 // A task of the anchor's board, read in a dialog: its stage, id and title, its issue and pull request,
 // why it is paused, what was written about it, where it came from, and a way to the agent working on
-// it; a backlog task can start from here (the create-task dialog). Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
+// it; a backlog task can start from here (the create-task dialog), or be scheduled to start by itself
+// (the task-schedule dialog). Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { props, closeOverlay, openOverlay, theme, run, home } from "herdr";
@@ -54,6 +55,10 @@ export default class TaskDetail extends View {
       .child(div().flex_1().min_w(0).text_color(t.muted).child(value));
     const now = Date.now();
     const lines = (task.detail ?? "").split(/\r?\n/);
+    const words = globalThis[Symbol.for("herdr.lib.v1")]?.schedule;
+    const scheduled = task.stage === "backlog" && task.schedule
+      ? [words?.label(task.schedule, now) ?? "Scheduled", task.schedule.agent, task.schedule.model, task.schedule.where === "space" ? "in the space" : "in a worktree"].filter(Boolean).join(" · ")
+      : null;
     return v_flex().id("task-detail").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
       .size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground)
@@ -82,10 +87,15 @@ export default class TaskDetail extends View {
       .child(v_flex().gap(5)
         .when(Boolean(task.from), (el) => el.child(fact("From", `${task.from.name ?? "a session"}${task.from.at ? ` · ${age(now - task.from.at)}` : ""}`)))
         .when(Boolean(task.from?.cwd), (el) => el.child(fact("Folder", shortFolder(task.from.cwd))))
-        .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch))))
+        .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch)))
+        .when(Boolean(scheduled), (el) => el.child(fact("Starts", scheduled))))
       .child(h_flex().gap(8).justify_end()
         .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
         .child(button("td-close", "Close", task.stage !== "backlog", close))
+        .when(task.stage === "backlog", (el) => el.child(button("td-schedule", task.schedule ? "Change schedule" : "Schedule", false, () => {
+          close();
+          openOverlay({ mod: "task-schedule", kind: "dialog", modal: true, width: 560, props: { task } });
+        })))
         .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", true, () => {
           close();
           openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
