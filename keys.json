@@ -82,6 +82,8 @@
   },
   "mod:create-task": {
     "alt-a": "create-task.agent",
+    "alt-left": "create-task.back",
+    "alt-right": "create-task.forward",
     "escape": "create-task.escape"
   }
 }

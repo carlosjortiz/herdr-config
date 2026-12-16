@@ -1,12 +1,12 @@
 // create-task (the New task dialog) against a fake create-task.mjs, driven by the keyboard as a person
-// would: from the global board, Workspace → Space → Issue by typing and ↵, Ctrl+← going
+// would: from the global board, Workspace → Space → Issue by typing and ↵, Alt+← going
 // back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
 // the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step;
 // from the command palette, the focused space prefilled and unlocked; a backlog task started from its dialog ({ task }):
 // the task shown, ↵ runs --task with the agent picked, and a folder with two repos asks for the repo first;
-// Ctrl+→ to go on, and a workspace's root space, which has no repo and takes a description.
+// Alt+→ to go on, and a workspace's root space, which has no repo and takes a description.
 // Each case remounts the dialog; a failed check lands in the result's errors.
 import { ok, space, tab } from "./lib.mjs";
 import { serialize } from "../runtime.mjs";
@@ -80,7 +80,7 @@ export default {
     const closes = () => sim.trace.filter((e) => e.kind === "closeOverlay").length;
     const mount = async (props) => { answer = DONE; await sim.mount(View, props); await sim.advance(200); };
 
-    // 1. The global board: Workspace → Space by typing and ↵; Ctrl+← goes back; an issue
+    // 1. The global board: Workspace → Space by typing and ↵; Alt+← goes back; an issue
     // number lists the open issues it starts; ↓ then ↵ creates with the second one.
     await mount({ global: true, overlay: "ov1" });
     check(text().includes("ws-w1") && text().includes("ws-w2") && !text().includes("chip-workspace"), "starts at Workspace, nothing picked");
@@ -89,8 +89,8 @@ export default {
     check(text().includes("ws-w2") && !text().includes("ws-w1"), "typing filters the workspaces");
     await key("enter");
     check(text().includes("chip-workspace") && text().includes("sp-spC") && !text().includes("sp-spS"), "↵ picks bussinet and lists its spaces");
-    await key("left", { control: true });
-    check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Ctrl+← goes back to Workspace");
+    await key("left", { alt: true });
+    check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Alt+← goes back to Workspace");
     await type("per");
     await key("enter");
     check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("1 subspace") && !text().includes("sp-spDR") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "the top spaces show their avatar, folder and subspace count; a subspace waits inside its space");
@@ -119,8 +119,8 @@ export default {
     // task first, then the issues that share its words.
     await mount({ space: "spS", overlay: "ov2" });
     check(text().includes("chip-workspace") && text().includes("chip-space") && text().includes("lock.svg"), "workspace and space locked");
-    await key("left", { control: true });
-    check(text().includes("issue-1072") && !text().includes("back to"), "Ctrl+← never leaves the locked steps, and the keys row offers no way back");
+    await key("left", { alt: true });
+    check(text().includes("issue-1072") && !text().includes("back to"), "Alt+← never leaves the locked steps, and the keys row offers no way back");
     await key("tab");
     await type("Avisar cuando la exportación tarda");
     check(text().includes("new-text") && text().includes("issue-3") && text().includes("issue-2") && !text().includes("issue-1072"), "new-task row, then issues with the same words");
@@ -158,7 +158,7 @@ export default {
     await key("escape");
     check(closes() === shut + 1, "Esc with no menu closes the dialog");
 
-    // 4. A devspace with two repos: a Repo step; Ctrl+← from Issue goes back to Repo, not past the lock.
+    // 4. A devspace with two repos: a Repo step; Alt+← from Issue goes back to Repo, not past the lock.
     await mount({ space: "spC", overlay: "ov4" });
     await sim.advance(200);
     check(text().includes("repo-caos-api") && text().includes("repo-caos\""), "two repos: the Repo step lists them");
@@ -166,8 +166,8 @@ export default {
     await key("enter");
     await sim.advance(200);
     check(text().includes("chip-repo") && text().includes("issue-1072"), "the repo picked, on to Issue");
-    await key("left", { control: true });
-    check(text().includes("repo-caos-api") && !text().includes("chip-repo"), "Ctrl+← goes back to Repo");
+    await key("left", { alt: true });
+    check(text().includes("repo-caos-api") && !text().includes("chip-repo"), "Alt+← goes back to Repo");
 
     // 5. The branch exists: ask, ↵ reruns with --existing.
     await mount({ space: "spS", overlay: "ov5" });
@@ -202,13 +202,13 @@ export default {
     await key("enter");
     check(runs().length === n && text().includes("No open issue #999"), "a number with no open issue runs nothing");
 
-    // 7. The command palette (mod.open, no props): the focused space, prefilled but unlocked; Ctrl+← changes it.
+    // 7. The command palette (mod.open, no props): the focused space, prefilled but unlocked; Alt+← changes it.
     await mount({ overlay: "ov9" });
     check(text().includes("chip-space") && !text().includes("lock.svg") && text().includes("issue-1072"), "prefilled from the focused space, nothing locked");
-    await key("left", { control: true });
-    check(!text().includes("chip-space") && text().includes("sp-spS") && text().includes("chip-workspace"), "Ctrl+← goes back to Space, the workspace kept");
-    await key("left", { control: true });
-    check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Ctrl+← again goes back to Workspace");
+    await key("left", { alt: true });
+    check(!text().includes("chip-space") && text().includes("sp-spS") && text().includes("chip-workspace"), "Alt+← goes back to Space, the workspace kept");
+    await key("left", { alt: true });
+    check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Alt+← again goes back to Workspace");
 
     // 8. A backlog task's Start: no field, the task and what was written about it; Tab changes nothing;
     // Alt+A picks the agent; ↵ runs --task from the task's folder, and done closes.
@@ -233,30 +233,30 @@ export default {
     await sim.click("start-task");
     await sim.advance(400);
     check(runs().length === ran + 1 && arg("--task") === "1504", "the Start button runs it");
-    // A folder with two repos: Repo first, then the task; Ctrl+← goes back to Repo.
+    // A folder with two repos: Repo first, then the task; Alt+← goes back to Repo.
     await mount({ task: { ...TASK, cwd: CAOS, issue: { number: 3, url: "u" } }, overlay: "ov12" });
     check(text().includes("repo-caos-api") && !text().includes("#1504"), "two repos: the Repo step first");
     await type("api");
     await key("enter");
     await sim.advance(200);
     check(text().includes("#1504") && text().includes("Starts issue #3") && text().includes("back to repo"), "then the task, which says its issue starts");
-    await key("left", { control: true });
-    check(text().includes("repo-caos-api"), "Ctrl+← goes back to Repo");
+    await key("left", { alt: true });
+    check(text().includes("repo-caos-api"), "Alt+← goes back to Repo");
 
-    // 9. Ctrl+→ goes on with the highlighted row; ⌫ only edits the field. A workspace's own root is a
+    // 9. Alt+→ goes on with the highlighted row; ⌫ only edits the field. A workspace's own root is a
     // space like the others: with no repository it takes a description, and the task is the folder's.
     await mount({ global: true, overlay: "ov13" });
-    await key("right", { control: true });
-    check(text().includes("chip-workspace") && text().includes("sp-spRoot") && text().includes("sp-spS"), "Ctrl+→ picks the workspace; its root is among its spaces");
+    await key("right", { alt: true });
+    check(text().includes("chip-workspace") && text().includes("sp-spRoot") && text().includes("sp-spS"), "Alt+→ picks the workspace; its root is among its spaces");
     await key("backspace");
     check(text().includes("chip-workspace"), "⌫ on an empty field stays in the step");
     await type("personal");
-    await key("right", { control: true });
+    await key("right", { alt: true });
     await sim.advance(300);
     check(text().includes("chip-space") && text().includes("This space has no repo") && !text().includes("issue-1072") && text().includes("What the task is about"), "the root has no repo: straight to the description");
     const before9 = runs().length;
-    await key("right", { control: true });
-    check(runs().length === before9, "Ctrl+→ creates nothing in the last step");
+    await key("right", { alt: true });
+    check(runs().length === before9, "Alt+→ creates nothing in the last step");
     await type("42");
     check(text().includes("new-text"), "with no repo a number is a description too");
     await type("Review the week's notes");
@@ -265,7 +265,7 @@ export default {
     check(runs().length === before9 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === "D:\\personal" && arg("--text") === "Review the week's notes", "the task goes to the folder, with no repo");
 
     // 10. The tree of spaces, a level at a time: a space with subspaces opens them, itself first, so any
-    // level is a place to stop; Ctrl+← goes up a level. From that space's anchor it starts there, never above.
+    // level is a place to stop; Alt+← goes up a level. From that space's anchor it starts there, never above.
     await mount({ global: true, overlay: "ov15" });
     await type("per");
     await key("enter");
@@ -273,14 +273,14 @@ export default {
     await key("enter");
     check(text().includes("sp-here") && text().includes("this space") && text().includes("sp-spDR") && !text().includes("sp-spS"), "a space with subspaces opens: itself first, then them");
     check(text().includes("chip-space") && !text().includes("chip-issue"), "the chip shows the way down");
-    await key("left", { control: true });
-    check(text().includes("sp-spS") && text().includes("sp-spD") && !text().includes("sp-here"), "Ctrl+← goes up a level");
+    await key("left", { alt: true });
+    check(text().includes("sp-spS") && text().includes("sp-spD") && !text().includes("sp-here"), "Alt+← goes up a level");
     await type("space");
     await key("enter");
     await key("enter");
     await sim.advance(300);
     check(text().includes("issue-1072") && !text().includes("sp-here"), "↵ on the first row stops at the space itself");
-    await key("left", { control: true });
+    await key("left", { alt: true });
     check(text().includes("sp-here") && text().includes("sp-spDR"), "back from Issue returns to that level");
     await key("down");
     await key("enter");

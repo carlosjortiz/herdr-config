@@ -1,16 +1,16 @@
 // New task dialog: { space } from a space's anchor, { global: true } from the global board.
 // Keyboard first, one step at a time: Workspace, Space, Repo (only when the space has several),
 // then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
-// moves the pick up to the chips row; Ctrl+← goes back a step and Ctrl+→ on to the next with the
+// moves the pick up to the chips row; Alt+← goes back a step and Alt+→ on to the next with the
 // highlighted row. A workspace's own root is a space like the others. Space follows herdr's tree of
 // spaces, one level at a time: a space with subspaces opens them, with itself as the first row ("this
-// space"), so any level is a place to stop; Ctrl+← goes up a level. In the Issue step a
+// space"), so any level is a place to stop; Alt+← goes up a level. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
 // task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
-// palette (mod.open, no props), it starts where the focused space is, with nothing locked: Ctrl+← changes it.
+// palette (mod.open, no props), it starts where the focused space is, with nothing locked: Alt+← changes it.
 // A space with no git repository (a workspace's root folder) shows no issues and asks only what the
 // task is about: the task belongs to the space's folder, for work over several repos or none, and
 // started now its session opens there with that description, with no branch and no worktree.
@@ -101,7 +101,7 @@ export default class CreateTask extends View {
   init(_props, cx) {
     this.phase = "form"; // form | running | ask | exists | error
     this.path = []; // the spaces opened on the way down the tree, outermost first
-    this.floor = 0; // how many of them Ctrl+← never leaves (an anchor's own space)
+    this.floor = 0; // how many of them Alt+← never leaves (an anchor's own space)
     this.stage = "todo";
     this.text = "";
     this.at = 0;
@@ -120,12 +120,14 @@ export default class CreateTask extends View {
     cx.timer.after(50, () => this.focusMain());
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
-    // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape".
+    // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape", alt-left → "back",
+    // alt-right → "forward" (herdr's own Alt+arrows move between panes).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "agent" && this.phase === "form") this.setAgentOpen(!this.agentOpen, cx);
         else if (c === "escape") this.escapeOnce(cx, "command");
+        else if ((c === "back" || c === "forward") && this.phase === "form" && !this.agentOpen) this.moveOnce(cx, c, "command");
       }
     });
     cx.spawn(async (cx) => {
@@ -211,7 +213,7 @@ export default class CreateTask extends View {
     cx.notify();
   }
 
-  // The step Ctrl+← goes back to: the one before, past a Repo step that had one repo, never into a locked one.
+  // The step Alt+← goes back to: the one before, past a Repo step that had one repo, never into a locked one.
   backTo() {
     if (this.step === "space" && this.path.length > this.floor) return "space";
     const steps = this.steps();
@@ -362,11 +364,20 @@ export default class CreateTask extends View {
     else this.close();
   }
 
-  // Ctrl+→: on to the next step with the highlighted row. The last step has no next: ↵ creates there.
+  // Alt+→: on to the next step with the highlighted row. The last step has no next: ↵ creates there.
   forward(cx) {
     if (this.step === "issue" || this.step === "confirm") return;
     const rows = this.rows();
     rows[Math.min(this.at, rows.length - 1)]?.pick(cx);
+  }
+
+  // Alt+← and Alt+→ may come both as keys.json's command and as the key: act on the first report, as enterOnce does.
+  moveOnce(cx, way, from) {
+    if (this.moveFrom && this.moveFrom !== from) return;
+    this.moveFrom = from;
+    cx.timer.after(0, () => { this.moveFrom = null; });
+    if (way === "back") this.back(cx);
+    else this.forward(cx);
   }
 
   // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
@@ -451,8 +462,7 @@ export default class CreateTask extends View {
       const n = Math.min(this.rows().length, ROWS);
       this.at = n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0;
       cx.notify();
-    } else if (control && !alt && !shift && k === "left") this.back(cx);
-    else if (control && !alt && !shift && k === "right") this.forward(cx);
+    } else if (alt && !control && !shift && (k === "left" || k === "right")) this.moveOnce(cx, k === "left" ? "back" : "forward", "key");
     else if (k === "tab" && !control && !alt && !this.task) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
     else done = false;
     if (done) cx.stop_propagation();
@@ -568,8 +578,8 @@ export default class CreateTask extends View {
       .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .child("↑↓ choose")
         .child(this.step === "issue" ? "↵ create" : "↵ select")
-        .when(Boolean(back), (el) => el.child(`Ctrl+← back to ${back}`))
-        .when(this.step !== "issue", (el) => el.child("Ctrl+→ next"))
+        .when(Boolean(back), (el) => el.child(`Alt+← back to ${back}`))
+        .when(this.step !== "issue", (el) => el.child("Alt+→ next"))
         .child("Esc close"));
   }
 
@@ -592,7 +602,7 @@ export default class CreateTask extends View {
       .child(h_flex().gap(14).pt(10).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .child(div().flex_1())
         .child("Alt+A agent")
-        .when(Boolean(back), (el) => el.child(`Ctrl+← back to ${back}`))
+        .when(Boolean(back), (el) => el.child(`Alt+← back to ${back}`))
         .child("Esc close")
         .child(h_flex().id("start-task").h(30).px(12).gap(8).items_center().rounded(7).border(1).border_color(t.accent).bg(t.selected)
           .text_size(12.5).font_medium().text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
