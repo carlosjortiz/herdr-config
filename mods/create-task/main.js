@@ -6,7 +6,7 @@
 // indents), each subspace under its parent: any level can be picked, and each row says whether its
 // folder is a repo, and how many of its subspaces are. A filter keeps the parents of what matches. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
-// task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
+// task from the text (Shift+↵ breaks its line: the field then holds several). Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
@@ -21,7 +21,7 @@
 // reads, so one line shows the step under way; the dialog closes once the new session is up.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, Scrollbar } from "gpui-base";
 import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand, focused } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
@@ -165,7 +165,21 @@ export default class CreateTask extends View {
     this.issues = new Map(); // repo path -> [{ number, title, branch, worktree }], null while read
     this.input = InputState.new({ placeholder: "" });
     this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.problem = ""; this.moveTo(this.firstMatch()); cx.notify(); });
-    this.input.on("submit", (_e, cx) => this.enterOnce(cx, "submit"));
+    this.input.on("submit", (e, cx) => this.enterOnce(cx, "submit", e?.shift));
+    // What the task is about, once it has a line break (Shift+↵): a field of several lines takes the
+    // place of the one-line one, where ↑↓ move the cursor. In the one-line field they choose a row.
+    this.lined = false;
+    this.draft = TextareaState.new({ placeholder: "" });
+    this.draft.set_auto_grow(2, 10);
+    this.draft.on("change", (_e, cx) => { this.before = this.text; this.text = this.draft.value(); this.problem = ""; this.at = 0; cx.notify(); });
+    this.draft.on("submit", (e, cx) => {
+      if (e?.shift || !this.lined) return;
+      // This field breaks the line on a plain ↵ too, before it says so: take that break back.
+      const now = this.draft.value();
+      this.text = now !== this.text ? this.text : this.before ?? now;
+      this.draft.set_value(this.text);
+      this.enterOnce(cx, "submit");
+    });
     this.agentInput = InputState.new({ placeholder: "Search agents" });
     this.agentInput.on("change", (_e, cx) => { this.agentText = this.agentInput.value(); this.agentAt = 0; cx.notify(); });
     // A second pick of the same ↵ would land on the unfiltered list: see enterOnce.
@@ -244,7 +258,7 @@ export default class CreateTask extends View {
 
   // The field has the keyboard, except on the screen with nothing to type.
   focusMain() {
-    (this.step === "confirm" ? this.handle : this.input).focus();
+    (this.step === "confirm" ? this.handle : this.lined ? this.draft : this.input).focus();
   }
 
   // Move to a step with an empty field; Repo picks the only repo by itself, and none when the space has none.
@@ -253,6 +267,10 @@ export default class CreateTask extends View {
     this.text = "";
     this.at = 0;
     this.input.set_value("");
+    if (this.lined) {
+      this.lined = false;
+      this.input.focus();
+    }
     if (step === "repo") {
       const found = this.repos.get(norm(this.space.folder));
       if (found === undefined) this.loadRepos(this.space.folder, cx);
@@ -423,11 +441,29 @@ export default class CreateTask extends View {
 
   // One ↵ reaches both the dialog's key handler and the focused field's submit: act on the first
   // report and drop the other one of the same ↵ (until the next tick).
-  enterOnce(cx, from) {
+  // Shift+↵ breaks the line where the task is described, and does nothing in the other fields.
+  enterOnce(cx, from, shift = false) {
     if (this.enterFrom && this.enterFrom !== from) return;
     this.enterFrom = from;
     cx.timer.after(0, () => { this.enterFrom = null; });
-    this.enter(cx);
+    if (shift) this.breakLine(cx);
+    else this.enter(cx);
+  }
+
+  // The one-line field's text goes on in the field of several lines, broken at the cursor.
+  breakLine(cx) {
+    if (this.phase !== "form" || this.step !== "issue" || this.agentOpen || this.lined) return;
+    const text = this.input.value();
+    const { start, end } = this.input.selected_range() ?? { start: text.length, end: text.length };
+    this.text = text.slice(0, start) + "\n" + text.slice(end);
+    this.before = this.text;
+    this.lined = true;
+    this.at = 0;
+    this.problem = "";
+    this.draft.set_value(this.text);
+    this.draft.set_selected_range({ start: start + 1, end: start + 1 });
+    this.draft.focus();
+    cx.notify();
   }
 
   // Esc closes the agent menu first, the dialog only when no menu is open. One Esc may come both as
@@ -525,7 +561,7 @@ export default class CreateTask extends View {
     const { control, alt, shift } = e.modifiers ?? {};
     const k = e.key;
     let done = true;
-    if (k === "enter") this.enterOnce(cx, "key");
+    if (k === "enter") this.enterOnce(cx, "key", shift);
     else if (k === "escape") this.escapeOnce(cx, "key");
     else if (this.phase !== "form") done = false;
     // Alt+A comes as the "agent" command (keys.json); the key itself only where no binding takes it.
@@ -648,7 +684,8 @@ export default class CreateTask extends View {
     return v_flex().gap(12)
       .child(v_flex().gap(6)
         .child(div().text_size(11.5).text_color(t.muted).child(label))
-        .child(Input.new(this.input).h(38).px(12).items_center().rounded(8).border(1).border_color(this.agentOpen ? t.input : t.accent).bg(t.background).text_size(14).text_color(t.foreground)))
+        .child((this.lined ? Textarea.new(this.draft).w_full().py(9) : Input.new(this.input).h(38).items_center())
+          .px(12).rounded(8).border(1).border_color(this.agentOpen ? t.input : t.accent).bg(t.background).text_size(14).text_color(t.foreground)))
       .child(v_flex().gap(2)
         .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
         .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
@@ -664,8 +701,9 @@ export default class CreateTask extends View {
         .child(this.kbd(t, "Tab"))))
       .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
       .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
-        .child("↑↓ choose")
+        .when(!this.lined, (el) => el.child("↑↓ choose"))
         .child(this.step === "issue" ? "↵ create" : "↵ select")
+        .when(this.step === "issue", (el) => el.child("Shift+↵ new line"))
         .when(Boolean(back), (el) => el.child(`Alt+← back to ${back}`))
         .when(this.step !== "issue", (el) => el.child("Alt+→ next"))
         .child("Esc close"));
@@ -702,7 +740,7 @@ export default class CreateTask extends View {
     const on = this.stage === id;
     return h_flex().id(`stage-${id}`).h(26).px(10).items_center().rounded(6).border(1).flex_none()
       .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
-      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.stage = id; cx.notify(); cx.timer.after(30, () => this.input.focus()); })
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.stage = id; cx.notify(); cx.timer.after(30, () => this.focusMain()); })
       .child(label);
   }
 

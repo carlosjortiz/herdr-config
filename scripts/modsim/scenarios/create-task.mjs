@@ -299,5 +299,30 @@ export default {
     await type("bita");
     await key("enter");
     check(text().includes('"sp-spB"') && !text().includes("sp-spRoot"), "a workspace with no root lists its spaces");
+
+    // 12. Shift+↵ breaks the line of the description instead of creating: the text goes on in a field of
+    // several lines, broken at the cursor, and ↵ creates with every line and no break of its own.
+    await mount({ space: "spS", overlay: "ov19" });
+    await type("First lineSecond line");
+    sim.view.input.selected_range = () => ({ start: 10, end: 10 });
+    const before12 = runs().length;
+    sim.view.input.emit("submit", { shift: true }, sim.cx());
+    await key("enter", { shift: true });
+    check(runs().length === before12 && sim.view.draft.value() === "First line\nSecond line", "Shift+↵ breaks the line once, at the cursor, and creates nothing");
+    check(text().includes("Shift+↵ new line") && !text().includes("↑↓ choose") && text().includes("new-text"), "the keys row says so; the new task row stays");
+    sim.snapshot("several lines");
+    await type("First line\nSecond line\n", "draft");
+    sim.view.draft.emit("submit", { shift: true }, sim.cx());
+    await sim.advance(50);
+    check(runs().length === before12, "Shift+↵ again only breaks the line");
+    await type("First line\nSecond line\nThird", "draft");
+    // A plain ↵ reaches the field first, which breaks the line before it reports it.
+    await type("First line\nSec\nond line\nThird", "draft");
+    sim.view.draft.emit("submit", {}, sim.cx());
+    await sim.advance(400);
+    check(runs().length === before12 + 1 && arg("--text") === "First line\nSecond line\nThird", `↵ creates with the lines as written (${JSON.stringify(arg("--text"))})`);
+    await mount({ global: true, overlay: "ov20" });
+    await key("enter", { shift: true });
+    check(!text().includes("chip-workspace") && !sim.view.lined, "Shift+↵ does nothing where there is no description");
   },
 };
