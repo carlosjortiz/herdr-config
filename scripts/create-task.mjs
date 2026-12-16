@@ -26,8 +26,10 @@
 //                 gets --name and its first message as arguments; another agent gets herdr's tab name
 //                 and first message (tab.new task)
 //   --model <m>   the model the agent runs with (its --model)
-//   --where space start a backlog task (--task) where it is: a session in its folder (--folder), with
-//                 no branch, no worktree and no --repo. Claude's session holds the task from the start
+//   --where space the task is the space's, not a repository's: a session in its folder (--folder), with
+//                 no branch, no worktree and no --repo, for work over several repos or none. With --task
+//                 it starts that backlog task there; with --text it makes the task for the folder.
+//                 Claude's session holds the task from the start
 //   A task a schedule fired (`board fire`) says how to run it (its `run`: agent, model, where, repo):
 //   --task alone starts it that way, and a flag given here wins.
 //
@@ -447,11 +449,10 @@ function main() {
   };
   const where = opts.where ?? from?.run?.where ?? "worktree";
   if (!["worktree", "space"].includes(where)) fail("--where is worktree or space");
-  if (where === "space") {
-    if (!from) fail("--where space starts a backlog task: give --task <id>");
-    return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
-  }
-  opts.repo ??= from?.run?.repo;
+  if (where === "space" && from) return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
+  // A new task for the space itself (--where space) has no repository, whatever the folder holds.
+  if (where === "space") opts.repo = undefined;
+  else opts.repo ??= from?.run?.repo;
   if (!opts.repo && from) fail("give --repo <checkout>");
   const asIssue = from ? from.issue?.number : opts.issue;
   const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();
@@ -459,6 +460,7 @@ function main() {
   if (!["backlog", "todo"].includes(opts.stage)) fail("--stage is backlog or todo");
   // A folder with no repository: the task is the folder's, from its description.
   if (!opts.repo) {
+    if (!opts.folder) fail("give --folder <space folder>");
     if (asIssue) fail("an issue needs --repo <checkout>");
     step("name", "Naming the task…");
     const title = nameWork({ text }).title.trim();

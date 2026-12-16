@@ -9,8 +9,9 @@
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
 // palette (mod.open, no props), it starts where the focused space is, with nothing locked: Ctrl+← changes it.
-// A space with no git repository (a workspace's root folder) takes tasks from a description only: the
-// task belongs to the folder, and started now its session opens there, with no branch.
+// A space with no git repository (a workspace's root folder), or "No repo" picked in the Repo step of
+// one with several, takes tasks from a description only: the task belongs to the space's folder, for
+// work over several repos or none, and started now its session opens there, with no branch.
 // With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
@@ -251,9 +252,12 @@ export default class CreateTask extends View {
         aside: subspacesOf(s.id) ? plural(subspacesOf(s.id), "subspace") : "", pick: (cx) => { this.space = s; this.go("repo", cx); },
       }));
     if (this.step === "repo")
-      return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
+      // After the repos, the space itself: a task over several repos, or over none of them.
+      return [...ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
         id: `repo-${r.name}`, name: r.name, detail: r.path, pick: (cx) => this.pickRepo(r, cx),
-      }));
+      })), ...ranked([{ name: "No repo · the whole space" }], q, (r) => r.name).map((r) => ({
+        id: "repo-none", name: r.name, detail: "runs in the space's folder, with no branch", pick: (cx) => this.pickRepo(null, cx),
+      }))];
     if (this.step === "confirm") return [{ id: "start-task", name: this.task.title, pick: (cx) => this.start(cx, { task: this.task.id }) }];
     const issues = this.repo ? this.issues.get(norm(this.repo.path)) ?? [] : [];
     const issueRow = (it) => ({
@@ -430,7 +434,7 @@ export default class CreateTask extends View {
     const list = [];
     if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name));
     if (this.space) list.push(chip("space", "Space", this.space.name, this.space.branch ? `· ${this.space.branch}` : ""));
-    if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
+    if ((this.repo || ["issue", "confirm"].includes(this.step)) && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo?.name ?? "none"));
     if (this.phase === "running" && this.what?.issue) list.push(chip("issue", "Issue", `#${this.what.issue}`, this.stage === "todo" ? "To do" : "Backlog"));
     return list.length ? h_flex().flex_wrap().gap(8).children(list) : null;
   }
@@ -494,7 +498,7 @@ export default class CreateTask extends View {
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
     const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
     const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.",
-      issue: !this.repo ? "This space has no git repository: describe the task." : this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
+      issue: !this.repo ? "No repo: describe the task, and it runs in the space." : this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
     const back = this.backTo();
     return v_flex().gap(12)
       .child(v_flex().gap(6)

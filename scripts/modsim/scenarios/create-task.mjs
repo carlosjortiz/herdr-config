@@ -252,7 +252,7 @@ export default {
     await type("personal");
     await key("right", { control: true });
     await sim.advance(300);
-    check(text().includes("chip-space") && text().includes("This space has no git repository") && text().includes("What the task is about"), "the root has no repo: straight to the description");
+    check(text().includes("chip-space") && text().includes("No repo: describe the task") && text().includes("What the task is about"), "the root has no repo: straight to the description");
     const before9 = runs().length;
     await key("right", { control: true });
     check(runs().length === before9, "Ctrl+→ creates nothing in the last step");
@@ -262,5 +262,17 @@ export default {
     await key("enter");
     await sim.advance(400);
     check(runs().length === before9 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === "D:\\personal" && arg("--text") === "Review the week's notes", "the task goes to the folder, with no repo");
+    // A space with several repos offers "No repo" after them: the task is the space's, over all of them.
+    await mount({ space: "spC", overlay: "ov14" });
+    check(text().includes("repo-caos-api") && text().includes("repo-none"), "several repos, and the space itself");
+    await type("no re");
+    await key("enter");
+    await sim.advance(200);
+    check(text().includes("chip-repo") && text().includes("none") && text().includes("What the task is about") && !text().includes("issue-1072"), "No repo: a description, no issues");
+    await type("Compare the two APIs");
+    const before10 = runs().length;
+    await key("enter");
+    await sim.advance(400);
+    check(runs().length === before10 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === CAOS, "the task goes to the space, with no repo");
   },
 };
