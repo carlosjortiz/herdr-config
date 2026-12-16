@@ -29,10 +29,13 @@ const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLo
 // sub-agents), and the live terminals of other spaces standing in it (`foreign`).
 // A space is the worktree's when every live pane terminal of it stands in the worktree; Herdr ends
 // the terminals of a space that isn't shown, so with none live its finished ones say. `known` is the
-// ids of the spaces that exist (finished terminals outlive theirs); null: any.
-export function decide(path, terminals, known = null) {
+// ids of the spaces that exist (finished terminals outlive theirs); null: any. A space Herdr hasn't
+// shown since it started has no terminal at all: the folder it was made in says (`folders`,
+// [{ id, folder }]; null: unknown).
+export function decide(path, terminals, known = null, folders = null) {
   const root = norm(path);
-  const inside = (t) => norm(t.cwd) === root || norm(t.cwd).startsWith(root + "/");
+  const within = (p) => norm(p) === root || norm(p).startsWith(root + "/");
+  const inside = (t) => within(t.cwd);
   const live = terminals.filter((t) => t.state === "live");
   const byAddress = new Map(live.map((t) => [t.address, t]));
   const spaceOf = (t) => {
@@ -47,6 +50,10 @@ export function decide(path, terminals, known = null) {
     const now = mine.filter((t) => t.state === "live");
     return (now.length ? now : mine).every(inside);
   });
+  const withPanes = new Set(panes.map((t) => t.labels["herdr.space"]));
+  for (const s of folders ?? []) {
+    if (!withPanes.has(s.id) && !spaces.includes(s.id) && (!known || known.includes(s.id)) && s.folder && within(s.folder)) spaces.push(s.id);
+  }
   const ends = live.filter((t) => spaces.includes(spaceOf(t)));
   const busy = ends.filter((t) => t.status?.state === "working" && t.labels?.main !== "free");
   const foreign = live.filter((t) => inside(t) && !spaces.includes(spaceOf(t)));
@@ -90,6 +97,14 @@ function unsaved(dir, name) {
 // The ids of the spaces Herdr has now; null when it can't be read.
 export function knownSpaces() {
   try { return Object.keys(JSON.parse(readFileSync(join(homedir(), ".config", "herdr-app", "view.json"), "utf8")).spaces); } catch { return null; }
+}
+
+// The spaces Herdr has, each with the folder it was made in: [{ id, folder }]; null when it can't be read.
+export function spaceFolders() {
+  try {
+    const file = join(process.env.LOCALAPPDATA ?? "", "herdr-core", "default", "docs.json");
+    return JSON.parse(readFileSync(file, "utf8"))["herdr-app"].value.spaces.map(({ id, folder }) => ({ id, folder }));
+  } catch { return null; }
 }
 
 class Ended {
@@ -156,7 +171,7 @@ function closing(given, opts) {
 
   const all = terminals();
   if (!all) end(1, "hc did not list the terminals");
-  const plan = decide(top.out, all, knownSpaces());
+  const plan = decide(top.out, all, knownSpaces(), spaceFolders());
   if (plan.busy.length) end(1, `an agent is at work there (${plan.busy.join(", ")})`);
   if (plan.foreign.length) end(1, `a terminal of another space stands in it (${plan.foreign.join(", ")})`);
 

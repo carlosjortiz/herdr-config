@@ -62,6 +62,15 @@ test("live terminals say whose a space is, over the finished ones", () => {
   assert.deepEqual(decide(TREE, [pane("t3", TREE, "spB", { state: "finished" }), pane("t4", "D:\\code\\app", "spB")]).spaces, []);
 });
 
+test("a space with no terminal yet is the worktree's by the folder it was made in", () => {
+  const folders = [{ id: "spNew", folder: "D:\\code\\app\\.worktrees\\feat-x" }, { id: "spMain", folder: "D:\\code\\app" }, { id: "spGone", folder: TREE }];
+  const all = [pane("t1", "D:\\code\\app", "spMain")];
+  assert.deepEqual(decide(TREE, all, ["spNew", "spMain"], folders).spaces, ["spNew"]);
+  // Its terminals, once it has some, say where it stands now.
+  assert.deepEqual(decide(TREE, [pane("t2", "D:\\code\\app", "spNew")], ["spNew"], folders).spaces, []);
+  assert.deepEqual(openFolders(all, ["spNew", "spMain"], folders), ["D:\\code\\app", "D:\\code\\app\\.worktrees\\feat-x"]);
+});
+
 test("the sweep looks at each folder of an existing space's terminals once", () => {
   const all = [
     pane("t1", "D:\\code\\app", "spMain"),

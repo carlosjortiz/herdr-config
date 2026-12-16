@@ -14,17 +14,23 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { closeWorktree, git, knownSpaces, run, terminals } from "./worktree-close.mjs";
+import { closeWorktree, git, knownSpaces, run, spaceFolders, terminals } from "./worktree-close.mjs";
 
 // The folders the pane terminals of Herdr's spaces stand in (finished ones too: Herdr ends the
 // terminals of a space that isn't shown), each once. `known`: the ids of the spaces that exist; null: any.
-export function openFolders(all, known = null) {
+// `folders` ([{ id, folder }]): where each space was made, for the spaces with no terminal yet.
+export function openFolders(all, known = null, folders = null) {
   const seen = new Map();
   for (const t of all) {
     const space = t.labels?.["herdr.space"];
     if (!space || !t.cwd || (known && !known.includes(space))) continue;
     const key = String(t.cwd).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     if (!seen.has(key)) seen.set(key, t.cwd);
+  }
+  for (const s of folders ?? []) {
+    if (!s.folder || (known && !known.includes(s.id))) continue;
+    const key = String(s.folder).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    if (!seen.has(key)) seen.set(key, s.folder);
   }
   return [...seen.values()];
 }
@@ -57,7 +63,7 @@ function main() {
   };
   const all = terminals();
   if (!all) say("hc did not list the terminals");
-  for (const { top, branch } of all ? worktrees(openFolders(all, knownSpaces())) : []) {
+  for (const { top, branch } of all ? worktrees(openFolders(all, knownSpaces(), spaceFolders())) : []) {
     const asked = run("gh", ["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "number,state,headRefOid"], top);
     let pr = null;
     try { pr = asked.ok ? JSON.parse(asked.out)[0] ?? null : null; } catch {}
