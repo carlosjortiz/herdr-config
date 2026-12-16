@@ -224,6 +224,14 @@ export default class Inbox extends View {
       setShared("inbox.active", id);
       if (n.rules) this.quick = { rules: [] };
       this.quickView = id;
+      // A view made empty (+ New view) goes straight to its rules, with the picker open.
+      if (!n.rules) {
+        this.draft = { id, name, rules: [] };
+        this.picking = { id: "add", field: "org" };
+        this.pickQuery = "";
+        this.pickInput.set_value("");
+        cx.spawn(async (cx) => { await cx.sleep(60); if (this.picking?.id === "add") this.pickInput.focus(); });
+      }
     }
     cx.notify();
   }
