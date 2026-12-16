@@ -7,7 +7,9 @@
 //   node ~/.config/herdr-app/scripts/create-task.mjs --repo <checkout> (--issue <n> | --text "<description>" | --task <id>)
 //        [--stage backlog|todo] [--folder <space folder>] [--space <herdr space id>] [--existing] [--dry-run]
 //
-//   --repo      a folder inside the code repository
+//   --repo      a folder inside the code repository. Without it (--folder and --text only) the task
+//               belongs to the folder: a space with no repository, such as a workspace's root. Started
+//               now, its session opens there, with no branch
 //   --task      start a task the board has in its backlog (looked up from --folder): its issue when it
 //               has one, else its title and what was written about it; the same task moves to todo
 //   --folder    the space the task belongs to, where .wade/tasks.json is looked up (default: --repo)
@@ -384,7 +386,7 @@ function spaceOf(folder) {
 
 // Start a backlog task where it is: its session in its folder, as the folder stands.
 function startInPlace(from, folder, how, background) {
-  const prompt = [from.title, from.detail].filter(Boolean).join("\n\n");
+  const prompt = from.detail?.startsWith(from.title) ? from.detail : [from.title, from.detail].filter(Boolean).join("\n\n");
   const session = sessionName(null, from.title, false);
   step("board", "Moving the task to To do…");
   // Claude's session is given its id here, so it holds the task before its first prompt.
@@ -425,7 +427,7 @@ function main() {
     emit({ issues: openIssues(worktrees(opts.repo)[0]?.path ?? opts.repo) });
     return 0;
   }
-  if (!opts.repo && !opts.task) fail("give --repo <checkout>");
+  if (!opts.repo && !opts.task && !(opts.folder && opts.text?.trim())) fail("give --repo <checkout>");
   // A backlog task starts as its issue when it has one, else as a description: its title and detail.
   let from = null;
   if (opts.task) {
@@ -450,11 +452,27 @@ function main() {
     return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
   }
   opts.repo ??= from?.run?.repo;
-  if (!opts.repo) fail("give --repo <checkout>");
+  if (!opts.repo && from) fail("give --repo <checkout>");
   const asIssue = from ? from.issue?.number : opts.issue;
   const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();
   if (!asIssue === !text) fail("give --issue <n>, --text \"<description>\" or --task <id>, one of them");
   if (!["backlog", "todo"].includes(opts.stage)) fail("--stage is backlog or todo");
+  // A folder with no repository: the task is the folder's, from its description.
+  if (!opts.repo) {
+    if (asIssue) fail("an issue needs --repo <checkout>");
+    step("name", "Naming the task…");
+    const title = nameWork({ text }).title.trim();
+    if (opts["dry-run"]) {
+      emit({ plan: { title, stage: opts.stage, branch: null, worktree: false, session: sessionName(null, title, false), firstPrompt: text, folder: opts.folder } });
+      return 0;
+    }
+    step("board", "Adding the task to the board…");
+    const id = /deferred (?:#\d+ )?as #?(\w+)/.exec(run(process.execPath, [BOARD, "defer", "--title", title, "--detail", text, "--session", BOARD_SESSION], { cwd: opts.folder }))?.[1];
+    if (!id) fail("board defer printed no task id");
+    if (opts.stage === "todo") return startInPlace({ id, title, detail: text }, opts.folder, how, opts.background);
+    emit({ done: { task: id, title, branch: null, path: null, space: null, warnings: [] } });
+    return 0;
+  }
   const number = asIssue ? Number(String(asIssue).replace(/^#/, "")) : null;
   if (asIssue && !Number.isInteger(number)) fail(`--issue ${asIssue} is not a number`);
   const now = opts.stage === "todo";

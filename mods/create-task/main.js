@@ -1,13 +1,16 @@
 // New task dialog: { space } from a space's anchor, { global: true } from the global board.
 // Keyboard first, one step at a time: Workspace, Space, Repo (only when the space has several),
 // then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
-// moves the pick up to the chips row, ⌫ on an empty field goes back a step. In the Issue step a
+// moves the pick up to the chips row; Ctrl+← goes back a step and Ctrl+→ on to the next with the
+// highlighted row. A workspace's own root is a space like the others. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
 // task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
-// palette (mod.open, no props), it starts where the focused space is, with nothing locked: ⌫ changes it.
+// palette (mod.open, no props), it starts where the focused space is, with nothing locked: Ctrl+← changes it.
+// A space with no git repository (a workspace's root folder) takes tasks from a description only: the
+// task belongs to the folder, and started now its session opens there, with no branch.
 // With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
@@ -71,12 +74,12 @@ function ranked(list, query, nameOf) {
     .map((r) => r.it);
 }
 
-// The spaces of a workspace a task can go to: on this computer, under its roots, not the root itself
-// and not a worktree's (a task's worktree comes from its repo).
+// The spaces of a workspace a task can go to: on this computer, under its roots or a root itself (the
+// space named as the workspace), and not a worktree's (a task's worktree comes from its repo).
 function spacesIn(ws) {
   const seen = new Set();
   return spaces()
-    .filter((s) => !s.machine && s.folder && ws.roots.some((r) => under(s.folder, r) && norm(s.folder) !== norm(r)) && !norm(s.folder).includes("/.worktrees/"))
+    .filter((s) => !s.machine && s.folder && ws.roots.some((r) => under(s.folder, r)) && !norm(s.folder).includes("/.worktrees/"))
     .filter((s) => (seen.has(norm(s.folder)) ? false : seen.add(norm(s.folder))))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -166,7 +169,7 @@ export default class CreateTask extends View {
     (this.step === "confirm" ? this.handle : this.input).focus();
   }
 
-  // Move to a step with an empty field; Repo picks the only repo by itself.
+  // Move to a step with an empty field; Repo picks the only repo by itself, and none when the space has none.
   go(step, cx) {
     this.step = step;
     this.text = "";
@@ -175,14 +178,14 @@ export default class CreateTask extends View {
     if (step === "repo") {
       const found = this.repos.get(norm(this.space.folder));
       if (found === undefined) this.loadRepos(this.space.folder, cx);
-      else if (found && found.length === 1) return this.pickRepo(found[0], cx);
+      else if (found && found.length <= 1) return this.pickRepo(found[0] ?? null, cx);
     }
-    if (step === "issue") this.loadIssues(this.repo.path, cx);
+    if (step === "issue" && this.repo) this.loadIssues(this.repo.path, cx);
     if (step === "confirm") cx.timer.after(0, () => this.focusMain());
     cx.notify();
   }
 
-  // The step ⌫ goes back to: the one before, past a Repo step that had one repo, never into a locked one.
+  // The step Ctrl+← goes back to: the one before, past a Repo step that had one repo, never into a locked one.
   backTo() {
     const steps = this.steps();
     for (let j = steps.indexOf(this.step) - 1; j >= 0; j--) {
@@ -211,8 +214,7 @@ export default class CreateTask extends View {
       const found = lines(r.stdout).find((e) => e.repos)?.repos ?? [];
       this.repos.set(norm(folder), found);
       if (this.step === "repo" && norm(this.space?.folder) === norm(folder)) {
-        if (found.length === 1) this.pickRepo(found[0], cx);
-        else if (!found.length) this.problem = "This space has no git repository.";
+        if (found.length <= 1) this.pickRepo(found[0] ?? null, cx);
       }
       cx.notify();
     });
@@ -253,7 +255,7 @@ export default class CreateTask extends View {
         id: `repo-${r.name}`, name: r.name, detail: r.path, pick: (cx) => this.pickRepo(r, cx),
       }));
     if (this.step === "confirm") return [{ id: "start-task", name: this.task.title, pick: (cx) => this.start(cx, { task: this.task.id }) }];
-    const issues = this.issues.get(norm(this.repo?.path)) ?? [];
+    const issues = this.repo ? this.issues.get(norm(this.repo.path)) ?? [] : [];
     const issueRow = (it) => ({
       id: `issue-${it.number}`, number: it.number, name: it.title,
       badge: it.worktree ? "worktree" : it.branch ? "branch" : "new",
@@ -261,7 +263,7 @@ export default class CreateTask extends View {
     });
     const trimmed = q.trim();
     if (!trimmed) return issues.slice(0, ROWS).map(issueRow);
-    if (isNumber(trimmed)) {
+    if (isNumber(trimmed) && this.repo) {
       const digits = trimmed.replace("#", "");
       return issues.filter((it) => String(it.number).startsWith(digits)).map(issueRow);
     }
@@ -307,6 +309,13 @@ export default class CreateTask extends View {
     else this.close();
   }
 
+  // Ctrl+→: on to the next step with the highlighted row. The last step has no next: ↵ creates there.
+  forward(cx) {
+    if (this.step === "issue" || this.step === "confirm") return;
+    const rows = this.rows();
+    rows[Math.min(this.at, rows.length - 1)]?.pick(cx);
+  }
+
   // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
   enter(cx) {
     if (this.phase === "ask") return this.start(cx, this.last, true);
@@ -316,15 +325,16 @@ export default class CreateTask extends View {
     const rows = this.rows();
     const row = rows[Math.min(this.at, rows.length - 1)];
     if (row) row.pick(cx);
-    else if (this.step === "issue" && isNumber(this.text)) { this.problem = `No open issue ${this.text.trim().replace(/^#?/, "#")} in ${this.repo.name}.`; cx.notify(); }
+    else if (this.step === "issue" && isNumber(this.text) && this.repo) { this.problem = `No open issue ${this.text.trim().replace(/^#?/, "#")} in ${this.repo.name}.`; cx.notify(); }
   }
 
   start(cx, what, existing = false) {
     if (this.phase === "running") return;
     this.last = what;
     const log = `${appHome()}/data/create-task/run-${Date.now()}.jsonl`;
-    const repoSpace = spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
-    const args = [SCRIPT(), "--repo", this.repo.path, "--folder", this.space.folder, "--stage", this.stage, "--log", log,
+    const repoSpace = this.repo && spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
+    // With no repository the task belongs to the folder, and starts there.
+    const args = [SCRIPT(), ...(this.repo ? ["--repo", this.repo.path] : ["--where", "space"]), "--folder", this.space.folder, "--stage", this.stage, "--log", log,
       ...(what.task ? ["--task", String(what.task)] : what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
       "--agent", this.agent.key, ...(this.agent.run ? ["--agent-run", JSON.stringify(this.agent.run)] : []),
       ...(repoSpace ? ["--space", repoSpace.id] : []),
@@ -388,8 +398,9 @@ export default class CreateTask extends View {
       const n = Math.min(this.rows().length, ROWS);
       this.at = n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0;
       cx.notify();
-    } else if (k === "tab" && !control && !alt && !this.task) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
-    else if (k === "backspace" && !shift && this.renderedText === "" && !this.agentOpen) this.back(cx);
+    } else if (control && !alt && !shift && k === "left") this.back(cx);
+    else if (control && !alt && !shift && k === "right") this.forward(cx);
+    else if (k === "tab" && !control && !alt && !this.task) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
     else done = false;
     if (done) cx.stop_propagation();
   }
@@ -481,8 +492,9 @@ export default class CreateTask extends View {
     const digits = Math.max(1, ...rows.filter((r) => r.number !== undefined).map((r) => String(r.number).length));
     const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
-    const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: "Issue number, words of its title, or what the task is about" }[this.step];
-    const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.", issue: this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
+    const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
+    const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.",
+      issue: !this.repo ? "This space has no git repository: describe the task." : this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
     const back = this.backTo();
     return v_flex().gap(12)
       .child(v_flex().gap(6)
@@ -501,7 +513,8 @@ export default class CreateTask extends View {
       .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .child("↑↓ choose")
         .child(this.step === "issue" ? "↵ create" : "↵ select")
-        .when(Boolean(back), (el) => el.child(`⌫ back to ${back}`))
+        .when(Boolean(back), (el) => el.child(`Ctrl+← back to ${back}`))
+        .when(this.step !== "issue", (el) => el.child("Ctrl+→ next"))
         .child("Esc close"));
   }
 
@@ -518,12 +531,13 @@ export default class CreateTask extends View {
         .text_size(12).text_color(t.muted).child(detail.length > 420 ? detail.slice(0, 420) + "…" : detail)))
       .child(div().text_size(12).text_color(t.muted).child(task.issue
         ? `Starts issue #${task.issue.number}: its branch in ${this.repo.name}, and ${this.agent.name} on it. The task moves to To do.`
+        : !this.repo ? `Opens ${this.agent.name} in ${this.space.name}, as the folder stands, with no branch. The task moves to To do.`
         : `Makes its branch and worktree in ${this.repo.name}, and opens ${this.agent.name} on it. The task moves to To do.`))
       .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
       .child(h_flex().gap(14).pt(10).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .child(div().flex_1())
         .child("Alt+A agent")
-        .when(Boolean(back), (el) => el.child(`⌫ back to ${back}`))
+        .when(Boolean(back), (el) => el.child(`Ctrl+← back to ${back}`))
         .child("Esc close")
         .child(h_flex().id("start-task").h(30).px(12).gap(8).items_center().rounded(7).border(1).border_color(t.accent).bg(t.selected)
           .text_size(12.5).font_medium().text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -555,7 +569,6 @@ export default class CreateTask extends View {
 
   render(cx) {
     const t = theme();
-    this.renderedText = this.text;
     const footer = { running: "Esc hides it; the work goes on", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
     const issue = this.what?.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === this.what.issue);
     const about = issue ? issue.title : this.what?.text ?? (this.what?.task ? this.task.title : null);
