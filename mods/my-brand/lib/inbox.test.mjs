@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters,
   move, describe, choices, toggleValue, flipRule, dropRule, pickValues, arrivals, news, groups, ago, ALL,
+  ciRun, pickRun, detailable, detailQuery, parseDetails, detailOf, stateLabel, target, why,
 } from "./inbox.js";
 
 const thread = (over = {}) => ({
@@ -21,6 +22,7 @@ test("a GitHub thread becomes an item with its number and web page", () => {
   assert.deepEqual(toItem(thread()), {
     id: "1", unread: true, reason: "mention", updatedAt: Date.parse("2026-12-14T13:48:47Z"), title: "Fix it",
     type: "PullRequest", repo: "acme/tool", org: "acme", number: "58", url: "https://github.com/acme/tool/pull/58",
+    commentUrl: null,
   });
   const issue = toItem(subject("Issue", "https://api.github.com/repos/acme/tool/issues/7"));
   assert.equal(issue.url, "https://github.com/acme/tool/issues/7");
@@ -201,4 +203,81 @@ test("a picker lists the field's values by count, plus the filter's own values t
   // The person's account and organizations are offered with no item of theirs.
   assert.deepEqual(pickValues(items, f, "org", ["me", "b", "gone"]), [["b", 2], ["a", 1], ["me", 0], ["gone", 0]]);
   assert.deepEqual(pickValues(items, f, "repo", []), []);
+});
+
+test("an item names the comment its notification is about, when GitHub does", () => {
+  const at = (latest) => toItem(thread({ subject: { title: "x", type: "PullRequest", url: "https://api.github.com/repos/acme/tool/pulls/58", latest_comment_url: latest } })).commentUrl;
+  assert.equal(at("https://api.github.com/repos/acme/tool/issues/comments/77"), "https://github.com/acme/tool/pull/58#issuecomment-77");
+  assert.equal(at("https://api.github.com/repos/acme/tool/pulls/comments/88"), "https://github.com/acme/tool/pull/58#discussion_r88");
+  // GitHub names the pull request itself when the news is no comment.
+  assert.equal(at("https://api.github.com/repos/acme/tool/pulls/58"), null);
+  assert.equal(at(null), null);
+});
+
+test("a check suite's title says its workflow, how the run ended and the branch", () => {
+  assert.deepEqual(ciRun("CI workflow run failed for main branch"), { workflow: "CI", outcome: "failed", branch: "main" });
+  assert.deepEqual(ciRun(".github/workflows/sync.yml workflow run cancelled for feat/for-x branch"), { workflow: ".github/workflows/sync.yml", outcome: "cancelled", branch: "feat/for-x" });
+  assert.equal(ciRun("Fix it"), null);
+  assert.equal(stateLabel({ type: "CheckSuite", title: "CI workflow run failed for main branch" }, null), "failed");
+});
+
+test("the run of a check suite is its workflow's, closest in time", () => {
+  const runs = [
+    { name: "CI", path: ".github/workflows/ci.yml", updated_at: "2026-12-14T10:00:00Z", html_url: "old" },
+    { name: "Deploy", path: ".github/workflows/deploy.yml", updated_at: "2026-12-14T13:48:40Z", html_url: "other" },
+    { name: "CI", path: ".github/workflows/ci.yml", updated_at: "2026-12-14T13:48:30Z", html_url: "it" },
+  ];
+  const when = Date.parse("2026-12-14T13:48:47Z");
+  assert.equal(pickRun(runs, { workflow: "CI" }, when).html_url, "it");
+  assert.equal(pickRun(runs, { workflow: ".github/workflows/deploy.yml" }, when).html_url, "other");
+  assert.equal(pickRun(runs, { workflow: "Lint" }, when), null);
+  assert.equal(pickRun(undefined, { workflow: "CI" }, when), null);
+});
+
+test("pull requests and issues get a detail from one query", () => {
+  const pr = toItem(thread()), issue = toItem(thread({ id: "2", subject: { title: "x", type: "Issue", url: "https://api.github.com/repos/acme/tool/issues/7" } }));
+  const checks = toItem(thread({ id: "3", subject: { title: "x", type: "CheckSuite", url: null } }));
+  assert.deepEqual([pr, issue, checks].map(detailable), [true, true, false]);
+  const query = detailQuery([pr, issue]);
+  assert.ok(query.includes('a0:repository(owner:"acme",name:"tool"){item:issueOrPullRequest(number:58)'));
+  assert.ok(query.includes("a1:repository") && query.includes("issueOrPullRequest(number:7)"));
+  const details = parseDetails([pr, issue, checks], {
+    a0: { item: {
+      __typename: "PullRequest", prState: "MERGED", isDraft: false, reviewDecision: "CHANGES_REQUESTED", author: { login: "ana" },
+      comments: { nodes: [{ url: "c", createdAt: "2026-12-14T10:00:00Z", author: { login: "bob" } }] },
+      reviews: { nodes: [{ url: "r", submittedAt: "2026-12-14T13:48:30Z", state: "APPROVED", author: null }] },
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] },
+    } },
+    a1: { item: { __typename: "Issue", issueState: "CLOSED", stateReason: "NOT_PLANNED", author: { login: "eve" }, comments: { nodes: [] } } },
+    a2: null,
+  });
+  assert.deepEqual(details["1"], {
+    at: pr.updatedAt, kind: "pr", state: "merged", author: "ana", checks: "failure", review: "changes requested",
+    last: { who: "ghost", what: "approved", at: Date.parse("2026-12-14T13:48:30Z"), url: "r" },
+  });
+  assert.deepEqual(details["2"], { at: issue.updatedAt, kind: "issue", state: "not planned", author: "eve", checks: null, review: null, last: null });
+  // Nothing from GitHub: remembered as read, with no detail.
+  assert.deepEqual(details["3"], { at: checks.updatedAt });
+  assert.equal(detailOf(details, pr).state, "merged");
+  assert.equal(detailOf(details, checks), null);
+  // A detail read before the item changed no longer counts.
+  assert.equal(detailOf(details, { ...pr, updatedAt: pr.updatedAt + 1 }), null);
+  assert.equal(stateLabel(pr, details["1"]), "merged");
+  assert.equal(stateLabel(pr, null), null);
+  const draft = parseDetails([pr], { a0: { item: { __typename: "PullRequest", prState: "OPEN", isDraft: true, author: null } } })["1"];
+  assert.equal(draft.state, "draft");
+  assert.equal(draft.author, "ghost");
+});
+
+test("Open in browser goes to the comment, else to a review just made, else to the page", () => {
+  const it = { url: "page", commentUrl: null, updatedAt: 1_000_000 };
+  assert.equal(target({ ...it, commentUrl: "comment" }, { last: { url: "last", at: 1_000_000 } }), "comment");
+  assert.equal(target(it, { last: { url: "last", at: 1_000_000 - 30_000 } }), "last");
+  assert.equal(target(it, { last: { url: "last", at: 1_000_000 - 3_600_000 } }), "page");
+  assert.equal(target(it, null), "page");
+});
+
+test("a reason says why the notification came", () => {
+  assert.equal(why("review_requested"), "Your review was requested");
+  assert.equal(why("some_new_reason"), "some new reason");
 });

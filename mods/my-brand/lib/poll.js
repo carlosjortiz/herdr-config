@@ -5,7 +5,7 @@
 // work-stack child (the Inbox view) only starts once shown; the view only reads what it writes, and
 // writes "inbox.refresh" to ask for a poll now.
 import { exec, shared, setShared, notify, checking, layout, settings, openOverlay, closeOverlay } from "herdr";
-import { toItem, parseResponse, nextLink, visible, news } from "./inbox.js";
+import { toItem, parseResponse, nextLink, visible, news, detailable, detailQuery, parseDetails } from "./inbox.js";
 
 const FIRST = "notifications?per_page=50";
 const PAGES = 10;
@@ -112,6 +112,37 @@ async function owners(memo) {
   } catch {}
 }
 
+// What GitHub says of each item's pull request or issue (shared "inbox.details"), which a notification
+// doesn't: one GraphQL query per DETAILS_AT items, only for those not read yet as they are now. A query
+// that fails whole waits DETAILS_RETRY before the next try; one item GitHub refuses leaves the rest.
+const DETAILS_AT = 25;
+const DETAILS_RETRY = 10 * 60_000;
+
+async function details(memo) {
+  const have = shared("inbox.details") ?? {};
+  const kept = Object.fromEntries(memo.items.filter((it) => have[it.id]?.at === it.updatedAt).map((it) => [it.id, have[it.id]]));
+  const todo = memo.items.filter((it) => detailable(it) && !kept[it.id]);
+  const dropped = Object.keys(have).length - Object.keys(kept).length;
+  if (!todo.length || Date.now() - (memo.detailsFailedAt ?? 0) < DETAILS_RETRY) {
+    if (dropped) setShared("inbox.details", kept);
+    return;
+  }
+  for (let i = 0; i < todo.length; i += DETAILS_AT) {
+    const some = todo.slice(i, i + DETAILS_AT);
+    try {
+      // gh exits 1 when any item failed, with the others' data still on stdout.
+      const r = await exec("gh", ["api", "graphql", "-f", `query=${detailQuery(some)}`], { timeout: 30000 });
+      const data = JSON.parse(r.stdout).data;
+      if (!data) throw new Error("no data");
+      Object.assign(kept, parseDetails(some, data));
+    } catch {
+      memo.detailsFailedAt = Date.now();
+      break;
+    }
+  }
+  setShared("inbox.details", kept);
+}
+
 export function startInbox(cx) {
   if (checking()) return;
   const me = {};
@@ -133,6 +164,8 @@ export function startInbox(cx) {
         const { toasts, seen } = news(shared("inbox.seen"), visible(memo.items, shared("inbox.read")));
         announce(toasts);
         setShared("inbox.seen", seen);
+        await details(memo);
+        if (loop.owner !== me) return;
       }
       // In one-second steps, so a newer "inbox.refresh" starts the next poll at once.
       const due = started + memo.interval * 1000;

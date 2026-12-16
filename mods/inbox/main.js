@@ -3,6 +3,7 @@
 // keep, which GitHub's own can't; the list groups by day. my-brand's poller (poll.js) fills shared
 // "inbox.state"; this view owns the filters, the active one (All each time it opens; the bell's badge
 // and the alerts count everything, whatever the views hide), and what was read here ("inbox.read").
+// A click on a row shows its details ("inbox.details", also the poller's) with Open in browser.
 // Esc, or focusing any pane, brings the work area back.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
@@ -20,25 +21,19 @@ const FIELD_NAME = { org: "Organization", repo: "Repo", reason: "Reason", type: 
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
 // What a row's colors say. Its icon: what changed, one color per type, fixed and saturated like the
-// graph's lanes (the theme's terminal colors are too pale to tell eight apart). Its pill: why it came,
-// by group, as the pill's body, with the type's color for the reason on it; each type's color reads at
-// 4.5:1 or more on each body. The bodies are quiet on purpose, so the type's color is what stands out.
+// graph's lanes (the theme's terminal colors are too pale to tell eight apart). Its pills are all the
+// same gray: the state (merged, failed…) in gray too, and why it came in the theme's accent, one color
+// for every reason.
 const TYPE_ICON = {
   PullRequest: ["pr", "#4cc38a"], Issue: ["issue", "#22b8d8"], CheckSuite: ["checks", "#f2bf3b"], WorkflowRun: ["checks", "#f2bf3b"],
   Commit: ["commit", "#9789f7"], Release: ["tag", "#c3e04b"], Discussion: ["discussion", "#e571ab"],
   RepositoryVulnerabilityAlert: ["shield", "#eb7478"], RepositoryDependabotAlertsThread: ["shield", "#eb7478"], RepositoryAdvisory: ["shield", "#eb7478"],
   RepositoryInvitation: ["mail", "#b57ef3"],
 };
-// [fill, border, the reason's color when the type has none of its own]
-const GROUP = {
-  asks: ["#113434", "#306161", "#99c8c8"],   // something is wanted from the person
-  mine: ["#202f3f", "#445a72", "#aac0d8"],   // their own, or what they took part in
-  follows: ["#2a2d33", "#4a4f58", "#aab0b9"], // only watched
-};
-const REASON_GROUP = {
-  review_requested: "asks", approval_requested: "asks", assign: "asks", mention: "asks", team_mention: "asks", security_alert: "asks", invitation: "asks",
-  author: "mine", comment: "mine", state_change: "mine", ci_activity: "mine", manual: "mine",
-};
+// A pill's fill, border and gray text.
+const PILL = ["#2a2d33", "#4a4f58", "#aab0b9"];
+// A pull request's checks as its detail says them.
+const CHECKS = { success: "passing", failure: "failing", error: "failing", pending: "running", expected: "running" };
 // The row menu's filter items, by group: [command, field, op, label].
 const ROW_RULES = [
   [["only-org", "org", "only", (it) => `Only ${it.org}`], ["hide-org", "org", "not", (it) => `Hide ${it.org}`], ["hide-repo", "repo", "not", (it) => `Hide ${it.repo}`]],
@@ -98,6 +93,9 @@ export default class Inbox extends View {
     this.selected = new Set();
     this.anchor = null;
     this.order = [];
+    // The row showing its details, and the workflow run found for a check suite's row ({ id: { url } }).
+    this.open = null;
+    this.runs = {};
     // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
     this.naming = null;
     // What the last right-click was on.
@@ -149,7 +147,60 @@ export default class Inbox extends View {
     const filters = lib.inbox.parseFilters(shared("inbox.filters"));
     const active = filters.find((f) => f.id === shared("inbox.active")) ?? lib.inbox.ALL;
     const items = lib.inbox.visible(state?.items ?? [], shared("inbox.read"));
-    return { state, filters, active, items, base: items.filter((it) => lib.inbox.matches(active, it)) };
+    return { state, filters, active, items, base: items.filter((it) => lib.inbox.matches(active, it)), details: shared("inbox.details") };
+  }
+
+  // A click on a row shows its details under it, or hides them. A check suite's row then looks for its
+  // workflow run among the branch's, which GitHub's notification doesn't name.
+  toggle(it, cx) {
+    this.open = this.open === it.id ? null : it.id;
+    cx.notify();
+    const ci = it.type === "CheckSuite" && lib.inbox.ciRun(it.title);
+    if (!this.open || !ci || this.runs[it.id]) return;
+    this.runs[it.id] = {};
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("gh", ["api", `repos/${it.repo}/actions/runs?branch=${encodeURIComponent(ci.branch)}&per_page=50`], { timeout: 30000 });
+        const run = lib.inbox.pickRun(JSON.parse(r.stdout).workflow_runs, ci, it.updatedAt);
+        if (run?.html_url) this.runs[it.id] = { url: run.html_url };
+      } catch {}
+      cx.notify();
+    });
+  }
+
+  // Open in browser: at the comment or the workflow run the notification is about when known, and read.
+  openItem(it, detail, cx) {
+    cx.open_url(this.runs[it.id]?.url ?? lib.inbox.target(it, detail));
+    this.markRead([it], cx);
+  }
+
+  // Under an open row: what it is and how it stands, the last thing done on it, why it came, and what
+  // to do with it.
+  details(t, d, it, detail, now) {
+    const ci = it.type === "CheckSuite" ? lib.inbox.ciRun(it.title) : null;
+    const last = detail?.last;
+    const lines = [
+      detail && [detail.kind === "pr" ? "Pull request" : "Issue", `${detail.state} · opened by @${detail.author}`],
+      detail?.checks && ["Checks", CHECKS[detail.checks] ?? detail.checks],
+      detail?.review && ["Review", detail.review],
+      last && ["Last", `@${last.who} ${last.what} · ${lib.inbox.ago(last.at, now)}`],
+      ci && ["Workflow", ci.workflow],
+      ci && ["Branch", ci.branch],
+      ci && ["Result", ci.outcome],
+      !detail && lib.inbox.detailable(it) && !d.details?.[it.id] && ["State", "Reading it from GitHub…"],
+      ["Why", lib.inbox.why(it.reason)],
+    ].filter(Boolean);
+    const button = (id, label, main, action) => h_flex().id(id).flex_none().h(28).px(10).items_center().rounded(7).text_size(12.5).cursor_pointer()
+      .when(main, (el) => el.bg(t.accent).text_color(t.accent_foreground).hover((s) => s.opacity(0.9)))
+      .when(!main, (el) => el.border(1).border_color(t.border).bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
+    return v_flex().id(`inbox-details-${it.id}`).pl(72).pr(16).pb(12).gap(4)
+      .children(lines.map(([name, value]) => h_flex().gap(10).items_start().text_size(12.5)
+        .child(div().w(84).flex_none().text_color(t.dim).child(name))
+        .child(div().flex_1().min_w(0).text_color(t.foreground).child(value))))
+      .child(h_flex().pt(8).gap(8)
+        .child(button(`inbox-open-${it.id}`, "Open in browser", true, (cx) => this.openItem(it, detail, cx)))
+        .child(button(`inbox-details-read-${it.id}`, "Mark as read", false, (cx) => this.markRead([it], cx))));
   }
 
   command(c, cx) {
@@ -517,29 +568,27 @@ export default class Inbox extends View {
         .on_click((_e, cx) => this.startNaming({}, "New view", cx)).child("+ New view"));
   }
 
-  // A row of a day's card: a line above all but the first, the last rounded as the card's corners.
-  row(t, it, now, first, last) {
+  // A row of a day's card: a line above all but the first, the last rounded as the card's corners. A
+  // click shows its details under it.
+  row(t, d, it, now, first, last) {
     const [icon, color] = TYPE_ICON[it.type] ?? ["bell", null];
-    const [fill, edge, plain] = GROUP[REASON_GROUP[it.reason] ?? "follows"];
+    const [fill, edge, gray] = PILL;
+    const detail = lib.inbox.detailOf(d.details, it);
+    const state = lib.inbox.stateLabel(it, detail);
     const busy = this.busy.has(it.id);
     const on = this.selected.has(it.id);
+    const open = this.open === it.id;
     // While a row is picked, a checkbox in every dot's place; otherwise one shows on hover, and a click
     // on it picks this row.
     const slot = this.selecting ? this.checkbox(t, `inbox-pick-${it.id}`, on)
       : this.hovered === it.id && !busy ? this.checkbox(t, `inbox-pick-${it.id}`, false).on_click((_e, cx) => { cx.stop_propagation(); this.pick(it.id, false, cx); })
       : div().size(7).flex_none().rounded(4).bg(t.accent);
-    return h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center()
-      .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
-      .cursor_pointer().when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).when(busy, (el) => el.opacity(0.5))
-      .on_hover((on, cx) => {
-        if (on) this.hovered = it.id;
-        else if (this.hovered === it.id) this.hovered = null;
-        cx.notify();
-      })
+    const pill = (text, tone) => div().flex_none().px(8).py(1).rounded(10).bg(fill).border(1).border_color(edge).text_size(11).font_medium().text_color(tone).child(text);
+    const line = h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center()
+      .cursor_pointer().hover((s) => s.bg(t.hover)).when(last && !open, (el) => el.rounded_b(9))
       .on_click((e, cx) => {
         if (this.selecting) return this.pick(it.id, e?.modifiers?.shift, cx);
-        cx.open_url(it.url);
-        this.markRead([it], cx);
+        this.toggle(it, cx);
       })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.rowMenu(it); })
       .child(div().size(16).flex_none().flex().items_center().justify_center().child(slot))
@@ -547,7 +596,8 @@ export default class Inbox extends View {
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
         .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, lib.inbox.ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
-      .child(div().flex_none().px(8).py(1).rounded(10).bg(fill).border(1).border_color(edge).text_size(11).font_medium().text_color(color ?? plain).child(lib.inbox.reasonLabel(it.reason)))
+      .when(Boolean(state), (el) => el.child(pill(state, gray)))
+      .child(pill(lib.inbox.reasonLabel(it.reason), t.accent))
       .child(this.hovered === it.id && !busy
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
           .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
@@ -556,6 +606,16 @@ export default class Inbox extends View {
           .on_click((_e, cx) => { cx.stop_propagation(); this.markRead([it], cx); })
           .child(svg("mods/inbox/check.svg").size(14).text_color(this.hoveredCheck === it.id ? t.accent : t.dim))
         : div().size(28).flex_none());
+    return v_flex().id(`inbox-item-${it.id}`).flex_none()
+      .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
+      .when(on, (el) => el.bg(t.selected)).when(busy, (el) => el.opacity(0.5))
+      .on_hover((on, cx) => {
+        if (on) this.hovered = it.id;
+        else if (this.hovered === it.id) this.hovered = null;
+        cx.notify();
+      })
+      .child(line)
+      .when(open, (el) => el.child(this.details(t, d, it, detail, now)));
   }
 
   list(t, d, passing, shown) {
@@ -579,7 +639,7 @@ export default class Inbox extends View {
           .child(div().flex_1())
           .child(div().id(`inbox-day-read-${g.name}`).text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
             .on_click((_e, cx) => this.markRead(g.items, cx, true)).child("Mark read")))
-        .children(g.items.map((it, i) => this.row(t, it, now, i === 0, i === g.items.length - 1)))));
+        .children(g.items.map((it, i) => this.row(t, d, it, now, i === 0, i === g.items.length - 1)))));
   }
 
   render(cx) {
@@ -621,7 +681,7 @@ export default class Inbox extends View {
           .child(this.list(t, d, passing, shown))))
       .child(h_flex().flex_none().pt(12).gap(20).items_center().flex_wrap().border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim)
         .child(hint("Esc", this.draft ? "cancel editing" : this.selecting ? "clear the selection" : "back to work"))
-        .child(hint("Click", this.selecting ? "select" : "open in the browser"))
+        .child(hint("Click", this.selecting ? "select" : "show its details"))
         .when(this.selecting, (el) => el.child(hint("Shift-click", "select a range")))
         .child(hint("Right-click", "filter by it")));
   }

@@ -1,7 +1,11 @@
 // The inbox's core, with no Herdr in it: GitHub's notification threads as items, `gh api -i` answers,
 // saved filters, and what is new since the last look.
 //
-// An item: { id, unread, reason, updatedAt, title, type, repo: "owner/name", org, number, url }.
+// An item: { id, unread, reason, updatedAt, title, type, repo: "owner/name", org, number, url, commentUrl }.
+// `commentUrl` is the comment the notification is about, when GitHub names one.
+// A detail (shared "inbox.details", by item id): what GitHub says of a pull request or issue now,
+// { at, kind: "pr" | "issue", state, author, checks, review, last: { who, what, at, url } }, `at` being
+// the item's updatedAt it was read for; { at } alone when GitHub gave nothing.
 // A filter: { id, name, rules: [{ field, op: "only" | "not", values }] }. An item passes when every
 // rule lets it: "only" lists the values that may pass, "not" the values that may not.
 
@@ -28,8 +32,96 @@ export function toItem(thread) {
     org: repo.owner.login,
     number: api && api[2] !== "commits" ? api[3] : null,
     url,
+    commentUrl: api ? commentUrl(url, thread.subject?.latest_comment_url) : null,
   };
 }
+
+// The web address of a comment from its API one: a conversation comment or a review's line comment.
+function commentUrl(page, api) {
+  const m = /\/(issues|pulls)\/comments\/(\d+)$/.exec(api ?? "");
+  return m ? `${page}#${m[1] === "issues" ? "issuecomment-" : "discussion_r"}${m[2]}` : null;
+}
+
+// A check suite's title says how its run ended: "CI workflow run failed for main branch".
+export function ciRun(title) {
+  const m = /^(.+) workflow run (.+) for (.+) branch$/.exec(title ?? "");
+  return m ? { workflow: m[1], outcome: m[2], branch: m[3] } : null;
+}
+
+// The workflow run a check suite's notification is about, among the branch's runs (the Actions API's
+// `workflow_runs`): the workflow's by name or file, the one that changed closest to the notification.
+export function pickRun(runs, ci, updatedAt) {
+  const mine = (runs ?? []).filter((r) => r.name === ci.workflow || r.path === ci.workflow);
+  const far = (r) => Math.abs(Date.parse(r.updated_at) - updatedAt);
+  return mine.sort((a, b) => far(a) - far(b))[0] ?? null;
+}
+
+const DETAILED = { PullRequest: true, Issue: true };
+export const detailable = (it) => Boolean(DETAILED[it.type] && it.number);
+
+// One GraphQL query for the items' pull requests and issues, one alias per item (a0, a1, …).
+export function detailQuery(items) {
+  const last = "comments(last:1){nodes{url createdAt author{login}}}";
+  const one = (it, i) => {
+    const [owner, name] = it.repo.split("/");
+    return `a${i}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){item:issueOrPullRequest(number:${Number(it.number)}){__typename `
+      + `...on PullRequest{prState:state isDraft reviewDecision author{login} ${last} reviews(last:1){nodes{url submittedAt state author{login}}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}} `
+      + `...on Issue{issueState:state stateReason author{login} ${last}}}}`;
+  };
+  return `query{${items.map(one).join(" ")}}`;
+}
+
+const REVIEWED = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", COMMENTED: "reviewed", DISMISSED: "had the review dismissed" };
+
+// The query's `data` as details by item id; an item GitHub gave nothing for gets { at } alone.
+export function parseDetails(items, data) {
+  const out = {};
+  items.forEach((it, i) => {
+    const node = data?.[`a${i}`]?.item;
+    out[it.id] = { at: it.updatedAt };
+    if (!node) return;
+    const pr = node.__typename === "PullRequest";
+    const comment = node.comments?.nodes?.[0], review = node.reviews?.nodes?.[0];
+    const events = [
+      comment && { who: comment.author?.login ?? "ghost", what: "commented", at: Date.parse(comment.createdAt), url: comment.url },
+      review && REVIEWED[review.state] && { who: review.author?.login ?? "ghost", what: REVIEWED[review.state], at: Date.parse(review.submittedAt), url: review.url },
+    ].filter(Boolean).sort((a, b) => b.at - a.at);
+    Object.assign(out[it.id], {
+      kind: pr ? "pr" : "issue",
+      state: pr ? (node.prState === "OPEN" && node.isDraft ? "draft" : node.prState.toLowerCase())
+        : node.issueState === "CLOSED" && node.stateReason === "NOT_PLANNED" ? "not planned" : node.issueState.toLowerCase(),
+      author: node.author?.login ?? "ghost",
+      checks: node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state?.toLowerCase() ?? null,
+      review: node.reviewDecision?.toLowerCase().replace(/_/g, " ") ?? null,
+      last: events[0] ?? null,
+    });
+  });
+  return out;
+}
+
+// A detail only counts for the item as it was when read.
+export const detailOf = (details, it) => (details?.[it.id]?.at === it.updatedAt && details[it.id].kind ? details[it.id] : null);
+
+// A row's state, as its pill says it: how a check suite's run ended, or the pull request's or issue's.
+export function stateLabel(it, detail) {
+  return it.type === "CheckSuite" ? ciRun(it.title)?.outcome ?? null : detail?.state ?? null;
+}
+
+// Where Open in browser goes: the comment GitHub names; else the last comment or review when that is
+// what the notification is about (made within a minute of it); else the page.
+export function target(it, detail) {
+  const last = detail?.last;
+  return it.commentUrl ?? (last?.url && Math.abs(last.at - it.updatedAt) <= 60_000 ? last.url : null) ?? it.url;
+}
+
+const WHY = {
+  author: "You opened it", comment: "You commented on it", mention: "You were mentioned", team_mention: "Your team was mentioned",
+  review_requested: "Your review was requested", assign: "You were assigned", state_change: "You changed its state",
+  subscribed: "You watch the repository", manual: "You subscribed to it", ci_activity: "A workflow run you triggered ended",
+  security_alert: "A security alert of the repository", invitation: "You accepted an invitation to the repository",
+  approval_requested: "A deployment waits for your approval",
+};
+export const why = (reason) => WHY[reason] ?? reasonLabel(reason);
 
 // `gh api -i` prints the status line, the headers, a blank line, then the body (CRLF or LF).
 export function parseResponse(stdout) {
