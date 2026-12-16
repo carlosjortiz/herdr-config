@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, InputState, Input, Scrollbar, Popover } from "gpui-base";
-import { agents, appHome, spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
+import { agents, appHome, spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, props, shared, setShared, openOverlay } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -154,6 +154,9 @@ async function repoTotals(root, on) {
 
 // Finds the repositories the picker offers: see repos.mjs.
 const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
+// Asks Claude for the commit message of the picks, which it reads from PICKS (message.mjs).
+const MESSAGE = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/message.mjs";
+const PICKS = appHome().replace(/[\\/]+$/, "") + "/data/my-changes/message-picks.json";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
@@ -421,7 +424,8 @@ export default class Changes extends View {
     const picks = lib.hunks.picksOf(root);
     const paths = this.files.filter((f) => picks[f.path] === true).map((f) => f.path);
     const parts = this.files.filter((f) => lib.hunks.pickState(picks[f.path]) === "some").map((f) => [f.path, picks[f.path]]);
-    this.busy = true; this.note = null;
+    // `busy` holds the panel during any git action; only this one says "Committing…" on the button.
+    this.busy = true; this.committing = true; this.note = null;
     cx.spawn(async (cx) => {
       const git = async (args) => {
         const r = await exec("git", ["--literal-pathspecs", ...args], { cwd: root, on });
@@ -444,7 +448,40 @@ export default class Changes extends View {
         await git(["commit", ...(amend ? ["--amend"] : []), "-m", message]);
         if (this.current(context)) { this.message = ""; this.input.set_value(""); this.amend = false; lib.hunks.setPicks(root, {}); }
       } catch (e) { if (this.current(context)) this.note = `${amend ? "Amend" : "Commit"} failed: ${e.message ?? e}`; }
-      finally { this.busy = false; this.refresh(cx, true); cx.notify(); }
+      finally { this.busy = false; this.committing = false; this.refresh(cx, true); cx.notify(); }
+    });
+    cx.notify();
+  }
+
+  // Claude can write the message while there are changes, on this machine (it reads the repository here).
+  canGenerate() {
+    return Boolean(this.root && !this.on && this.files.length > 0 && !this.generating && !this.busy && !this.syncing && !this.loading);
+  }
+
+  // Asks Claude for the message of what Commit would take (the ticked files and picked hunks, or every
+  // change), written as the workspace's commit skill says, and puts it in the box. Nothing is committed.
+  generate(cx) {
+    if (!this.canGenerate() || this.context?.key !== key()) return;
+    const root = this.root, context = this.context, { cwd } = location();
+    const picks = lib.hunks.picksOf(root);
+    const paths = this.files.filter((f) => picks[f.path] === true).map((f) => f.path);
+    const parts = this.files.filter((f) => lib.hunks.pickState(picks[f.path]) === "some").map((f) => [f.path, picks[f.path]]);
+    this.generating = true; this.note = null;
+    cx.spawn(async (cx) => {
+      try {
+        const patches = [];
+        for (const [path, keys] of parts) {
+          const { head, hunks } = await lib.hunks.fileDiff({ root, on: null, path });
+          const picked = hunks.filter((h) => keys.includes(h.key));
+          if (picked.length) patches.push([...head, ...picked.flatMap((h) => [h.header, ...h.lines])].join("\n") + "\n");
+        }
+        await writeTextFile(PICKS, JSON.stringify({ paths, patches }), await readTextFile(PICKS));
+        const r = await exec("node", [MESSAGE, cwd || root, root, PICKS], { timeout: 180000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().slice(0, 300));
+        const { message } = JSON.parse(r.stdout);
+        if (this.current(context)) { this.message = message; this.input.set_value(message); }
+      } catch (e) { if (this.current(context)) this.note = `Generate failed: ${e.message ?? e}`; }
+      finally { this.generating = false; cx.notify(); }
     });
     cx.notify();
   }
@@ -700,7 +737,7 @@ export default class Changes extends View {
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = theme(), add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
-    const enabled = this.canCommit(), canAmend = this.canAmend(), amend = this.amend && canAmend;
+    const enabled = this.canCommit(), canAmend = this.canAmend(), amend = this.amend && canAmend, canGenerate = this.canGenerate();
     const bare = props()?.bare === true;
     const picks = lib.hunks.picksOf(this.root), state = (paths) => {
       const whole = paths.filter((path) => picks[path] === true).length;
@@ -783,9 +820,16 @@ export default class Changes extends View {
             .child(this.checkbox("amend-box", amend, (cx) => this.toggleAmend(cx), t))
             .child(div().text_size(12).text_color(canAmend ? t.muted : t.dim).child("Amend")))
           .child(div().flex_1())
+          // Claude writes the message of what Commit would take; it lands in the box above.
+          .child(h_flex().id("generate").h(28).px(8).gap(5).flex_none().items_center().rounded(7).border_1().border_color(t.border).text_size(12)
+            .text_color(canGenerate ? t.muted : t.dim).tooltip("Write the commit message with Claude")
+            .when(canGenerate, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
+            .on_click((_e, cx) => this.generate(cx))
+            .child(svg("mods/my-changes/icons/sparkles.svg").size(13).flex_none())
+            .when(Boolean(this.generating), (e) => e.child("Generating…")))
           .child(div().id("commit").h(28).px(12).flex().items_center().rounded(7).bg(enabled ? t.solid : t.background).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
             .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
-            .child(this.busy ? (amend ? "Amending…" : "Committing…") : amend ? "Amend" : this.files.length && !ticked ? "Commit all" : "Commit")))))
+            .child(this.committing ? (amend ? "Amending…" : "Committing…") : amend ? "Amend" : this.files.length && !ticked ? "Commit all" : "Commit")))))
       // The commits made on this branch during the session you look at, one under the other.
       .child(card(4)
         .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()

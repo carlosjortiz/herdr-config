@@ -1,5 +1,5 @@
 // my-changes: the panel loads a repository with a modified and a new file, then the person discards
-// the modified one. Metrics: how long until the files show, and until the discarded one leaves.
+// the modified one and asks Claude for the commit message. Metrics: how long until the files show, and until the discarded one leaves.
 import { agent, fixture, ok, pane, program, space, tab } from "./lib.mjs";
 
 const ROOT = "D:/repo";
@@ -43,6 +43,7 @@ export default {
   readTextFile: (a) => (a.path.endsWith("b.txt") ? "one\ntwo\n" : null),
   exec(a) {
     if (a.command === "git") return git(a.args);
+    if (a.command === "node" && a.args[0].endsWith("message.mjs")) return ok({ message: "feat: generated message" });
     if (a.command === "node" && a.args[0].endsWith("repos.mjs")) return ok({ current: ROOT, repos: [{ path: ROOT, name: "repo" }] });
     if (a.command === "node" && a.args[1] === "view") {
       const sessions = VIEW.sessions.map((x) => ({ ...x }));
@@ -60,8 +61,13 @@ export default {
     sim.state.shared = { ...sim.state.shared };
     await sim.click("change-src/a.txt", "on_hover", true);
     await sim.click("discard-src/a.txt");
+    if (sim.text().includes("Committing")) throw new Error("a discard reads as Committing…");
     sim.metric("ms until the discarded file leaves", await sim.until((text) => !text.includes("a.txt")));
     await sim.advance(3000);
     sim.snapshot("after discard");
+    await sim.click("generate");
+    if (!sim.text().includes("Generating")) throw new Error("no Generating… while Claude writes");
+    sim.metric("ms until the generated message shows", await sim.until((text) => !text.includes("Generating")));
+    sim.snapshot("after generate");
   },
 };
