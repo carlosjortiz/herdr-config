@@ -37,5 +37,18 @@ export default {
     sim.snapshot("scheduled");
     const shown = JSON.stringify(sim.result());
     if (!shown.includes("Change schedule") || !shown.includes("daily · opus · in the space")) sim.errors.push("check failed: a scheduled task says when and how it starts");
+    // Delete asks once; Keep it goes back with nothing done; a second yes deletes it on the board and closes.
+    const deletes = () => sim.trace.filter((e) => e.kind === "exec" && e.args.includes("delete"));
+    const closed = sim.trace.filter((e) => e.kind === "closeOverlay").length;
+    await sim.mount(View, { task: later, agent: null, overlay: "ov5" });
+    await sim.click("td-delete");
+    sim.snapshot("asking");
+    await sim.click("td-keep");
+    if (deletes().length) sim.errors.push("check failed: asking deletes nothing");
+    await sim.click("td-delete");
+    await sim.click("td-delete-now");
+    await sim.advance(100);
+    if (deletes().length !== 1 || !deletes()[0].args.includes("1289") || !deletes()[0].args.includes("--any")) sim.errors.push("check failed: Delete deletes the task, wherever it belongs");
+    if (sim.trace.filter((e) => e.kind === "closeOverlay").length !== closed + 1) sim.errors.push("check failed: and closes the dialog");
   },
 };

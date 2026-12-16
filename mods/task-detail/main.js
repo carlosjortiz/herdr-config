@@ -1,10 +1,13 @@
 // A task of the anchor's board, read in a dialog: its stage, id and title, its issue and pull request,
 // why it is paused, what was written about it, where it came from, and a way to the agent working on
 // it; a backlog task can start from here (the create-task dialog), or be scheduled to start by itself
-// (the task-schedule dialog). Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
+// (the task-schedule dialog). Delete takes the task off the board for good, after asking once. Opened by space-anchor with props { task (as `board agents` gives it), agent: { name, terminal } | null }.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { props, closeOverlay, openOverlay, theme, run, home } from "herdr";
+import { props, closeOverlay, openOverlay, theme, run, home, exec, notify } from "herdr";
+
+const BOARD = "D:/personal/agent-plugins/board/board.mjs";
+const BOARD_SESSION = "herdr-task-detail";
 
 // Each stage's title and the theme color of its icon, as the anchor draws them.
 const STAGES = {
@@ -30,6 +33,29 @@ export default class TaskDetail extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.asking = false; // Delete was pressed: the buttons ask whether to go on
+    this.problem = "";
+  }
+
+  remove(task, close, cx) {
+    if (this.busy) return;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("node", [BOARD, "delete", String(task.id), "--any", "--session", BOARD_SESSION], { timeout: 20000 });
+      } catch (error) {
+        r = { code: 1, stderr: String(error) };
+      }
+      this.busy = false;
+      if (r.code === 0) {
+        notify({ title: "Task deleted", body: `#${task.id} ${task.title}`, level: "success" });
+        return close();
+      }
+      this.problem = String(r.stderr || r.stdout || "board did not answer").replace(/^Nothing changed\.\s*/, "").trim();
+      cx.notify();
+    });
   }
 
   render() {
@@ -60,7 +86,14 @@ export default class TaskDetail extends View {
       ? [words?.label(task.schedule, now) ?? "Scheduled", task.schedule.agent, task.schedule.model, task.schedule.where === "space" ? "in the space" : "in a worktree"].filter(Boolean).join(" · ")
       : null;
     return v_flex().id("task-detail").track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        cx.stop_propagation();
+        if (!this.asking) return close();
+        this.asking = false;
+        this.problem = "";
+        cx.notify();
+      })
       .size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground)
       .child(h_flex().gap(8).items_center().text_size(12)
         .child(svg(`mods/space-anchor/icons/stage-${task.stage}.svg`).size(14).flex_none().text_color(tint))
@@ -89,7 +122,20 @@ export default class TaskDetail extends View {
         .when(Boolean(task.from?.cwd), (el) => el.child(fact("Folder", shortFolder(task.from.cwd))))
         .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch)))
         .when(Boolean(scheduled), (el) => el.child(fact("Starts", scheduled))))
-      .child(h_flex().gap(8).justify_end()
+      .when(this.asking, (el) => el.child(v_flex().gap(4).text_size(12)
+        .child(div().text_color(t.blocked).child(`Delete #${task.id} for good? It can't be undone.`))
+        .when(Boolean(task.issue), (e2) => e2.child(div().text_color(t.muted).child(`Issue #${task.issue.number} stays as it is on GitHub.`)))
+        .when(Boolean(p.agent?.terminal), (e2) => e2.child(div().text_color(t.muted).child("The agent working on it goes on, with no task.")))
+        .when(Boolean(this.problem), (e2) => e2.child(div().text_color(t.blocked).child(this.problem)))))
+      .when(this.asking, (el) => el.child(h_flex().gap(8).justify_end()
+        .child(button("td-keep", "Keep it", false, (_e, cx) => { this.asking = false; this.problem = ""; cx.notify(); }))
+        .child(button("td-delete-now", this.busy ? "Deleting…" : "Delete", false, (_e, cx) => this.remove(task, close, cx)).border_color(t.blocked).text_color(t.blocked))))
+      .when(!this.asking, (el) => el.child(h_flex().gap(8).items_center()
+        .child(h_flex().id("td-delete").size(32).flex_none().items_center().justify_center().rounded(8).cursor_pointer()
+          .hover((s) => s.bg(t.blocked + "22")).tooltip("Delete the task")
+          .on_click((_e, cx) => { this.asking = true; cx.notify(); })
+          .child(svg("mods/task-detail/trash.svg").size(14).text_color(t.blocked)))
+        .child(div().flex_1())
         .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
         .child(button("td-close", "Close", task.stage !== "backlog", close))
         .when(task.stage === "backlog", (el) => el.child(button("td-schedule", task.schedule ? "Change schedule" : "Schedule", false, () => {
@@ -99,6 +145,6 @@ export default class TaskDetail extends View {
         .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", true, () => {
           close();
           openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
-        }))));
+        })))));
   }
 }
