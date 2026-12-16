@@ -66,8 +66,9 @@ export default {
     await sim.advance(3000);
     sim.snapshot("after discard");
     await sim.click("generate");
-    if (!sim.text().includes("Generating")) throw new Error("no Generating… while Claude writes");
-    sim.metric("ms until the generated message shows", await sim.until((text) => !text.includes("Generating")));
+    const twinkles = () => { sim.snapshot("generate"); return JSON.stringify(sim.snapshots.pop().tree).includes("sparkles-star"); };
+    if (!twinkles()) throw new Error("the icon doesn't twinkle while Claude writes");
+    sim.metric("ms until the generated message shows", await sim.until(() => !twinkles()));
     sim.snapshot("after generate");
   },
 };

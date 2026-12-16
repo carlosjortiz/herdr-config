@@ -157,6 +157,8 @@ const REPOS = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/repos.mjs";
 // Asks Claude for the commit message of the picks, which it reads from PICKS (message.mjs).
 const MESSAGE = appHome().replace(/[\\/]+$/, "") + "/mods/my-changes/message.mjs";
 const PICKS = appHome().replace(/[\\/]+$/, "") + "/data/my-changes/message-picks.json";
+// How the generated message shows: the cover's rows fade out one after another, `step` ms apart.
+const REVEAL = { rows: 4, step: 140, fade: 320 };
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
@@ -479,9 +481,11 @@ export default class Changes extends View {
         const r = await exec("node", [MESSAGE, cwd || root, root, PICKS], { timeout: 180000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().slice(0, 300));
         const { message } = JSON.parse(r.stdout);
-        if (this.current(context)) { this.message = message; this.input.set_value(message); }
+        if (this.current(context)) { this.message = message; this.input.set_value(message); this.revealing = true; }
       } catch (e) { if (this.current(context)) this.note = `Generate failed: ${e.message ?? e}`; }
       finally { this.generating = false; cx.notify(); }
+      // The message shows line by line (render fades the cover's rows out in turn), then the cover goes.
+      if (this.revealing) { await cx.sleep(REVEAL.rows * REVEAL.step + REVEAL.fade); this.revealing = false; cx.notify(); }
     });
     cx.notify();
   }
@@ -813,20 +817,30 @@ export default class Changes extends View {
       // The commit area, as in Zed: a lighter band under the line, with the message on several lines,
       // then Amend and the Commit button.
       .child(v_flex().flex_none().border_t(1).border_color(t.border).bg(t.raised).when(!bare, (e) => e.rounded_b(9))
-        .child(div().id("commit-message").px(6).pt(6).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground)))
+        .child(div().id("commit-message").relative().px(6).pt(6).cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Textarea.new(this.input).w_full().text_size(12.5).text_color(t.foreground))
+          // While Claude writes, lines that pulse stand where the message will land, over what the box held.
+          // Each sits on a row of the cover; once the message is in, the rows fade out from the top down.
+          .when(Boolean(this.generating || this.revealing), (e) => e.child(v_flex().id("generating").absolute().inset_0().cursor_default()
+            .children([["w_3_5", 1100], ["w_5_6", 1400], ["w_3_4", 1700], ["w_2_5", 2000]].map(([width, period], i) =>
+              h_flex().id(`generating-row-${i}`).flex_1().px(14).items_center().bg(t.raised)
+                .opacity(this.revealing ? 0 : 1).transition("opacity", { duration: REVEAL.fade, delay: i * REVEAL.step, easing: "ease-out" })
+                .child(div()[width]().h(8).flex_none().rounded(4).bg(t.border).loop("opacity", { from: 0.35, to: 1, period })))))))
         .child(h_flex().px(10).pt(4).pb(10).gap(6).items_center()
           .child(h_flex().id("amend").gap(6).items_center().when(canAmend, (e) => e.cursor_pointer()).on_click((_e, cx) => this.toggleAmend(cx))
             .child(this.checkbox("amend-box", amend, (cx) => this.toggleAmend(cx), t))
             .child(div().text_size(12).text_color(canAmend ? t.muted : t.dim).child("Amend")))
           .child(div().flex_1())
           // Claude writes the message of what Commit would take; it lands in the box above.
-          .child(h_flex().id("generate").h(28).px(8).gap(5).flex_none().items_center().rounded(7).border_1().border_color(t.border).text_size(12)
-            .text_color(canGenerate ? t.muted : t.dim).tooltip("Write the commit message with Claude")
+          // While it writes, the icon's star, cross and dot twinkle, each at its own pace.
+          .child(div().id("generate").size(28).flex_none().flex().items_center().justify_center().rounded(7)
+            .text_color(this.generating ? t.ansi5 : canGenerate ? t.muted : t.dim).tooltip("Write the commit message with Claude")
             .when(canGenerate, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
             .on_click((_e, cx) => this.generate(cx))
-            .child(svg("mods/my-changes/icons/sparkles.svg").size(13).flex_none())
-            .when(Boolean(this.generating), (e) => e.child("Generating…")))
+            .when(!this.generating, (e) => e.child(svg("mods/my-changes/icons/sparkles.svg").size(14).flex_none()))
+            .when(Boolean(this.generating), (e) => e.child(div().size(14).flex_none().relative().children(
+              [["star", 1300], ["plus", 800], ["dot", 1800]].map(([part, period]) => div().absolute().inset_0().loop("opacity", { from: 0.12, to: 1, period })
+                .child(svg(`mods/my-changes/icons/sparkles-${part}.svg`).size(14)))))))
           .child(div().id("commit").h(28).px(12).flex().items_center().rounded(7).bg(enabled ? t.solid : t.background).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
             .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => this.commit(cx))
             .child(this.committing ? (amend ? "Amending…" : "Committing…") : amend ? "Amend" : this.files.length && !ticked ? "Commit all" : "Commit")))))
