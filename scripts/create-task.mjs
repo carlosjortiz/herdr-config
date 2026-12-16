@@ -18,8 +18,8 @@
 //   --dry-run   read and name, then print the plan; change nothing
 //   --background  open the session without showing it
 //   --log <file>  also append each line printed to this file (the modal reads it while the run goes on)
-//   --repos       print the code repositories of --folder as JSON and stop: its repos/* checkouts
-//                 (a devspace), else the repository it is in
+//   --repos       print the code repository of --folder as JSON and stop: the folder itself when it
+//                 is a checkout, else none (what it holds inside does not count)
 //   --issues      print the open issues of --repo as JSON and stop, each with the branch and the
 //                 worktree it already has (the dialog's list)
 //   --agent <key> --agent-run '<json argv>'  the agent the session runs (default: Claude Code). Claude
@@ -61,7 +61,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -338,19 +338,13 @@ function openSpace(folder, focus) {
   return made.space;
 }
 
-// The code repositories of a space's folder: its repos/* checkouts (a devspace keeps its code there),
-// else the repository the folder is in. Main checkouts only, as { name, path }.
+// The code repository of a space's folder: the folder itself when it is a checkout (a repository's
+// main one or a worktree), as { name, path } of its main checkout. Nothing inside the folder counts: a
+// space that only holds repositories has none of its own, and its tasks run in the space.
 function reposOf(folder) {
-  const top = (dir) => {
-    const at = tryGit(dir, "rev-parse", "--show-toplevel");
-    return typeof at === "string" ? at : null;
-  };
-  const inside = join(folder, "repos");
-  const listed = existsSync(inside)
-    ? readdirSync(inside, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(inside, d.name)).filter((dir) => top(dir) && norm(top(dir)) === norm(dir))
-    : [];
-  const dirs = listed.length ? listed : top(folder) ? [top(folder)] : [];
-  return dirs.map((dir) => ({ name: dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), path: worktrees(dir)[0]?.path ?? dir }));
+  const at = tryGit(folder, "rev-parse", "--show-toplevel");
+  if (typeof at !== "string" || norm(at) !== norm(folder)) return [];
+  return [{ name: folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop(), path: worktrees(folder)[0]?.path ?? folder }];
 }
 
 // The repo's open issues, newest first, each with the branch made for it (`<type>/<n>-...` or
