@@ -1,16 +1,15 @@
 // The sidebar's top bar: Herdr's brand bar (workspace-chrome's, which Herdr ships and rewrites) with two
 // buttons left of the search that swap the work area: the layout's work-stack shows its "board" child
 // (the global task board, space-anchor with props { global: true }) or its "inbox" child (GitHub
-// notifications, mods/inbox), and again shows "work". The bell's badge counts the unread notifications
-// that pass the inbox's default filter (the one it opens on), whichever filter the Inbox shows now. The
-// inbox's poller runs here, since this bar always shows. For the same reason this mod holds the code
+// notifications, mods/inbox), and again shows "work". The bell's badge counts every unread
+// notification, whichever view the Inbox shows now. The inbox's poller runs here, since this bar always shows. For the same reason this mod holds the code
 // several mods use (lib/index.js).
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, shared, setShared, layout } from "herdr";
 import "./lib/index.js";
 import { startInbox } from "./lib/poll.js";
-import { visible, matches, findFilter } from "./lib/inbox.js";
+import { visible } from "./lib/inbox.js";
 
 const WORK_STACK = "work-stack";
 
@@ -36,8 +35,7 @@ function toggleSidebar() {
 }
 
 function unread() {
-  const filter = findFilter(shared("inbox.filters"), shared("inbox.default"));
-  return visible(shared("inbox.state")?.items ?? [], shared("inbox.read")).filter((it) => matches(filter, it)).length;
+  return visible(shared("inbox.state")?.items ?? [], shared("inbox.read")).length;
 }
 
 export default class Brand extends View {

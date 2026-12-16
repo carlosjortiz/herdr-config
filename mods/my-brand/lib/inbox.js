@@ -121,11 +121,6 @@ export function parseFilters(saved) {
   return [ALL, ...good];
 }
 
-// The filter with this id among the saved ones (the active one, or the default), else All.
-export function findFilter(saved, id) {
-  return parseFilters(saved).find((f) => f.id === id) ?? ALL;
-}
-
 // The saved filters with one moved `delta` places; past either end, or unknown, the list as it was.
 export function move(filters, id, delta) {
   const from = filters.findIndex((f) => f.id === id);
@@ -155,13 +150,13 @@ export function arrivals(seen, items) {
   return items.filter((it) => it.unread && !(seen[it.id] >= it.updatedAt));
 }
 
-// What one poll tells the person: a toast per new item that passes the filter, or one for all of them
-// past three; and the `seen` to keep, which is the items now. With no `seen` yet (the very first poll),
-// everything already there is recorded without a toast.
-export function news(seen, items, filter) {
+// What one poll tells the person: a toast per new item, whatever the saved views hide, or one for all
+// of them past three; and the `seen` to keep, which is the items now. With no `seen` yet (the very first
+// poll), everything already there is recorded without a toast.
+export function news(seen, items) {
   const next = Object.fromEntries(items.map((it) => [it.id, it.updatedAt]));
   if (!seen || typeof seen !== "object") return { toasts: [], seen: next };
-  const fresh = arrivals(seen, items).filter((it) => matches(filter, it));
+  const fresh = arrivals(seen, items);
   const toasts = fresh.length > 3
     ? [{ title: `${fresh.length} new notifications`, body: [...new Set(fresh.map((it) => it.repo))].join(", ") }]
     : fresh.map((it) => ({ title: `${it.repo} · ${reasonLabel(it.reason)}`, body: it.title }));

@@ -1,8 +1,8 @@
 // The GitHub inbox: the person's unread notifications, shown by the layout's work-stack in place of the
 // work area (my-brand's bell), as the global task board is. Saved filters on the left can hide as well as
 // keep, which GitHub's own can't; the list groups by day. my-brand's poller (poll.js) fills shared
-// "inbox.state"; this view owns the filters, the active one, the default one ("inbox.default": the one it
-// opens on, and the one the bell's badge and the toasts follow), and what was read here ("inbox.read").
+// "inbox.state"; this view owns the filters, the active one (All each time it opens; the bell's badge
+// and the alerts count everything, whatever the views hide), and what was read here ("inbox.read").
 // Esc, or focusing any pane, brings the work area back.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popover } from "gpui-base";
@@ -129,9 +129,8 @@ export default class Inbox extends View {
       const shown = inboxShown();
       if (shown && this.shownAt === null) {
         this.shownAt = focusAt();
-        // It opens on the default filter; picking others while it shows changes only the active one.
-        const start = lib.inbox.findFilter(shared("inbox.filters"), shared("inbox.default")).id;
-        if (shared("inbox.active") !== start) setShared("inbox.active", start);
+        // It opens on All, what the bell counts.
+        if (shared("inbox.active") !== lib.inbox.ALL.id) setShared("inbox.active", lib.inbox.ALL.id);
         cx.timer.after(0, () => this.handle.focus());
       } else if (!shown) this.shownAt = null;
       else if (focusAt() !== this.shownAt) backToWork();
@@ -149,9 +148,8 @@ export default class Inbox extends View {
     const state = shared("inbox.state");
     const filters = lib.inbox.parseFilters(shared("inbox.filters"));
     const active = filters.find((f) => f.id === shared("inbox.active")) ?? lib.inbox.ALL;
-    const def = (filters.find((f) => f.id === shared("inbox.default")) ?? lib.inbox.ALL).id;
     const items = lib.inbox.visible(state?.items ?? [], shared("inbox.read"));
-    return { state, filters, active, def, items, base: items.filter((it) => lib.inbox.matches(active, it)) };
+    return { state, filters, active, items, base: items.filter((it) => lib.inbox.matches(active, it)) };
   }
 
   command(c, cx) {
@@ -174,9 +172,7 @@ export default class Inbox extends View {
     } else if (c === "delete" && this.filterId) {
       saveFilters(saved().filter((f) => f.id !== this.filterId));
       if (shared("inbox.active") === this.filterId) setShared("inbox.active", lib.inbox.ALL.id);
-      if (shared("inbox.default") === this.filterId) setShared("inbox.default", lib.inbox.ALL.id);
-    } else if (c === "default" && this.filterId) setShared("inbox.default", this.filterId);
-    else if ((c === "up" || c === "down") && this.filterId) saveFilters(lib.inbox.move(saved(), this.filterId, c === "up" ? -1 : 1));
+    } else if ((c === "up" || c === "down") && this.filterId) saveFilters(lib.inbox.move(saved(), this.filterId, c === "up" ? -1 : 1));
   }
 
   // What the chips and the picker change: the rules being edited, else the quick filters.
@@ -311,14 +307,13 @@ export default class Inbox extends View {
     if (kept.length < Object.keys(read).length) setShared("inbox.read", Object.fromEntries(kept));
   }
 
-  // A view's menu: Set as default (All too), Move up/down (All stays first), Edit rules…, Rename…, Delete; only the
-  // items that would do something.
+  // A saved view's menu (All has none): Move up/down (All stays first), Edit rules…, Rename…, Delete; only
+  // the items that would do something.
   filterMenu(d, f) {
     const at = d.filters.indexOf(f);
     const custom = f.id !== lib.inbox.ALL.id;
     const list = [
-      [...(f.id !== d.def ? [["Set as default", "inbox.default", {}]] : []),
-        ...(custom && at > 1 ? [["Move up", "inbox.up", {}]] : []),
+      [...(custom && at > 1 ? [["Move up", "inbox.up", {}]] : []),
         ...(custom && at < d.filters.length - 1 ? [["Move down", "inbox.down", {}]] : [])],
       custom ? [["Edit rules…", "inbox.edit", {}], ["Rename…", "inbox.rename", {}], ["Delete", "inbox.delete", {}]] : [],
     ];
@@ -500,7 +495,6 @@ export default class Inbox extends View {
         .on_click((_e, cx) => { this.naming = null; setShared("inbox.active", f.id); cx.notify(); })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.filterMenu(d, f); })
         .child(div().flex_1().min_w(0).truncate().text_size(13).child(f.name))
-        .when(f.id === d.def, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("default")))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(String(d.items.filter((it) => lib.inbox.matches(f, it)).length)));
     };
     return v_flex().id("inbox-filters").w(220).flex_none().gap(4)

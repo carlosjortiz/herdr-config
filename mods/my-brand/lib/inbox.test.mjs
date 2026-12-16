@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters, findFilter,
+  toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters,
   move, describe, choices, toggleValue, flipRule, dropRule, pickValues, arrivals, news, groups, ago, ALL,
 } from "./inbox.js";
 
@@ -100,14 +100,6 @@ test("saved filters are read defensively: bad entries are dropped, All always co
   assert.deepEqual(parseFilters(saved), [ALL, { id: "f", name: "Mine", rules: [{ field: "org", op: "not", values: ["x"] }] }]);
 });
 
-test("a filter is found by its id; a missing or unknown id means All", () => {
-  const saved = [{ id: "f", name: "Mine", rules: [] }];
-  assert.equal(findFilter(saved, "f").name, "Mine");
-  assert.equal(findFilter(saved, "gone"), ALL);
-  assert.equal(findFilter(saved, undefined), ALL);
-  assert.equal(findFilter(null, "f"), ALL);
-});
-
 test("a saved filter moves one place up or down; at an end, or unknown, nothing changes", () => {
   const list = ["a", "b", "c"].map((id) => ({ id, name: id.toUpperCase(), rules: [] }));
   const ids = (l) => l.map((f) => f.id);
@@ -137,26 +129,25 @@ test("arrivals are the unread items that are new or changed since the last look"
   assert.deepEqual(arrivals(seen, [{ ...b, unread: false }]), []);
 });
 
-test("a poll toasts what is new and passes the filter, one each up to three, then one for all", () => {
+test("a poll toasts everything new, one each up to three, then one for all", () => {
   const item = (id, over = {}) => ({ ...toItem(thread({ id })), ...over });
   const a = item("a"), b = item("b", { org: "treew-inc", repo: "treew-inc/api" });
-  const hideWork = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["treew-inc"] }] };
 
-  const first = news(undefined, [a, b], ALL);
+  const first = news(undefined, [a, b]);
   assert.deepEqual(first.toasts, []);
   assert.deepEqual(first.seen, { a: a.updatedAt, b: b.updatedAt });
 
   const c = item("c", { title: "New one" });
-  const next = news(first.seen, [a, b, c, item("d", { org: "treew-inc" })], hideWork);
-  assert.deepEqual(next.toasts, [{ title: "acme/tool · mention", body: "New one" }]);
+  const next = news(first.seen, [a, b, c, item("d", { org: "treew-inc", repo: "treew-inc/api", title: "Work one" })]);
+  assert.deepEqual(next.toasts, [{ title: "acme/tool · mention", body: "New one" }, { title: "treew-inc/api · mention", body: "Work one" }]);
 
   // Read items leave `seen`, so it never grows past what GitHub lists.
-  assert.deepEqual(news({ a: 1, gone: 2 }, [a], ALL).seen, { a: a.updatedAt });
+  assert.deepEqual(news({ a: 1, gone: 2 }, [a]).seen, { a: a.updatedAt });
   // An empty first poll still counts: what comes after it is new.
-  assert.deepEqual(news({}, [item("e", { reason: "review_requested" })], ALL).toasts, [{ title: "acme/tool · review requested", body: "Fix it" }]);
+  assert.deepEqual(news({}, [item("e", { reason: "review_requested" })]).toasts, [{ title: "acme/tool · review requested", body: "Fix it" }]);
 
   const many = ["p", "q", "r", "s"].map((id) => item(id, { repo: id === "s" ? "acme/other" : "acme/tool" }));
-  assert.deepEqual(news({}, many, ALL).toasts, [{ title: "4 new notifications", body: "acme/tool, acme/other" }]);
+  assert.deepEqual(news({}, many).toasts, [{ title: "4 new notifications", body: "acme/tool, acme/other" }]);
 });
 
 test("items group into Today, Yesterday and Earlier by the local calendar, newest first", () => {
