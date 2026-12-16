@@ -117,9 +117,9 @@ export default class Inbox extends View {
     this.selected = new Set();
     this.anchor = null;
     this.order = [];
-    // The row showing its details, and the workflow run found for a check suite's row ({ id: { url } }).
-    this.open = null;
-    this.motion = null;
+    // The rows showing their details, opening or closing ({ id: { at, filled, opening } }, see toggle), the last
+    // pressed row's width, and the workflow run found for a check suite's row ({ id: { url } }).
+    this.motions = {};
     this.rowW = 0;
     this.runs = {};
     // A filter's name being typed in place: { input, id } renames that filter, { input, rule? } makes one.
@@ -176,39 +176,19 @@ export default class Inbox extends View {
     return { state, filters, active, items, base: items.filter((it) => lib.inbox.matches(active, it)), details: shared("inbox.details") };
   }
 
-  // A click on a row shows its details under it, or hides them, one row at a time. The row's icon goes
-  // down to where the summary starts and opens there, left to right, into the summary; hiding them, the
-  // summary closes right to left and the icon goes back. `motion.at` is where that is: "row" (the icon
-  // in its place, the details shut), "down" (the icon under the row), "open" (the summary at its width)
-  // and "rest" (the details as they stay). A check suite's row also looks for its workflow run among
-  // the branch's, which GitHub's notification doesn't name.
+  // A click on a row shows its details under it, or hides them. The row's icon goes down to where the
+  // summary starts and opens there, left to right, into the summary; hiding them, the summary closes
+  // right to left and the icon goes back. One row is open at a time: opening another closes the one
+  // before, both moving at once. `motions[id].at` is where a row's summary is: "row" (the icon in its
+  // place, the details shut), "down" (the icon under the row), "open" (the summary at its width) and
+  // "rest" (the details as they stay); a row with none is shut. A check suite's row also looks for its
+  // workflow run among the branch's, which GitHub's notification doesn't name.
   toggle(it, cx) {
-    const m = this.motion;
+    const m = this.motions[it.id];
     if (m && m.at !== "rest") return;
-    const step = async (cx, at, filled, ms) => {
-      if (this.motion?.id !== it.id) return false;
-      this.motion = { id: it.id, at, filled };
-      cx.notify();
-      await cx.sleep(ms);
-      return this.motion?.id === it.id;
-    };
-    if (this.open === it.id) {
-      cx.spawn(async (cx) => {
-        // A frame with the summary as the moving one, so its first move has somewhere to start from.
-        if (await step(cx, "open", true, 30) && await step(cx, "down", true, GROW) && await step(cx, "row", false, MOVE)) {
-          this.open = null;
-          this.motion = null;
-          cx.notify();
-        }
-      });
-      return;
-    }
-    this.open = it.id;
-    this.motion = { id: it.id, at: "row", filled: false };
-    cx.notify();
-    cx.spawn(async (cx) => {
-      if (await step(cx, "row", false, 30) && await step(cx, "down", false, MOVE) && await step(cx, "open", true, GROW)) await step(cx, "rest", true, 0);
-    });
+    if (m) return this.move(it.id, false, cx);
+    for (const [id, other] of Object.entries(this.motions)) if (other.opening) this.move(id, false, cx);
+    this.move(it.id, true, cx);
     const ci = it.type === "CheckSuite" && lib.inbox.ciRun(it.title);
     if (!ci || this.runs[it.id]) return;
     this.runs[it.id] = {};
@@ -219,6 +199,28 @@ export default class Inbox extends View {
         if (run?.html_url) this.runs[it.id] = { url: run.html_url };
       } catch {}
       cx.notify();
+    });
+  }
+
+  // Opens a row's details, or shuts them, step by step; a later move of the same row takes over.
+  move(id, opening, cx) {
+    const run = {};
+    const step = async (cx, at, filled, ms) => {
+      if (this.motions[id]?.run !== run) return false;
+      this.motions[id] = { at, filled, run, opening };
+      cx.notify();
+      await cx.sleep(ms);
+      return this.motions[id]?.run === run;
+    };
+    this.motions[id] = { at: "row", filled: false, ...this.motions[id], run, opening };
+    cx.spawn(async (cx) => {
+      // The first step lasts a frame, so the move after it has somewhere to start from.
+      if (opening) {
+        if (await step(cx, "row", false, 30) && await step(cx, "down", false, MOVE) && await step(cx, "open", true, GROW)) await step(cx, "rest", true, 0);
+      } else if (await step(cx, "open", true, 30) && await step(cx, "down", true, GROW) && await step(cx, "row", false, MOVE)) {
+        delete this.motions[id];
+        cx.notify();
+      }
     });
   }
 
@@ -671,7 +673,7 @@ export default class Inbox extends View {
     const ci = it.type === "CheckSuite" ? lib.inbox.ciRun(it.title) : null;
     const busy = this.busy.has(it.id);
     const on = this.selected.has(it.id);
-    const m = this.open === it.id ? this.motion : null;
+    const m = this.motions[it.id] ?? null;
     // While a row is picked, a checkbox in every dot's place; otherwise one shows on hover, and a click
     // on it picks this row.
     const slot = this.selecting ? this.checkbox(t, `inbox-pick-${it.id}`, on)
@@ -772,7 +774,7 @@ export default class Inbox extends View {
     for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
     const picked = shown.filter((it) => this.selected.has(it.id));
     // An open row that left the list (read, filtered out) is no longer open.
-    if (this.open && !ids.has(this.open)) { this.open = null; this.motion = null; }
+    for (const id of Object.keys(this.motions)) if (!ids.has(id)) delete this.motions[id];
     const hint = (key, text) => h_flex().flex_none().gap(5).items_center().child(kbd(t, key)).child(text);
     return v_flex().id("inbox").size_full().p(26).gap(16).bg(t.background)
       .track_focus(this.handle)

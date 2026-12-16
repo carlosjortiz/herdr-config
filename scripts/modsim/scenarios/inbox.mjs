@@ -9,6 +9,7 @@ const items = [
   item({ id: "1", reason: "comment", title: "Fix the parser", type: "PullRequest", number: "58", url: "https://github.com/acme/tool/pull/58", commentUrl: "https://github.com/acme/tool/pull/58#issuecomment-77" }),
   item({ id: "2", reason: "ci_activity", title: "CI workflow run failed for main branch", type: "CheckSuite", number: null, url: "https://github.com/acme/tool/actions" }),
   item({ id: "3", reason: "author", title: "Crash on start", type: "Issue", number: "7", url: "https://github.com/acme/tool/issues/7" }),
+  item({ id: "4", reason: "mention", title: "Slow list", type: "Issue", number: "8", url: "https://github.com/acme/tool/issues/8" }),
 ];
 const details = {
   1: { at: items[0].updatedAt, kind: "pr", state: "merged", author: "ana", checks: "failure", review: "approved", last: { who: "bob", what: "commented", at: NOW - 60_000, url: "x" } },
@@ -54,5 +55,12 @@ export default {
     check(text().includes("inbox-moving-3"), "a second click sends the summary back");
     await sim.advance(700);
     check(!text().includes("Open in browser") && !text().includes("inbox-moving-3"), "and hides the details");
+
+    await sim.click("inbox-row-3");
+    await sim.advance(700);
+    await sim.click("inbox-row-4");
+    check(text().includes("inbox-moving-3") && text().includes("inbox-moving-4"), "opening another row closes the open one, both moving");
+    await sim.advance(700);
+    check(!text().includes("inbox-details-3") && text().includes("inbox-summary-4"), "one row open at a time");
   },
 };
