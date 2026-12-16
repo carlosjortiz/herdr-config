@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide } from "./worktree-close.mjs";
-import { openFolders } from "./worktree-sweep.mjs";
+import { openFolders, orphans } from "./worktree-sweep.mjs";
 
 const TREE = "D:/code/app/.worktrees/feat-x";
 const term = (address, cwd, over = {}) => ({ address, cwd, state: "live", parent: null, labels: {}, status: null, ...over });
@@ -69,6 +69,22 @@ test("a space with no terminal yet is the worktree's by the folder it was made i
   // Its terminals, once it has some, say where it stands now.
   assert.deepEqual(decide(TREE, [pane("t2", "D:\\code\\app", "spNew")], ["spNew"], folders).spaces, []);
   assert.deepEqual(openFolders(all, ["spNew", "spMain"], folders), ["D:\\code\\app", "D:\\code\\app\\.worktrees\\feat-x"]);
+});
+
+test("a space whose folder is gone is left behind, unless it is away, on a missing drive or has a live terminal", () => {
+  const there = new Set(["D:\\", "D:\\code\\app"]);
+  const folders = [
+    { id: "spGone", folder: "D:\\code\\app\\.worktrees\\old", machine: null },
+    { id: "spHere", folder: "D:\\code\\app", machine: null },
+    { id: "spAway", folder: "/home/me/old", machine: "server" },
+    { id: "spDrive", folder: "E:\\usb\\repo", machine: null },
+    { id: "spLive", folder: "D:\\code\\app\\.worktrees\\moved", machine: null },
+    { id: "spClosed", folder: "D:\\code\\gone", machine: null },
+  ];
+  const all = [pane("t1", "D:\\code\\app", "spLive"), pane("t2", "D:\\x", "spGone", { state: "finished" })];
+  const known = ["spGone", "spHere", "spAway", "spDrive", "spLive"];
+  assert.deepEqual(orphans(folders, all, known, (p) => there.has(p)).map((s) => s.id), ["spGone"]);
+  assert.deepEqual(orphans(null, all), []);
 });
 
 test("the sweep looks at each folder of an existing space's terminals once", () => {

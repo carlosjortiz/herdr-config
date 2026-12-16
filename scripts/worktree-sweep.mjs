@@ -2,7 +2,8 @@
 // Once a day (the scheduled task "herdr worktree sweep", 18:00): look at every worktree of the
 // repositories open in Herdr (a space stands in the repository or in one of its worktrees), and
 // close those whose pull request merged, as worktree-close.mjs does: end the space, remove the
-// checkout, keep the branch. A worktree with no pull request is left alone.
+// checkout, keep the branch. A worktree with no pull request is left alone. Then close the spaces
+// whose folder is gone (a worktree removed by hand or by another tool leaves its space behind).
 //
 //   node ~/.config/herdr-app/scripts/worktree-sweep.mjs [--dry-run]
 //
@@ -10,9 +11,9 @@
 // What it closes, and why one waits, goes to data/worktree-close/log.txt; the lines of the last
 // run to data/worktree-close/sweep.txt (the scheduled task has no console).
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { closeWorktree, git, knownSpaces, run, spaceFolders, terminals } from "./worktree-close.mjs";
 
@@ -33,6 +34,14 @@ export function openFolders(all, known = null, folders = null) {
     if (!seen.has(key)) seen.set(key, s.folder);
   }
   return [...seen.values()];
+}
+
+// The spaces left behind by a folder that is gone: on this computer, made in a folder that no longer
+// exists while its drive does (a drive that isn't plugged in says nothing), and with no live terminal.
+export function orphans(folders, all, known = null, exists = existsSync) {
+  const live = new Set(all.filter((t) => t.state === "live").map((t) => t.labels?.["herdr.space"]));
+  return (folders ?? []).filter((s) => s.folder && !s.machine && (!known || known.includes(s.id)) && !live.has(s.id)
+    && !exists(s.folder) && exists(parse(s.folder).root));
 }
 
 // Every linked worktree of the repositories holding `folders`, with a space or without:
@@ -76,6 +85,15 @@ function main() {
   }
   const data = join(homedir(), ".config", "herdr-app", "data", "worktree-close");
   mkdirSync(data, { recursive: true });
+  // After the worktrees: the spaces they closed are gone from the list by now.
+  for (const s of all ? orphans(spaceFolders(), terminals() ?? all, knownSpaces()) : []) {
+    const name = `space ${s.name || s.id} (${s.folder})`;
+    if (dry) { say(`${name}: its folder is gone, would close`); continue; }
+    const closed = run("herdr-app", ["do", "space.close", "--id", s.id, "--confirmed", "true"]);
+    const result = closed.ok ? "its folder is gone, closed" : `its folder is gone, Herdr did not close it: ${closed.out.split("\n")[0]}`;
+    say(`${name}: ${result}`);
+    appendFileSync(join(data, "log.txt"), `${new Date().toISOString()} ${name}: ${result}\n`);
+  }
   writeFileSync(join(data, "sweep.txt"), lines.join("\n") + "\n");
   process.exit(all ? 0 : 1);
 }

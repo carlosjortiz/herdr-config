@@ -99,11 +99,12 @@ export function knownSpaces() {
   try { return Object.keys(JSON.parse(readFileSync(join(homedir(), ".config", "herdr-app", "view.json"), "utf8")).spaces); } catch { return null; }
 }
 
-// The spaces Herdr has, each with the folder it was made in: [{ id, folder }]; null when it can't be read.
+// The spaces Herdr has, each with the folder it was made in: [{ id, name, folder, machine }] (machine:
+// set when it lives on another computer); null when it can't be read.
 export function spaceFolders() {
   try {
     const file = join(process.env.LOCALAPPDATA ?? "", "herdr-core", "default", "docs.json");
-    return JSON.parse(readFileSync(file, "utf8"))["herdr-app"].value.spaces.map(({ id, folder }) => ({ id, folder }));
+    return JSON.parse(readFileSync(file, "utf8"))["herdr-app"].value.spaces.map(({ id, name, folder, machine }) => ({ id, name, folder, machine: machine ?? null }));
   } catch { return null; }
 }
 
