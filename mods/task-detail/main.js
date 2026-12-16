@@ -105,11 +105,12 @@ export default class TaskDetail extends View {
         .text_size(12).text_color(t.working)
         .child(svg("mods/space-anchor/icons/pause.svg").size(12).flex_none().mt(2))
         .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))))
-      // What was written about it, scrolling when long.
+      // What was written about it, scrolling when long. Its lines keep their height (flex_none): a line of
+      // several rows would shrink to fit instead, its text cut off and nothing left to scroll.
       .child(div().flex_1().min_h(0).relative().rounded(8).border(1).border_color(t.border).bg(t.background)
         .child(v_flex().id("td-detail").absolute().inset_0().p(12).gap(6).overflow_y_scroll().text_size(12.8)
           .children(task.detail
-            ? lines.map((line) => div().min_h(16).text_color(t.foreground).child(line))
+            ? lines.map((line) => div().flex_none().w_full().min_h(16).text_color(t.foreground).child(line))
             : [div().text_color(t.dim).child("Nothing written about this task.")]))
         .child(Scrollbar.vertical("td-detail").absolute().inset_0()))
       .child(v_flex().gap(5)

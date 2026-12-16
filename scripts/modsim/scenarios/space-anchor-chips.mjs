@@ -16,10 +16,15 @@ export default {
       ["id chip", "anchor-task-1290-id"],
       ["issue chip", "anchor-task-1290-issue"],
       ["agent row", "anchor-task-1290-agent"],
+      ["start button", "anchor-task-1289-start"],
     ]) {
       mark(label);
       await sim.click(id);
     }
     sim.snapshot("clicked every part");
+    // A backlog card's button starts the task from the create-task dialog, without opening the task.
+    const opened = sim.trace.filter((e) => e.kind === "openOverlay");
+    if (opened.at(-1)?.spec.mod !== "create-task" || opened.at(-1).spec.props.task.id !== "1289") sim.errors.push("check failed: the button starts the task");
+    if (JSON.stringify(sim.result()).includes("anchor-task-1290-start")) sim.errors.push("check failed: only a backlog task has the button");
   },
 };

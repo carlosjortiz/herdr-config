@@ -92,6 +92,11 @@ function openTask(task, entry) {
   openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
 }
 
+// Start a backlog task: the create-task dialog on it, as the task's own dialog does.
+function startTask(task) {
+  openOverlay({ mod: "create-task", kind: "dialog", modal: true, width: 680, props: { task } });
+}
+
 // What the global board needs to say where each card belongs, read from Herdr once per render: every
 // space of this computer with its place, the parent map, and each top space's workspace. Asking spaces()
 // and panes() per card made a render with many spaces run out of time.
@@ -222,7 +227,7 @@ function chip(t, id, icon, label, color, url) {
 // A task, as a GitHub card: a header with its stage, its id and where it belongs, its workspace (on the global board),
 // the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
 // pull request, the session working on it, its branch (or how it ended) and the session's steps, and
-// why it is paused. What was written about it is read in the dialog, not cut short here.
+// why it is paused; a backlog task, a button that starts it. What was written about it is read in the dialog, not cut short here.
 function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
@@ -265,7 +270,13 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
     .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
       .text_size(11).text_color(t.working)
       .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
-      .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))));
+      .child(div().flex_1().min_w(0).child(`Paused · ${task.pause.reason}`))))
+    .when(task.stage === "backlog", (el) => el.child(h_flex().min_w(0).child(
+      h_flex().id(`anchor-task-${task.id}-start`).h(26).px(9).gap(6).items_center().min_w(0).rounded(7).border(1).border_color(t.input).bg(t.background)
+        .text_size(11.5).font_medium().text_color(t.foreground).cursor_pointer().hover((st) => st.border_color(t.accent).bg(t.selected))
+        .on_click((_e, cx) => { cx.stop_propagation(); startTask(task); })
+        .child(svg("mods/space-anchor/icons/play.svg").size(10).flex_none().text_color(t.ansi10 || t.ansi2))
+        .child(div().min_w(0).truncate().child("Start with an agent")))));
 }
 
 function closedRow(t, task, ix, here) {
