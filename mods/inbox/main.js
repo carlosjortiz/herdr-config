@@ -44,8 +44,10 @@ const STATE_ICON = {
 // What a row is, in words under its title.
 const KIND = { PullRequest: "Pull request", Issue: "Issue", CheckSuite: "Workflow", WorkflowRun: "Workflow", Commit: "Commit", Release: "Release", Discussion: "Discussion" };
 // A row's sizes, which the moving summary is placed by: the row's height, its icon's left edge, where
-// the summary starts and its height, the details' height, the buttons' and the reason's widths.
-const ROW_H = 58, ICON_X = 44, SUMMARY_X = 72, SUMMARY_H = 38, DETAILS_H = 84, SIDE_W = 150, REASON_W = 142;
+// the summary starts, its height and the most it is wide, the details' height, and the reason's width.
+// The buttons of the details start where the reason does and end where the row's last slot does.
+const ROW_H = 58, ICON_X = 44, SUMMARY_X = 72, SUMMARY_H = 38, SUMMARY_MAX = 760, DETAILS_H = 84, REASON_W = 142;
+const SIDE_W = REASON_W + 12 + 28;
 // How long the icon takes to come down, and the summary to open out.
 const MOVE = 240, GROW = 300;
 // A pull request's checks and review as its detail says them: [words, tone, icon].
@@ -291,7 +293,7 @@ export default class Inbox extends View {
       .child(h_flex().h(DETAILS_H).pl(SUMMARY_X).pr(16).pt(2).gap(14).items_start()
         .child(v_flex().flex_1().min_w(0).gap(8)
           // While the summary moves it is the one over the row; here it only keeps its room.
-          .child(m.at === "rest" ? this.summary(t, it, detail, state, now, true).id(`inbox-summary-${it.id}`) : div().h(SUMMARY_H).flex_none())
+          .child(m.at === "rest" ? h_flex().child(this.summary(t, it, detail, state, now, true).id(`inbox-summary-${it.id}`).flex_1().min_w(0).max_w(SUMMARY_MAX)) : div().h(SUMMARY_H).flex_none())
           .child(h_flex().h(22).gap(6).items_center().overflow_hidden().children(tags)))
         .child(v_flex().w(SIDE_W).flex_none().gap(6)
           .child(button(`inbox-open-${it.id}`, "external", "Open in browser", true, (cx) => this.openItem(it, detail, cx)))
@@ -717,7 +719,7 @@ export default class Inbox extends View {
     const side = 16 + SIDE_W + 14;
     const moving = m && m.at !== "rest" && this.summary(t, it, detail, state, now, m.filled).id(`inbox-moving-${it.id}`).absolute()
       .left(m.at === "row" ? ICON_X - 11 : SUMMARY_X).top(m.at === "row" ? (ROW_H - SUMMARY_H) / 2 : ROW_H + 2)
-      .w(m.at === "open" ? Math.max(SUMMARY_H, (this.rowW || 900) - SUMMARY_X - side) : SUMMARY_H)
+      .w(m.at === "open" ? Math.max(SUMMARY_H, Math.min(SUMMARY_MAX, (this.rowW || 900) - SUMMARY_X - side)) : SUMMARY_H)
       .transition("left", { duration: MOVE, easing: "ease-in-out" }).transition("top", { duration: MOVE, easing: "ease-in-out" })
       .transition("width", { duration: GROW, easing: "ease-in-out" });
     return v_flex().id(`inbox-item-${it.id}`).relative().flex_none()
