@@ -1,11 +1,11 @@
 // The agents, in the status bar after its machine, branch and agent count: one icon per installed
 // coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer
-// version to get, and beside it what is left of its plan when the agent tells: Claude Code's and Codex's 5-hour and weekly limits,
+// version to get, and beside it what is used of its plan when the agent tells: Claude Code's and Codex's 5-hour and weekly limits,
 // HyperFrames' credits. Pi has no plan of its own (it runs on another provider's), and Antigravity's
 // `agy usage --json` is refused for this account's location; its card says why when a read fails.
 // Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
 // foot on the status bar: the version installed, the one to get and the download as it goes, and
-// each limit with what is left and when it resets.
+// each limit with what is used and when it resets.
 // The card's buttons stand right of the versions, icons only, each named by its tooltip. Update
 // starts that agent's update, each on its own; a click on an icon in the bar does nothing. While it
 // downloads the card has Cancel, which drops what was downloaded, and for the two big binaries
@@ -130,9 +130,9 @@ function update(card) {
     .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
 }
 
-// In the bar an agent is its icon and what is left of its 5-hour limit, of its weekly one too once over half
-// of that is used, or its credits: "5h 37% · 7d 48%", "4,867 cr left". Its card says every limit.
-const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr left` : `${w.short} ${w.left}%`);
+// In the bar an agent is its icon and what is used of its 5-hour limit, of its weekly one too once over half
+// of that is used, or its credits: "5h 63% · 7d 52%", "4,867 cr left". Its card says every limit.
+const limitText = (w) => (w.count !== undefined ? `${grouped(w.count)} cr left` : `${w.short} ${w.used}%`);
 const itemWidth = (c) => ICON + (c.bar ? Math.ceil((c.bar.map(limitText).join(" · ").length) * CHAR) + 10 : 0);
 
 // What decides a card's height.
@@ -143,7 +143,7 @@ const cardHeight = (c) => CARD_H[c.kind]
   + (c.why ? CARD_GAP + WHY_H : 0)
   + (c.quota || c.why ? LIMITS_FOOT : 0);
 // A limit nearly used up warns, then alarms.
-const limitTone = (t, left, rest) => (left <= 10 ? t.blocked : left <= 25 ? t.working : rest);
+const limitTone = (t, used, rest) => (used >= 90 ? t.blocked : used >= 75 ? t.working : rest);
 
 // Pause an agent's download, or with `discard` cancel it.
 function stop(card, discard) {
@@ -226,9 +226,9 @@ export default class Updates extends View {
       .child(h_flex().gap(6).items_center().text_size(11.5)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(w.name))
         .when(Boolean(w.resets), (el) => el.child(div().flex_none().text_color(t.dim).child(`resets in ${until(w.resets, now)}`)))
-        .child(div().flex_none().font_medium().text_color(limitTone(t, w.left, t.foreground)).child(`${w.left} % left`)))
+        .child(div().flex_none().font_medium().text_color(limitTone(t, w.used, t.foreground)).child(`${w.used} % used`)))
       .child(div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
-        .child(div().h_full().rounded(2).bg(limitTone(t, w.left, t.accent)).w(Math.round((track * w.left) / 100))));
+        .child(div().h_full().rounded(2).bg(limitTone(t, w.used, t.accent)).w(Math.round((track * w.used) / 100))));
     const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
     // An icon button, named by its tooltip. The card is a window: a press on one must not drag it.
     const button = (id, icon, tip, primary, action) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).border(1)
@@ -310,7 +310,7 @@ export default class Updates extends View {
             .child(div().h_full().rounded(1).bg(paused ? t.muted : t.accent).w(fill).transition("width", { duration: 600, easing: "ease-out" })))))
         .when(Boolean(c.bar), (el) => el.child(h_flex().flex_1().min_w(0).pl(2).gap(4).items_center().whitespace_nowrap().text_size(11).text_color(t.dim)
           .children(c.bar.flatMap((w, i) => [...(i ? [div().flex_none().child("·")] : []),
-            div().flex_none().text_color(limitTone(t, w.left, t.muted)).child(limitText(w))]))));
+            div().flex_none().text_color(limitTone(t, w.used, t.muted)).child(limitText(w))]))));
     };
     return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(PAD).gap(GAP).items_center().overflow_hidden()
       .children(list.map(icon));

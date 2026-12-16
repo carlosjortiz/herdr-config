@@ -75,10 +75,10 @@ export function megabytes(bytes) {
   return bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-// The plan's limits an agent reports, as the bar and the card say them: [{ key, short, name, left, resets }]
+// The plan's limits an agent reports, as the bar and the card say them: [{ key, short, name, used, resets }]
 // or null with none. `limits` is Claude Code's statusline `rate_limits`, which the updater gives Codex's
 // as too: { five_hour, seven_day }, each { used_percentage, resets_at (epoch seconds) }, either one
-// missing at times. `left` is the whole percent still to use; a window whose reset has passed is whole
+// missing at times. `used` is the whole percent spent, as Claude Code's /usage says it; a window whose reset has passed is at 0
 // again, and `resets` (ms) is null. An agent that counts credits (HyperFrames: { credits }) gets
 // { key: "credits", name, count } instead: how many are left, with no percent and no reset.
 // `limits.scoped` are the weekly limits a plan keeps for one model (Claude's Fable), each
@@ -89,7 +89,7 @@ export function quota(limits, now) {
   const add = (key, short, name, w) => {
     if (!w || !Number.isFinite(w.used_percentage)) return;
     const over = !(w.resets_at * 1000 > now);
-    out.push({ key, short, name, left: over ? 100 : Math.max(0, Math.min(100, Math.round(100 - w.used_percentage))), resets: over ? null : w.resets_at * 1000 });
+    out.push({ key, short, name, used: over ? 0 : Math.max(0, Math.min(100, Math.round(w.used_percentage))), resets: over ? null : w.resets_at * 1000 });
   };
   for (const [key, short, name] of WINDOWS) add(key, short, name, limits?.[key]);
   for (const w of Array.isArray(limits?.scoped) ? limits.scoped : []) add(`scoped-${w?.key}`, w?.name, `${w?.name} weekly limit`, w);
@@ -100,7 +100,7 @@ export function quota(limits, now) {
 // What of an agent's quota the status bar says, the card saying all of it: the 5-hour limit and credits
 // always, the weekly limit once more than half of it is used, a limit kept for one model never.
 export function inBar(quota) {
-  const out = (quota ?? []).filter((w) => w.key === "five_hour" || w.key === "credits" || (w.key === "seven_day" && w.left < 50));
+  const out = (quota ?? []).filter((w) => w.key === "five_hour" || w.key === "credits" || (w.key === "seven_day" && w.used > 50));
   return out.length ? out : null;
 }
 
@@ -125,8 +125,8 @@ export function rows(status, list, limits, now, why = {}) {
     const have = status?.agents?.[agent.id]?.installed;
     const card = by.get(agent.id) ?? (have ? { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), kind: "current", from: have } : null);
     if (!card) continue;
-    const left = quota(limits?.[agent.id], now);
-    out.push({ ...card, quota: left, bar: inBar(left), why: left ? null : why?.[agent.id] ?? null });
+    const told = quota(limits?.[agent.id], now);
+    out.push({ ...card, quota: told, bar: inBar(told), why: told ? null : why?.[agent.id] ?? null });
   }
   return out;
 }

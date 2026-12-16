@@ -101,14 +101,14 @@ test("a paused download waits with what it has, on an agent that can go on from 
   assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "paused" } }, [], 0), []);
 });
 
-test("the plan's limits say what is left, and a window past its reset is whole again", () => {
+test("the plan's limits say what is used, and a window past its reset starts again", () => {
   const now = 1_000_000_000_000;
   const limits = { five_hour: { used_percentage: 63.4, resets_at: now / 1000 + 600 }, seven_day: { used_percentage: 52, resets_at: now / 1000 - 5 } };
   assert.deepEqual(quota(limits, now), [
-    { key: "five_hour", short: "5h", name: "5-hour limit", left: 37, resets: now + 600_000 },
-    { key: "seven_day", short: "7d", name: "Weekly limit", left: 100, resets: null },
+    { key: "five_hour", short: "5h", name: "5-hour limit", used: 63, resets: now + 600_000 },
+    { key: "seven_day", short: "7d", name: "Weekly limit", used: 0, resets: null },
   ]);
-  assert.equal(quota({ seven_day: { used_percentage: 120, resets_at: now / 1000 + 60 } }, now)[0].left, 0);
+  assert.equal(quota({ seven_day: { used_percentage: 120, resets_at: now / 1000 + 60 } }, now)[0].used, 100);
   assert.equal(quota(null, now), null);
   assert.equal(quota({}, now), null);
 });
@@ -120,18 +120,18 @@ test("a limit kept for one model follows the plan's windows, under that model's 
     scoped: [{ key: "fable", name: "Fable", used_percentage: 64.6, resets_at: now / 1000 + 900 }, { key: "old", name: "Old", used_percentage: 80, resets_at: now / 1000 - 5 }, { key: "bad", name: "Bad" }],
   };
   assert.deepEqual(quota(limits, now), [
-    { key: "seven_day", short: "7d", name: "Weekly limit", left: 43, resets: now + 600_000 },
-    { key: "scoped-fable", short: "Fable", name: "Fable weekly limit", left: 35, resets: now + 900_000 },
-    { key: "scoped-old", short: "Old", name: "Old weekly limit", left: 100, resets: null },
+    { key: "seven_day", short: "7d", name: "Weekly limit", used: 57, resets: now + 600_000 },
+    { key: "scoped-fable", short: "Fable", name: "Fable weekly limit", used: 65, resets: now + 900_000 },
+    { key: "scoped-old", short: "Old", name: "Old weekly limit", used: 0, resets: null },
   ]);
 });
 
 test("the bar keeps the 5-hour limit and credits, the weekly one once over half is used, never one model's", () => {
-  const w = (key, left) => ({ key, short: key, name: key, left, resets: 1 });
+  const w = (key, used) => ({ key, short: key, name: key, used, resets: 1 });
   const credits = { key: "credits", name: "Credits", count: 12 };
-  assert.deepEqual(inBar([w("five_hour", 90), w("seven_day", 50), w("scoped-fable", 5), credits]).map((x) => x.key), ["five_hour", "credits"]);
-  assert.deepEqual(inBar([w("five_hour", 90), w("seven_day", 49), w("scoped-fable", 5)]).map((x) => x.key), ["five_hour", "seven_day"]);
-  assert.equal(inBar([w("seven_day", 80), w("scoped-fable", 5)]), null);
+  assert.deepEqual(inBar([w("five_hour", 10), w("seven_day", 50), w("scoped-fable", 95), credits]).map((x) => x.key), ["five_hour", "credits"]);
+  assert.deepEqual(inBar([w("five_hour", 10), w("seven_day", 51), w("scoped-fable", 95)]).map((x) => x.key), ["five_hour", "seven_day"]);
+  assert.equal(inBar([w("seven_day", 20), w("scoped-fable", 95)]), null);
   assert.equal(inBar(null), null);
 });
 
@@ -146,7 +146,7 @@ test("every installed agent has a row: its update when it has one, else the vers
   const status = { agents: { claude: { installed: "2.1.346", latest: "2.1.348" }, pi: { installed: "1.10.0", latest: "1.10.0" }, agy: { installed: null, latest: "1.5.31" } } };
   const out = rows(status, cards(status, {}, [], now), { claude: { five_hour: { used_percentage: 10, resets_at: now / 1000 + 60 } } }, now);
   assert.deepEqual(out.map((c) => [c.id, c.kind, c.from]), [["claude", "available", "2.1.346"], ["pi", "current", "1.10.0"]]);
-  assert.equal(out[0].quota[0].left, 90);
+  assert.equal(out[0].quota[0].used, 10);
   assert.equal(out[1].quota, null);
 });
 

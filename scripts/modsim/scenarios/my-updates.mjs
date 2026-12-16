@@ -1,5 +1,5 @@
 // my-updates: the agents at the right end of the status bar, and an agent's card. Every installed
-// agent has its icon, one with an update a dot, and Claude Code what is left of its plan's limits;
+// agent has its icon, one with an update a dot, and Claude Code what is used of its plan's limits;
 // the card of an agent that is current says its version and each limit with its reset. HyperFrames
 // counts credits, and an agent whose limits could not be read says why in its card.
 import { serialize } from "../runtime.mjs";
@@ -27,12 +27,12 @@ export default {
     let bar = text();
     check(bar.includes("update-claude") && bar.includes("update-agy") && bar.includes("update-pi") && bar.includes("update-codex") && bar.includes("update-hyperframes"), "an icon per installed agent");
     check(bar.includes("4,867 cr left"), "HyperFrames' credits in the bar");
-    check(bar.includes("5h 37%") && bar.includes("7d 9%") && !bar.includes("Fable"), "the bar: Claude Code's 5-hour limit, its weekly one once over half is used, never one model's");
+    check(bar.includes("5h 63%") && bar.includes("7d 91%") && !bar.includes("Fable"), "the bar: Claude Code's 5-hour limit, its weekly one once over half is used, never one model's");
     sim.snapshot("bar");
     await sim.mount(View, { card: "claude" });
     let card = text();
     check(card.includes("Up to date") && card.includes("2.1.348") && !card.includes("updates-go"), "a current agent's card: its version, nothing to get");
-    check(card.includes("5-hour limit") && card.includes("37 % left") && card.includes("resets in 1h 15m") && card.includes("Weekly limit") && card.includes("9 % left") && card.includes("Fable weekly limit") && card.includes("35 % left"), "each limit with what is left and its reset");
+    check(card.includes("5-hour limit") && card.includes("63 % used") && card.includes("resets in 1h 15m") && card.includes("Weekly limit") && card.includes("91 % used") && card.includes("Fable weekly limit") && card.includes("65 % used"), "each limit with what is used and its reset");
     sim.snapshot("card");
     await sim.mount(View, { card: "hyperframes" });
     check(text().includes("Credits") && text().includes("4,867 left"), "credits in the card");
