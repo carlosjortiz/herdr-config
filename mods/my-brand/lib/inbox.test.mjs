@@ -198,4 +198,7 @@ test("a picker lists the field's values by count, plus the filter's own values t
   const items = [{ org: "a" }, { org: "b" }, { org: "b" }];
   const f = { id: "f", name: "F", rules: [{ field: "org", op: "not", values: ["gone", "a"] }] };
   assert.deepEqual(pickValues(items, f, "org"), [["b", 2], ["a", 1], ["gone", 0]]);
+  // The person's account and organizations are offered with no item of theirs.
+  assert.deepEqual(pickValues(items, f, "org", ["me", "b", "gone"]), [["b", 2], ["a", 1], ["me", 0], ["gone", 0]]);
+  assert.deepEqual(pickValues(items, f, "repo", []), []);
 });

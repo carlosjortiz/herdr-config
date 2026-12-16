@@ -100,11 +100,13 @@ export function dropRule(filter, field, op) {
   return { ...filter, rules: filter.rules.filter((r) => !(r.field === field && r.op === op)) };
 }
 
-// A picker's values: the field's among the items, by count, then the filter's own that no item has.
-export function pickValues(items, filter, field) {
+// A picker's values: the field's among the items, by count, then the ones always offered (`extra`: the
+// person's account and organizations) and the filter's own that no item has.
+export function pickValues(items, filter, field, extra = []) {
   const list = choices(items, field);
   const known = new Set(list.map(([v]) => v));
-  for (const r of filter.rules) if (r.field === field) for (const v of r.values) if (!known.has(v)) { known.add(v); list.push([v, 0]); }
+  const more = [...extra, ...filter.rules.filter((r) => r.field === field).flatMap((r) => r.values)];
+  for (const v of more) if (!known.has(v)) { known.add(v); list.push([v, 0]); }
   return list;
 }
 

@@ -88,6 +88,20 @@ async function poll(memo) {
   memo.fullAt = Date.now();
 }
 
+// The person's account, then their organizations: the owners the Inbox's Organization filter always
+// offers (shared "inbox.owners"). Read again every hour; a failed read keeps the last list.
+const OWNERS_EVERY = 60 * 60_000;
+
+async function owners(memo) {
+  if (Date.now() - (memo.ownersAt ?? 0) < OWNERS_EVERY) return;
+  try {
+    const me = JSON.parse((await gh("user")).body).login;
+    const orgs = JSON.parse((await gh("user/orgs?per_page=100")).body).map((o) => o.login);
+    setShared("inbox.owners", [me, ...orgs].filter(Boolean));
+    memo.ownersAt = Date.now();
+  } catch {}
+}
+
 export function startInbox(cx) {
   if (checking()) return;
   const me = {};
@@ -102,6 +116,7 @@ export function startInbox(cx) {
       } catch (e) {
         error = short(e?.message ?? e) || "GitHub could not be read";
       }
+      await owners(memo);
       if (loop.owner !== me) return;
       setShared("inbox.state", { items: memo.items, checkedAt: Date.now(), interval: memo.interval, error });
       if (!error) {

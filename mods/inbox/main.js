@@ -16,7 +16,7 @@ const WORK_STACK = "work-stack";
 // my-menu's sizes, for the popup's height: its padding and border, a row, a line between groups.
 const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
 // The fields a chip or the Filter picker works on, by name.
-const FIELD_NAME = { org: "Org", repo: "Repo", reason: "Reason", type: "Type" };
+const FIELD_NAME = { org: "Organization", repo: "Repo", reason: "Reason", type: "Type" };
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
 // What a row's colors say. Its icon: what changed, one color per type, fixed and saturated like the
@@ -350,7 +350,10 @@ export default class Inbox extends View {
     const field = this.picking.field;
     const label = (v) => (field === "reason" ? lib.inbox.reasonLabel(v) : v);
     const q = this.pickQuery.trim().toLowerCase();
-    const values = lib.inbox.pickValues(this.draft ? d.items : d.base, this.chips, field).filter(([v]) => !q || label(v).toLowerCase().includes(q));
+    // Organization also offers the person's account and organizations ("inbox.owners"), with or without
+    // a notification of theirs now.
+    const own = field === "org" ? shared("inbox.owners") ?? [] : [];
+    const values = lib.inbox.pickValues(this.draft ? d.items : d.base, this.chips, field, own).filter(([v]) => !q || label(v).toLowerCase().includes(q));
     const has = (op, v) => this.chips.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
     const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)
       .text_color(f === field ? t.foreground : t.muted).when(f === field, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
