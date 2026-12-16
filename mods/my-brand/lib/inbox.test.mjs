@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters,
   move, describe, choices, toggleValue, flipRule, dropRule, pickValues, arrivals, news, groups, ago, ALL,
-  ciRun, pickRun, detailable, detailQuery, parseDetails, detailOf, stateLabel, stateTone, target, why,
+  ciRun, pickRun, detailable, detailQuery, parseDetails, detailOf, stateLabel, stateTone, summary, target, why,
 } from "./inbox.js";
 
 const thread = (over = {}) => ({
@@ -287,4 +287,17 @@ test("a state's tone: resolved, open, failed, cancelled, passed, or neither good
   assert.deepEqual(["merged", "closed", "open", "draft"].map((s) => stateTone(pr, s)), ["done", "quiet", "open", "quiet"]);
   assert.deepEqual(["closed", "not planned", "open"].map((s) => stateTone(issue, s)), ["done", "quiet", "open"]);
   assert.deepEqual(["failed", "timed out", "cancelled", "succeeded", "skipped"].map((s) => stateTone(ci, s)), ["bad", "bad", "warn", "good", "quiet"]);
+});
+
+test("a row's summary says what happened, then the last thing done on it", () => {
+  const now = Date.parse("2026-12-14T15:48:47Z"), at = now - 2 * 3_600_000;
+  const pr = { type: "PullRequest", reason: "comment", updatedAt: at };
+  const last = { who: "bob", what: "commented", at };
+  assert.deepEqual(summary(pr, { kind: "pr", state: "merged", author: "ana", last }, now), { lead: "Merged", rest: "@bob commented · 2h ago" });
+  assert.deepEqual(summary(pr, { kind: "pr", state: "closed", author: "ana", last: null }, now), { lead: "Closed without merging", rest: "opened by @ana" });
+  assert.equal(summary(pr, { kind: "issue", state: "closed", author: "ana", last: null }, now).lead, "Closed");
+  assert.equal(summary(pr, { kind: "issue", state: "not planned", author: "ana", last: null }, now).lead, "Closed as not planned");
+  assert.deepEqual(summary({ type: "CheckSuite", title: "CI workflow run failed for main branch", updatedAt: at }, null, now), { lead: "CI failed", rest: "on main · 2h ago" });
+  // Not read from GitHub yet: why it came.
+  assert.deepEqual(summary(pr, null, now), { lead: "You commented on it", rest: "" });
 });

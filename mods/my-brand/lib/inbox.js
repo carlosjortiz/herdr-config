@@ -116,6 +116,17 @@ export function stateTone(it, state) {
   return state === "open" ? "open" : "quiet";
 }
 
+// A row's details in a sentence: what happened in `lead`, and the last thing done on it in `rest`.
+const LEAD = { merged: "Merged", open: "Open", draft: "Draft", "not planned": "Closed as not planned" };
+export function summary(it, detail, now) {
+  const ci = it.type === "CheckSuite" ? ciRun(it.title) : null;
+  if (ci) return { lead: `${ci.workflow} ${ci.outcome}`, rest: `on ${ci.branch} · ${ago(it.updatedAt, now)}` };
+  if (!detail) return { lead: why(it.reason), rest: "" };
+  const lead = LEAD[detail.state] ?? (detail.kind === "pr" ? "Closed without merging" : "Closed");
+  const last = detail.last;
+  return { lead, rest: last ? `@${last.who} ${last.what} · ${ago(last.at, now)}` : `opened by @${detail.author}` };
+}
+
 // Where Open in browser goes: the comment GitHub names; else the last comment or review when that is
 // what the notification is about (made within a minute of it); else the page.
 export function target(it, detail) {
