@@ -48,8 +48,10 @@ const KIND = { PullRequest: "Pull request", Issue: "Issue", CheckSuite: "Workflo
 // The buttons of the details start where the reason does and end where the row's last slot does.
 const ROW_H = 58, ICON_X = 44, SUMMARY_X = 72, SUMMARY_H = 38, SUMMARY_MAX = 760, DETAILS_H = 84, REASON_W = 142;
 const SIDE_W = REASON_W + 12 + 28;
-// How long the icon takes to come down, and the summary to open out.
-const MOVE = 240, GROW = 300;
+// How long the icon takes to come down, the summary to open out, and the two buttons to part.
+const MOVE = 240, GROW = 300, SPLIT = 200;
+// A details button's height and the gap between the two.
+const BUTTON_H = 28, BUTTON_GAP = 6;
 // A pull request's checks and review as its detail says them: [words, tone, icon].
 const CHECKS = { success: ["passing", "good"], failure: ["failing", "bad"], error: ["failing", "bad"], pending: ["running", "warn"], expected: ["running", "warn"] };
 const CHECKS_ICON = { good: "circle-check", bad: "circle-x", warn: "clock" };
@@ -180,10 +182,12 @@ export default class Inbox extends View {
 
   // A click on a row shows its details under it, or hides them. The row's icon goes down to where the
   // summary starts and opens there, left to right, into the summary; hiding them, the summary closes
-  // right to left and the icon goes back. One row is open at a time: opening another closes the one
+  // right to left and the icon goes back. The row's Mark as read check does the same on the right: it
+  // comes down, opens right to left into the button, and that button then moves down from over Open in
+  // browser, which shows where it was. One row is open at a time: opening another closes the one
   // before, both moving at once. `motions[id].at` is where a row's summary is: "row" (the icon in its
-  // place, the details shut), "down" (the icon under the row), "open" (the summary at its width) and
-  // "rest" (the details as they stay); a row with none is shut. A check suite's row also looks for its
+  // place, the details shut), "down" (the icon under the row), "open" (the summary at its width),
+  // "split" (the buttons parted) and "rest" (the details as they stay); a row with none is shut. A check suite's row also looks for its
   // workflow run among the branch's, which GitHub's notification doesn't name.
   toggle(it, cx) {
     const m = this.motions[it.id];
@@ -218,8 +222,8 @@ export default class Inbox extends View {
     cx.spawn(async (cx) => {
       // The first step lasts a frame, so the move after it has somewhere to start from.
       if (opening) {
-        if (await step(cx, "row", false, 30) && await step(cx, "down", false, MOVE) && await step(cx, "open", true, GROW)) await step(cx, "rest", true, 0);
-      } else if (await step(cx, "open", true, 30) && await step(cx, "down", true, GROW) && await step(cx, "row", false, MOVE)) {
+        if (await step(cx, "row", false, 30) && await step(cx, "down", false, MOVE) && await step(cx, "open", true, GROW) && await step(cx, "split", true, SPLIT)) await step(cx, "rest", true, 0);
+      } else if (await step(cx, "split", true, 30) && await step(cx, "open", true, SPLIT) && await step(cx, "down", true, GROW) && await step(cx, "row", false, MOVE)) {
         delete this.motions[id];
         cx.notify();
       }
@@ -283,11 +287,6 @@ export default class Inbox extends View {
       !detail && lib.inbox.detailable(it) && !d.details?.[it.id] && this.tag(t, `inbox-d-wait-${it.id}`, "clock", "reading its state from GitHub…", "quiet"),
       (detail || ci) && this.tag(t, `inbox-d-why-${it.id}`, REASON_ICON[it.reason] ?? "bell", lib.inbox.why(it.reason), "quiet"),
     ].filter(Boolean);
-    const button = (id, icon, label, main, action) => h_flex().id(id).w(SIDE_W).flex_none().h(28).px(10).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
-      .when(main, (el) => el.bg(t.accent).text_color(t.accent_foreground).hover((s) => s.opacity(0.9)))
-      .when(!main, (el) => el.border(1).border_color(t.border).bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
-      .child(svg(`mods/inbox/${icon}.svg`).size(13).flex_none().text_color(main ? t.accent_foreground : t.muted)).child(label);
     return div().id(`inbox-details-${it.id}`).flex_none().overflow_hidden().h(m.at === "row" ? 0 : DETAILS_H)
       .transition("height", { duration: MOVE, easing: "ease-in-out" })
       .child(h_flex().h(DETAILS_H).pl(SUMMARY_X).pr(16).pt(2).gap(14).items_start()
@@ -295,9 +294,27 @@ export default class Inbox extends View {
           // While the summary moves it is the one over the row; here it only keeps its room.
           .child(m.at === "rest" ? h_flex().child(this.summary(t, it, detail, state, now, true).id(`inbox-summary-${it.id}`).flex_1().min_w(0).max_w(SUMMARY_MAX)) : div().h(SUMMARY_H).flex_none())
           .child(h_flex().h(22).gap(6).items_center().overflow_hidden().children(tags)))
-        .child(v_flex().w(SIDE_W).flex_none().gap(6)
-          .child(button(`inbox-open-${it.id}`, "external", "Open in browser", true, (cx) => this.openItem(it, detail, cx)))
-          .child(button(`inbox-details-read-${it.id}`, "check", "Mark as read", false, (cx) => this.markRead([it], cx)))));
+        .child(v_flex().w(SIDE_W).flex_none().gap(BUTTON_GAP)
+          // Open in browser shows once Mark as read has moved down from over it.
+          .child(this.button(t, `inbox-open-${it.id}`, "external", "Open in browser", true, (cx) => this.openItem(it, detail, cx))
+            .opacity(m.at === "split" || m.at === "rest" ? 1 : 0).transition("opacity", { duration: SPLIT, easing: "ease-in-out" }))
+          .when(m.at === "rest", (el) => el.child(this.readButton(t, it, true)))));
+  }
+
+  // A button of the details: Open in browser is the main one.
+  button(t, id, icon, label, main, action) {
+    return h_flex().id(id).w(SIDE_W).flex_none().h(BUTTON_H).px(10).gap(6).items_center().rounded(7).overflow_hidden().text_size(12.5).cursor_pointer()
+      .when(main, (el) => el.bg(t.accent).text_color(t.accent_foreground).hover((s) => s.opacity(0.9)))
+      .when(!main, (el) => el.border(1).border_color(t.border).bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(svg(`mods/inbox/${icon}.svg`).size(13).flex_none().text_color(main ? t.accent_foreground : t.muted)).child(div().flex_none().child(label));
+  }
+
+  // Mark as read: the button, or bare (`filled` false) its check alone, as it travels from the row.
+  readButton(t, it, filled) {
+    if (filled) return this.button(t, `inbox-details-read-${it.id}`, "check", "Mark as read", false, (cx) => this.markRead([it], cx));
+    return h_flex().id(`inbox-details-read-${it.id}`).h(BUTTON_H).flex_none().items_center().justify_center()
+      .child(svg("mods/inbox/check.svg").size(14).flex_none().text_color(t.accent));
   }
 
   command(c, cx) {
@@ -706,7 +723,8 @@ export default class Inbox extends View {
       .child(h_flex().w(REASON_W).flex_none().ml(10).gap(8).items_center()
         .child(svg(`mods/inbox/${REASON_ICON[it.reason] ?? "bell"}.svg`).size(14).flex_none().text_color(t.dim))
         .child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(lib.inbox.reasonLabel(it.reason))))
-      .child(this.hovered === it.id && !busy
+      // Open, its check is the details' Mark as read.
+      .child(this.hovered === it.id && !busy && !m
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
           .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
           // The icon takes its own color: a hover style's text color doesn't reach an svg.
@@ -719,9 +737,16 @@ export default class Inbox extends View {
     const side = 16 + SIDE_W + 14;
     const moving = m && m.at !== "rest" && this.summary(t, it, detail, state, now, m.filled).id(`inbox-moving-${it.id}`).absolute()
       .left(m.at === "row" ? ICON_X - 11 : SUMMARY_X).top(m.at === "row" ? (ROW_H - SUMMARY_H) / 2 : ROW_H + 2)
-      .w(m.at === "open" ? Math.max(SUMMARY_H, Math.min(SUMMARY_MAX, (this.rowW || 900) - SUMMARY_X - side)) : SUMMARY_H)
+      .w(m.at === "open" || m.at === "split" ? Math.max(SUMMARY_H, Math.min(SUMMARY_MAX, (this.rowW || 900) - SUMMARY_X - side)) : SUMMARY_H)
       .transition("left", { duration: MOVE, easing: "ease-in-out" }).transition("top", { duration: MOVE, easing: "ease-in-out" })
       .transition("width", { duration: GROW, easing: "ease-in-out" });
+    // Mark as read while it moves: the row's check down to the first button's place, out to the left
+    // into the button, then down to the second's, off Open in browser.
+    const narrow = m && (m.at === "row" || m.at === "down");
+    const reading = m && m.at !== "rest" && this.readButton(t, it, m.filled).absolute().right(16)
+      .top(m.at === "row" ? (ROW_H - BUTTON_H) / 2 : ROW_H + 2 + (m.at === "split" ? BUTTON_H + BUTTON_GAP : 0))
+      .w(narrow ? BUTTON_H : SIDE_W)
+      .transition("top", { duration: narrow ? MOVE : SPLIT, easing: "ease-in-out" }).transition("width", { duration: GROW, easing: "ease-in-out" });
     return v_flex().id(`inbox-item-${it.id}`).relative().flex_none()
       .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
       .when(on, (el) => el.bg(t.selected)).when(busy, (el) => el.opacity(0.5))
@@ -732,7 +757,8 @@ export default class Inbox extends View {
       })
       .child(line)
       .when(Boolean(m), (el) => el.child(this.details(t, d, it, detail, state, now, m)))
-      .when(Boolean(moving), (el) => el.child(moving));
+      .when(Boolean(moving), (el) => el.child(moving))
+      .when(Boolean(reading), (el) => el.child(reading));
   }
 
   list(t, d, passing, shown) {

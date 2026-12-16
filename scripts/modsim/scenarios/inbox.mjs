@@ -32,7 +32,7 @@ export default {
 
     await sim.click("inbox-row-1");
     check(text().includes("inbox-moving-1"), "the summary moves out of the row's icon");
-    await sim.advance(700);
+    await sim.advance(1000);
     all = text();
     check(!all.includes("inbox-moving-1") && all.includes("inbox-summary-1") && all.includes('"Merged"') && all.includes("@bob commented"), "the summary at rest");
     check(opened().length === 0, "a click on a row opens no browser");
@@ -42,25 +42,25 @@ export default {
     check(JSON.stringify(sim.trace).includes("pull/58#issuecomment-77"), "Open in browser goes to the comment");
 
     await sim.click("inbox-row-2");
-    await sim.advance(700);
+    await sim.advance(1000);
     all = text();
     check(all.includes('"CI failed"') && all.includes("inbox-d-branch-2") && all.includes("inbox-d-run-2") && !all.includes("inbox-d-author-1"), "a check suite's details, the other row closed");
     await sim.click("inbox-open-2");
     check(JSON.stringify(sim.trace).includes("actions/runs/9"), "Open in browser goes to the workflow run");
 
     await sim.click("inbox-row-3");
-    await sim.advance(700);
+    await sim.advance(1000);
     check(text().includes("reading its state from GitHub") && text().includes("You opened it"), "an issue not read yet says so");
     await sim.click("inbox-row-3");
     check(text().includes("inbox-moving-3"), "a second click sends the summary back");
-    await sim.advance(700);
+    await sim.advance(1000);
     check(!text().includes("Open in browser") && !text().includes("inbox-moving-3"), "and hides the details");
 
     await sim.click("inbox-row-3");
-    await sim.advance(700);
+    await sim.advance(1000);
     await sim.click("inbox-row-4");
     check(text().includes("inbox-moving-3") && text().includes("inbox-moving-4"), "opening another row closes the open one, both moving");
-    await sim.advance(700);
+    await sim.advance(1000);
     check(!text().includes("inbox-details-3") && text().includes("inbox-summary-4"), "one row open at a time");
   },
 };
