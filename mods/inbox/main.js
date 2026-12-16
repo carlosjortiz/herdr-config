@@ -358,9 +358,9 @@ export default class Inbox extends View {
     const field = this.picking.field;
     const label = (v) => (field === "reason" ? lib.inbox.reasonLabel(v) : v);
     const q = this.pickQuery.trim().toLowerCase();
-    // Organization also offers the person's account and organizations ("inbox.owners"), with or without
-    // a notification of theirs now.
-    const own = field === "org" ? shared("inbox.owners") ?? [] : [];
+    // Organization also offers the person's account and organizations ("inbox.owners"), and Repo their
+    // repositories ("inbox.repos"), with or without a notification of theirs now.
+    const own = (field === "org" ? shared("inbox.owners") : field === "repo" ? shared("inbox.repos") : null) ?? [];
     const values = lib.inbox.pickValues(this.draft ? d.items : d.base, this.chips, field, own).filter(([v]) => !q || label(v).toLowerCase().includes(q));
     const has = (op, v) => this.chips.rules.some((r) => r.field === field && r.op === op && r.values.includes(v));
     const tab = (f) => h_flex().id(`inbox-pick-tab-${f}`).h(26).px(10).items_center().rounded(6).cursor_pointer().text_size(12)

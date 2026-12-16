@@ -88,16 +88,26 @@ async function poll(memo) {
   memo.fullAt = Date.now();
 }
 
-// The person's account, then their organizations: the owners the Inbox's Organization filter always
-// offers (shared "inbox.owners"). Read again every hour; a failed read keeps the last list.
+// What the Inbox's filter picker always offers, with or without a notification of theirs: the person's
+// account, then their organizations (shared "inbox.owners"), and the repositories they own, belong to
+// through an organization or collaborate on, last pushed first (shared "inbox.repos"). Read again every
+// hour; a failed read keeps the last lists.
 const OWNERS_EVERY = 60 * 60_000;
+const REPO_PAGES = 5;
 
 async function owners(memo) {
   if (Date.now() - (memo.ownersAt ?? 0) < OWNERS_EVERY) return;
   try {
     const me = JSON.parse((await gh("user")).body).login;
     const orgs = JSON.parse((await gh("user/orgs?per_page=100")).body).map((o) => o.login);
+    const repos = [];
+    for (let page = 0, next = "user/repos?per_page=100&sort=pushed"; next && page < REPO_PAGES; page++) {
+      const res = await gh(next);
+      repos.push(...JSON.parse(res.body).map((r) => r.full_name));
+      next = nextLink(res.headers.link);
+    }
     setShared("inbox.owners", [me, ...orgs].filter(Boolean));
+    setShared("inbox.repos", repos);
     memo.ownersAt = Date.now();
   } catch {}
 }
