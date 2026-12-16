@@ -19,8 +19,26 @@ const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
 const FIELD_NAME = { org: "Org", repo: "Repo", reason: "Reason", type: "Type" };
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
-const TYPE_ICON = { PullRequest: ["pr", "ansi2"], Issue: ["issue", "accent"], CheckSuite: ["checks", "muted"] };
-const REASON_COLOR = { mention: "ansi3", team_mention: "ansi3", review_requested: "accent", author: "ansi2", comment: "ansi5", assign: "ansi6" };
+// What a row's colors say. Its icon: what changed, one color per type, fixed and saturated like the
+// graph's lanes (the theme's terminal colors are too pale to tell eight apart). Its pill: why it came,
+// by group, as the pill's body, with the type's color for the reason on it; each type's color reads at
+// 4.5:1 or more on each body. The bodies are quiet on purpose, so the type's color is what stands out.
+const TYPE_ICON = {
+  PullRequest: ["pr", "#4cc38a"], Issue: ["issue", "#22b8d8"], CheckSuite: ["checks", "#f2bf3b"], WorkflowRun: ["checks", "#f2bf3b"],
+  Commit: ["commit", "#9789f7"], Release: ["tag", "#c3e04b"], Discussion: ["discussion", "#e571ab"],
+  RepositoryVulnerabilityAlert: ["shield", "#eb7478"], RepositoryDependabotAlertsThread: ["shield", "#eb7478"], RepositoryAdvisory: ["shield", "#eb7478"],
+  RepositoryInvitation: ["mail", "#b57ef3"],
+};
+// [fill, border, the reason's color when the type has none of its own]
+const GROUP = {
+  asks: ["#113434", "#306161", "#99c8c8"],   // something is wanted from the person
+  mine: ["#202f3f", "#445a72", "#aac0d8"],   // their own, or what they took part in
+  follows: ["#2a2d33", "#4a4f58", "#aab0b9"], // only watched
+};
+const REASON_GROUP = {
+  review_requested: "asks", approval_requested: "asks", assign: "asks", mention: "asks", team_mention: "asks", security_alert: "asks", invitation: "asks",
+  author: "mine", comment: "mine", state_change: "mine", ci_activity: "mine", manual: "mine",
+};
 // The row menu's filter items, by group: [command, field, op, label].
 const ROW_RULES = [
   [["only-org", "org", "only", (it) => `Only ${it.org}`], ["hide-org", "org", "not", (it) => `Hide ${it.org}`], ["hide-repo", "repo", "not", (it) => `Hide ${it.repo}`]],
@@ -496,7 +514,8 @@ export default class Inbox extends View {
 
   // A row of a day's card: a line above all but the first, the last rounded as the card's corners.
   row(t, it, now, first, last) {
-    const [icon, color] = TYPE_ICON[it.type] ?? ["bell", "muted"];
+    const [icon, color] = TYPE_ICON[it.type] ?? ["bell", null];
+    const [fill, edge, plain] = GROUP[REASON_GROUP[it.reason] ?? "follows"];
     const busy = this.busy.has(it.id);
     const on = this.selected.has(it.id);
     // While a row is picked, a checkbox in every dot's place; otherwise one shows on hover, and a click
@@ -519,11 +538,11 @@ export default class Inbox extends View {
       })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.rowMenu(it); })
       .child(div().size(16).flex_none().flex().items_center().justify_center().child(slot))
-      .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(t[color]))
+      .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(color ?? t.muted))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
         .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, lib.inbox.ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
-      .child(div().flex_none().px(7).py(2).rounded(10).bg(t.raised).text_size(11).text_color(t[REASON_COLOR[it.reason] ?? "muted"]).child(lib.inbox.reasonLabel(it.reason)))
+      .child(div().flex_none().px(8).py(1).rounded(10).bg(fill).border(1).border_color(edge).text_size(11).font_medium().text_color(color ?? plain).child(lib.inbox.reasonLabel(it.reason)))
       .child(this.hovered === it.id && !busy
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
           .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
