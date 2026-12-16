@@ -1,0 +1,1 @@
+{ "place": "none", "title": "New automation", "overlay": { "kind": "dialog", "modal": true, "width": 680 }, "palette": [{ "command": "mod.open", "args": { "name": "create-automation" }, "group": "Automation", "title": "New automation", "words": "create schedule recurring cron daily every repeat agent" }] }

@@ -1,0 +1,110 @@
+// The workspaces and spaces as the sidebar shows them (my-spaces): their marks, which workspace holds
+// each space, and the tree of a workspace's spaces. The dialogs that ask where work goes use it, as
+// lib.spaces: New task (create-task) and New automation (create-automation). A dialog calls look() when
+// it opens; the rest works on what that read.
+import { div, svg } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { spaces, shared } from "herdr";
+
+export const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+export const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
+
+// The sidebar's marks (my-spaces): a workspace's badge; a top space's avatar (its color, its type's
+// icon or its first letter); a subspace's plain gray icon, indented. Kept in step with
+// workspaceBadge() and row() there.
+const WS_COLORS = { ansi4: "#5b8def", ansi6: "#22a99a", ansi2: "#3fae6a", ansi3: "#e3814f", ansi1: "#d9649a", ansi5: "#8b7cf6", neutral: null };
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+
+export function workspaceBadge(w, size, t) {
+  const tint = WS_COLORS[w.color] ?? null;
+  if (!/^[a-z0-9-]+$/.test(w.icon ?? "")) return div().size(size).flex_none().text_size(size * 0.6).child(w.icon || [...(w.name || "?")][0].toUpperCase());
+  const icon = svg(`mods/workspace/icons/${w.icon}.svg`);
+  if (w.style === "plain") return h_flex().size(size).flex_none().items_center().justify_center().child(icon.size(size * 0.7).text_color(tint ?? t.foreground));
+  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).items_center().justify_center().bg(tint ?? t.raised)
+    .child(icon.size(size * 0.6).text_color(tint ? "#ffffff" : t.foreground));
+}
+
+function spaceAvatar(s, size, t) {
+  const color = (shared("space.colors") ?? {})[s.id] ?? "ansi6";
+  const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+  const type = (shared("space.types") ?? {})[s.id];
+  return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(size * 0.58).font_bold().text_color("#ffffff")
+    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
+}
+
+// A space as its sidebar row draws it: a subspace (depth > 0) by its type's icon alone.
+export function spaceMark(s, depth, t) {
+  if (!depth) return spaceAvatar(s, 18, t);
+  const type = TYPE_ICONS[(shared("space.types") ?? {})[s.id]];
+  return svg(type ? `mods/my-spaces/icons/${type}.svg` : "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
+}
+
+// Herdr's spaces and workspaces, read once when the dialog opens: the tree asks for them many times
+// per key, and each read is a call to the app.
+let world = null;
+export function look() {
+  const list = shared("workspaces");
+  world = { spaces: spaces(), workspaces: Array.isArray(list) ? list : [], subs: shared("subspaces") ?? {}, stored: shared("space.workspace") ?? {} };
+  world.members = new Map();
+}
+export const workspaces = () => world.workspaces;
+
+export const parentOf = (s, list) => (world.subs[s.id] && world.subs[s.id] !== s.id && list.find((x) => x.id === world.subs[s.id])) || null;
+export const childrenOf = (s, list) => list.filter((x) => parentOf(x, list)?.id === s.id);
+// The spaces above one, outermost first.
+export function ancestorsOf(s, list) {
+  const out = [];
+  for (let p = parentOf(s, list); p && p.id !== s.id && !out.includes(p); p = parentOf(p, list)) out.unshift(p);
+  return out;
+}
+
+// The workspace a space shows under in the sidebar (own() in my-spaces): its top parent's, which is the
+// one picked from its menu, else the one whose root folder holds it (the deepest), else the one it was
+// first seen in.
+export function workspaceOf(s, all = world.spaces) {
+  const list = workspaces();
+  const top = ancestorsOf(s, all)[0] ?? s;
+  const stored = world.stored[top.id];
+  const byId = (id) => list.find((w) => w.id === id) ?? null;
+  if (stored?.manual && byId(stored.ws)) return byId(stored.ws);
+  return rootedIn(top.folder, list) ?? byId(stored?.ws);
+}
+
+export function rootedIn(folder, list = workspaces()) {
+  const held = list.flatMap((w) => (w.roots ?? []).filter((r) => under(folder, r)).map((r) => ({ w, depth: norm(r).length })));
+  return held.sort((a, b) => b.depth - a.depth)[0]?.w ?? null;
+}
+
+// The spaces of a workspace a task can go to, in the sidebar's order: on this computer, and not a
+// worktree's (a task's worktree comes from its repo).
+const WORKTREE = /\/\.worktrees\/|\/\.orca\/workspaces\/|\/\.herdr\/worktrees\//;
+export function spacesIn(ws) {
+  if (world.members.has(ws.id)) return world.members.get(ws.id);
+  const seen = new Set();
+  const mine = world.spaces
+    .filter((s) => !s.machine && s.folder && !WORKTREE.test(norm(s.folder)) && workspaceOf(s)?.id === ws.id)
+    .filter((s) => (seen.has(norm(s.folder)) ? false : seen.add(norm(s.folder))));
+  world.members.set(ws.id, mine);
+  return mine;
+}
+
+// Those spaces as the sidebar's tree, flat: [{ s, depth }], each subspace under its parent. With
+// `from`, that space and what is under it.
+export function treeOf(list, from = null) {
+  const out = [];
+  const walk = (s, depth) => {
+    if (out.some((x) => x.s.id === s.id)) return;
+    out.push({ s, depth });
+    for (const kid of childrenOf(s, list)) walk(kid, depth + 1);
+  };
+  if (from) walk(from, 0);
+  else {
+    for (const s of list) if (!parentOf(s, list)) walk(s, 0);
+    for (const s of list) walk(s, 0); // parents that point at each other
+  }
+  return out;
+}
+
+// Every space of this computer a task or an automation can go to, as look() read them.
+export const allSpaces = () => world.spaces;

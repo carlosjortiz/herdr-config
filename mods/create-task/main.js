@@ -35,51 +35,16 @@ const DEFAULT_AGENT = "claude";
 const KNOWN = "new-menu.agents";
 const STEPS = ["workspace", "space", "repo", "issue"];
 
-// The sidebar's marks (my-spaces): a workspace's badge; a top space's avatar (its color, its type's
-// icon or its first letter); a subspace's plain gray icon, indented. Kept in step with
-// workspaceBadge() and row() there.
-const WS_COLORS = { ansi4: "#5b8def", ansi6: "#22a99a", ansi2: "#3fae6a", ansi3: "#e3814f", ansi1: "#d9649a", ansi5: "#8b7cf6", neutral: null };
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
-
-function workspaceBadge(w, size, t) {
-  const tint = WS_COLORS[w.color] ?? null;
-  if (!/^[a-z0-9-]+$/.test(w.icon ?? "")) return div().size(size).flex_none().text_size(size * 0.6).child(w.icon || [...(w.name || "?")][0].toUpperCase());
-  const icon = svg(`mods/workspace/icons/${w.icon}.svg`);
-  if (w.style === "plain") return h_flex().size(size).flex_none().items_center().justify_center().child(icon.size(size * 0.7).text_color(tint ?? t.foreground));
-  return h_flex().size(size).flex_none().rounded(Math.round(size * 0.28)).items_center().justify_center().bg(tint ?? t.raised)
-    .child(icon.size(size * 0.6).text_color(tint ? "#ffffff" : t.foreground));
-}
-
-function spaceAvatar(s, size, t) {
-  const color = (shared("space.colors") ?? {})[s.id] ?? "ansi6";
-  const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-  const type = (shared("space.types") ?? {})[s.id];
-  return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(size * 0.58).font_bold().text_color("#ffffff")
-    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
-}
-
-// A space as its sidebar row draws it: a subspace (depth > 0) by its type's icon alone.
-function spaceMark(s, depth, t) {
-  if (!depth) return spaceAvatar(s, 18, t);
-  const type = TYPE_ICONS[(shared("space.types") ?? {})[s.id]];
-  return svg(type ? `mods/my-spaces/icons/${type}.svg` : "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
-}
-
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
+const norm = (p) => lib.spaces.norm(p), under = (p, root) => lib.spaces.under(p, root);
+const workspaceBadge = (...a) => lib.spaces.workspaceBadge(...a), spaceMark = (...a) => lib.spaces.spaceMark(...a);
+const workspaces = () => lib.spaces.workspaces(), spacesIn = (ws) => lib.spaces.spacesIn(ws), treeOf = (...a) => lib.spaces.treeOf(...a);
+const childrenOf = (...a) => lib.spaces.childrenOf(...a), ancestorsOf = (...a) => lib.spaces.ancestorsOf(...a);
+const workspaceOf = (s) => lib.spaces.workspaceOf(s), rootedIn = (folder) => lib.spaces.rootedIn(folder);
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-// Herdr's spaces and workspaces, read once when the dialog opens: the tree asks for them many times
-// per key, and each read is a call to the app.
-let world = null;
-function look() {
-  const list = shared("workspaces");
-  world = { spaces: spaces(), workspaces: Array.isArray(list) ? list : [], subs: shared("subspaces") ?? {}, stored: shared("space.workspace") ?? {} };
-  world.members = new Map();
-}
-const workspaces = () => world.workspaces;
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const isNumber = (q) => /^#?\d+$/.test(q.trim());
 
@@ -94,65 +59,21 @@ function ranked(list, query, nameOf) {
     .map((r) => r.it);
 }
 
-const parentOf = (s, list) => (world.subs[s.id] && world.subs[s.id] !== s.id && list.find((x) => x.id === world.subs[s.id])) || null;
-const childrenOf = (s, list) => list.filter((x) => parentOf(x, list)?.id === s.id);
-// The spaces above one, outermost first.
-function ancestorsOf(s, list) {
-  const out = [];
-  for (let p = parentOf(s, list); p && p.id !== s.id && !out.includes(p); p = parentOf(p, list)) out.unshift(p);
-  return out;
-}
-
-// The workspace a space shows under in the sidebar (own() in my-spaces): its top parent's, which is the
-// one picked from its menu, else the one whose root folder holds it (the deepest), else the one it was
-// first seen in.
-function workspaceOf(s, all = world.spaces) {
-  const list = workspaces();
-  const top = ancestorsOf(s, all)[0] ?? s;
-  const stored = world.stored[top.id];
-  const byId = (id) => list.find((w) => w.id === id) ?? null;
-  if (stored?.manual && byId(stored.ws)) return byId(stored.ws);
-  return rootedIn(top.folder, list) ?? byId(stored?.ws);
-}
-
-function rootedIn(folder, list = workspaces()) {
-  const held = list.flatMap((w) => (w.roots ?? []).filter((r) => under(folder, r)).map((r) => ({ w, depth: norm(r).length })));
-  return held.sort((a, b) => b.depth - a.depth)[0]?.w ?? null;
-}
-
-// The spaces of a workspace a task can go to, in the sidebar's order: on this computer, and not a
-// worktree's (a task's worktree comes from its repo).
-const WORKTREE = /\/\.worktrees\/|\/\.orca\/workspaces\/|\/\.herdr\/worktrees\//;
-function spacesIn(ws) {
-  if (world.members.has(ws.id)) return world.members.get(ws.id);
-  const seen = new Set();
-  const mine = world.spaces
-    .filter((s) => !s.machine && s.folder && !WORKTREE.test(norm(s.folder)) && workspaceOf(s)?.id === ws.id)
-    .filter((s) => (seen.has(norm(s.folder)) ? false : seen.add(norm(s.folder))));
-  world.members.set(ws.id, mine);
-  return mine;
-}
-
-// Those spaces as the sidebar's tree, flat: [{ s, depth }], each subspace under its parent. With
-// `from`, that space and what is under it.
-function treeOf(list, from = null) {
-  const out = [];
-  const walk = (s, depth) => {
-    if (out.some((x) => x.s.id === s.id)) return;
-    out.push({ s, depth });
-    for (const kid of childrenOf(s, list)) walk(kid, depth + 1);
-  };
-  if (from) walk(from, 0);
-  else {
-    for (const s of list) if (!parentOf(s, list)) walk(s, 0);
-    for (const s of list) walk(s, 0); // parents that point at each other
-  }
-  return out;
-}
-
 export default class CreateTask extends View {
+  // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
   init(_props, cx) {
-    look();
+    if (lib.rev) return this.setup(cx);
+    this.waiting = true;
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      this.setup(cx);
+      this.waiting = false;
+      cx.notify();
+    });
+  }
+
+  setup(cx) {
+    lib.spaces.look();
     this.phase = "form"; // form | running | ask | exists | error
     this.top = null; // the space whose part of the tree shows: an anchor's own, with its subspaces
     this.checkouts = {}; // space folder -> "main" | "linked" | null: whether the folder is a repo
@@ -607,7 +528,7 @@ export default class CreateTask extends View {
     if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name, "", workspaceBadge(this.ws, 18, t)));
     // The space picked, after the spaces it is under.
     if (this.space) {
-      const above = this.space.id ? ancestorsOf(this.space, world.spaces) : [];
+      const above = this.space.id ? ancestorsOf(this.space, lib.spaces.allSpaces()) : [];
       list.push(chip("space", "Space", [...above, this.space].map((s) => s.name).join(" › "), this.space.branch ? `· ${this.space.branch}` : "", spaceMark(this.space, above.length, t)));
     }
     if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
@@ -760,6 +681,7 @@ export default class CreateTask extends View {
 
   render(cx) {
     const t = theme();
+    if (this.waiting) return div().w_full().h(120).bg(t.popover);
     const footer = { running: "Esc hides it; the work goes on", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
     const issue = this.what?.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === this.what.issue);
     const about = issue ? issue.title : this.what?.text ?? (this.what?.task ? this.task.title : null);

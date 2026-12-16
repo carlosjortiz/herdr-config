@@ -7,14 +7,15 @@
 // Whichever mod loads first creates the object, and it stays the same one when my-brand reloads, so the
 // others call the code saved last. `rev` says the code is there: a view made before then waits for it
 // in a task started from its init.
+import * as automations from "./automations.js";
 import * as board from "./board-client.js";
 import * as folders from "./folders.js";
 import * as hunks from "./hunks.js";
 import * as inbox from "./inbox.js";
 import * as remote from "./remote.js";
-import * as schedule from "./schedule.js";
+import * as spaces from "./spaces.js";
 
 const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
-Object.assign(lib, { board, folders, hunks, inbox, remote, schedule, rev: Date.now() });
+Object.assign(lib, { automations, board, folders, hunks, inbox, remote, spaces, rev: Date.now() });
 
 export default lib;

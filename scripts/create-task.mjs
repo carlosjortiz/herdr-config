@@ -32,8 +32,6 @@
 //                 no branch, no worktree and no --repo, for work over several repos or none. With --task
 //                 it starts that backlog task there; with --text it makes the task for the folder.
 //                 Claude's session holds the task from the start
-//   A task a schedule fired (`board fire`) says how to run it (its `run`: agent, model, where, repo):
-//   --task alone starts it that way, and a flag given here wins.
 //
 // Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
@@ -68,6 +66,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { openSpace, spaceOf, tabOf } from "./herdr-tabs.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
@@ -327,26 +326,6 @@ function existing(main, match) {
   return { branch, local: refs.includes(branch), path: null };
 }
 
-// ---------- herdr ----------
-
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-// A new space for `folder`, ready for tabs. my-tabs anchors every new space, then closes the tabs of
-// one that held only the shell space.new made: a tab added before that would close too. That shell
-// ending is the sign the anchor is in (with no my-tabs it never ends: go on after a while).
-function openSpace(folder, focus) {
-  const made = json(run("herdr-app", ["do", "space.new", JSON.stringify({ folder, focus })]));
-  if (!made.space) fail("herdr made no space");
-  for (const deadline = Date.now() + 10000; made.terminal && Date.now() < deadline; sleep(150)) {
-    let t = null;
-    try {
-      t = JSON.parse(execFileSync("hc", ["get", made.terminal], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
-    } catch {}
-    if (t?.state !== "live") break;
-  }
-  return made.space;
-}
-
 // The code repository of a space's folder: the folder itself when it is a checkout (a repository's
 // main one or a worktree), as { name, path } of its main checkout. Nothing inside the folder counts: a
 // space that only holds repositories has none of its own, and its tasks run in the space.
@@ -372,21 +351,6 @@ function openIssues(main) {
     const branch = byIssue.get(number) ?? null;
     return { number, title, branch, worktree: (branch && trees.find((w) => w.branch === branch)?.path) || null };
   });
-}
-
-// The command line of the session's tab: Claude takes its session name and first message as arguments
-// (and the id of a session that already holds its task); another agent gets them from herdr.
-function tabOf({ agent, agentRun, model, session, firstPrompt, sessionId }) {
-  const with_model = model ? ["--model", model] : [];
-  if (agent === "claude")
-    return { argv: ["claude", "--name", session, ...with_model, ...(sessionId ? ["--session-id", sessionId] : []), ...(firstPrompt ? [firstPrompt] : [])] };
-  return { argv: [...(agentRun ?? [agent]), ...with_model], name: session, ...(firstPrompt ? { task: firstPrompt } : {}) };
-}
-
-// The open space of this computer whose folder is `folder`, or null.
-function spaceOf(folder) {
-  const open = json(run("herdr-app", ["ls"])).spaces ?? [];
-  return open.find((s) => !s.machine && s.folder && norm(s.folder) === norm(folder))?.id ?? null;
 }
 
 // Start a backlog task where it is: its session in its folder, as the folder stands.
@@ -450,18 +414,17 @@ function main() {
     if (from.stage !== "backlog") fail(`task #${id} is not in the backlog (${from.stage})`);
     opts.stage = "todo";
   }
-  // How to run it: the flags, else what the schedule that fired the task said, else Claude in a worktree.
+  // How to run it: Claude in a worktree unless the flags say otherwise.
   const how = {
-    agent: opts.agent ?? from?.run?.agent ?? "claude",
-    agentRun: opts["agent-run"] ? json(opts["agent-run"]) : opts.agent ? null : from?.run?.agentRun ?? null,
-    model: opts.model ?? from?.run?.model ?? null,
+    agent: opts.agent ?? "claude",
+    agentRun: opts["agent-run"] ? json(opts["agent-run"]) : null,
+    model: opts.model ?? null,
   };
-  const where = opts.where ?? from?.run?.where ?? "worktree";
+  const where = opts.where ?? "worktree";
   if (!["worktree", "space"].includes(where)) fail("--where is worktree or space");
   if (where === "space" && from) return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
   // A new task for the space itself (--where space) has no repository, whatever the folder holds.
   if (where === "space") opts.repo = undefined;
-  else opts.repo ??= from?.run?.repo;
   if (!opts.repo && from) fail("give --repo <checkout>");
   const asIssue = from ? from.issue?.number : opts.issue;
   const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();

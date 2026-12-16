@@ -27,6 +27,8 @@
 !/mods/
 /mods/*
 !/mods/agent-launch/
+!/mods/automations/
+!/mods/create-automation/
 !/mods/create-task/
 !/mods/inbox/
 !/mods/inbox-alert/

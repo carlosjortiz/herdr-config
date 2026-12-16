@@ -18,9 +18,9 @@
   for the space on screen. Note the panel shown (`python scripts/shot.py -`) before, and put it back after
   (`layout.select` panel-body + `layout.show` panel).
 - A mod can only import files from its own folder. Code several mods use lives in `mods/my-brand/lib/`
-  (`hunks.js`, `remote.js`, `folders.js` + `dirs.cmd`, `board-client.js`, `inbox.js`, `schedule.js`; `index.js` lists them):
+  (`hunks.js`, `remote.js`, `folders.js` + `dirs.cmd`, `board-client.js`, `inbox.js`, `automations.js`, `spaces.js`; `index.js` lists them):
   my-brand, always shown, publishes it on `globalThis[Symbol.for("herdr.lib.v1")]`, and the other mods call
-  `lib.remote.runRemote(...)`, `lib.hunks...`, `lib.folders...`, `lib.board...`, `lib.inbox...`, `lib.schedule...`. Call `lib` only
+  `lib.remote.runRemote(...)`, `lib.hunks...`, `lib.folders...`, `lib.board...`, `lib.inbox...`, `lib.automations...`, `lib.spaces...`. Call `lib` only
   inside functions; a view waits for `lib.rev` before it sets up (see any mod's `init`). Saving a file there
   reloads my-brand and strands the calls then running: save the mod whose panel stays busy.
   modsim loads `lib` before the mod (`lib: false` in a scenario starts without it).
@@ -58,3 +58,9 @@
   and click only on coordinates you read from a fresh shot. Move the pointer there first and wait a second
   before the click: herdr hit-tests a press against the last pointer move, so a click sent with its move can
   land on what was under the pointer before (a right-click opened All's menu instead of Treew's).
+- A real click or key in the herdr window from a script: the window may be on a monitor with its own scale, so
+  call `SetProcessDpiAwarenessContext(-4)` before `ClientToScreen` (with `SetProcessDPIAware` the click lands
+  elsewhere, on another app), and check `WindowFromPoint` is herdr's window first. Only with herdr in front and
+  `GetTickCount() - GetLastInputInfo().t` (both unsigned 32 bits, as Int64) saying nobody is at the computer.
+- `cx` of a `render` can't refresh the view later: work a render needs is started from an event or a load, in
+  `cx.spawn`, and that task's own `cx.notify()` shows it (see `draw` in mods/automations).
