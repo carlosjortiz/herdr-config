@@ -32,20 +32,20 @@ export default {
     await sim.click("inbox-row-1");
     all = text();
     check(opened().length === 0, "a click on a row opens no browser");
-    check(all.includes("merged · opened by @ana") && all.includes("failing") && all.includes("@bob commented") && all.includes("You commented on it"), "a pull request's details");
+    check(all.includes("@ana") && all.includes("checks failing") && all.includes("approved") && all.includes("@bob commented") && all.includes("You commented on it"), "a pull request's details");
     sim.snapshot("pr-open");
     await sim.click("inbox-open-1");
     check(JSON.stringify(sim.trace).includes("pull/58#issuecomment-77"), "Open in browser goes to the comment");
 
     await sim.click("inbox-row-2");
     all = text();
-    check(all.includes("Workflow") && all.includes('"main"') && !all.includes("opened by @ana"), "a check suite's details, the other row closed");
+    check(all.includes("inbox-d-workflow-2") && all.includes("inbox-d-branch-2") && !all.includes("inbox-d-author-1"), "a check suite's details, the other row closed");
     await sim.advance(100);
     await sim.click("inbox-open-2");
     check(JSON.stringify(sim.trace).includes("actions/runs/9"), "Open in browser goes to the workflow run");
 
     await sim.click("inbox-row-3");
-    check(text().includes("Reading it from GitHub") && text().includes("You opened it"), "an issue not read yet says so");
+    check(text().includes("Reading its state from GitHub") && text().includes("You opened it"), "an issue not read yet says so");
     await sim.click("inbox-row-3");
     check(!text().includes("Open in browser"), "a second click hides the details");
   },

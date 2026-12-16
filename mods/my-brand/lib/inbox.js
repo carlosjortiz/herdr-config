@@ -107,6 +107,15 @@ export function stateLabel(it, detail) {
   return it.type === "CheckSuite" ? ciRun(it.title)?.outcome ?? null : detail?.state ?? null;
 }
 
+// What a state means, which the pill's color says: "done" (merged, or an issue closed: it was resolved),
+// "open", "bad" (a run that failed), "warn" (one cancelled), "good" (one that passed), else "quiet" (a
+// draft, a pull request closed without merging, an issue not planned: neither good nor bad).
+export function stateTone(it, state) {
+  if (it.type === "CheckSuite") return /fail|timed out|error/.test(state) ? "bad" : state === "cancelled" ? "warn" : state === "succeeded" ? "good" : "quiet";
+  if (state === "merged" || (state === "closed" && it.type === "Issue")) return "done";
+  return state === "open" ? "open" : "quiet";
+}
+
 // Where Open in browser goes: the comment GitHub names; else the last comment or review when that is
 // what the notification is about (made within a minute of it); else the page.
 export function target(it, detail) {

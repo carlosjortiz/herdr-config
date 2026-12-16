@@ -21,19 +21,32 @@ const FIELD_NAME = { org: "Organization", repo: "Repo", reason: "Reason", type: 
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
 // What a row's colors say. Its icon: what changed, one color per type, fixed and saturated like the
-// graph's lanes (the theme's terminal colors are too pale to tell eight apart). Its pills are all the
-// same gray: the state (merged, failed…) in gray too, and why it came in the theme's accent, one color
-// for every reason.
+// graph's lanes (the theme's terminal colors are too pale to tell eight apart). Its one pill is its
+// state, in the color of what that means (TONE); why it came is an icon and words with no box.
 const TYPE_ICON = {
   PullRequest: ["pr", "#4cc38a"], Issue: ["issue", "#22b8d8"], CheckSuite: ["checks", "#f2bf3b"], WorkflowRun: ["checks", "#f2bf3b"],
   Commit: ["commit", "#9789f7"], Release: ["tag", "#c3e04b"], Discussion: ["discussion", "#e571ab"],
   RepositoryVulnerabilityAlert: ["shield", "#eb7478"], RepositoryDependabotAlertsThread: ["shield", "#eb7478"], RepositoryAdvisory: ["shield", "#eb7478"],
   RepositoryInvitation: ["mail", "#b57ef3"],
 };
-// A pill's fill, border and gray text.
-const PILL = ["#2a2d33", "#4a4f58", "#aab0b9"];
-// A pull request's checks as its detail says them.
-const CHECKS = { success: "passing", failure: "failing", error: "failing", pending: "running", expected: "running" };
+// A chip's [text, fill, border] by what it means (lib.inbox.stateTone): purple for what was resolved,
+// red only for what failed; closed without merging is neither, so it stays gray.
+const TONE = {
+  done: ["#c6abff", "#2a2142", "#51407c"], open: ["#8ab8f5", "#182a40", "#34527b"], bad: ["#f18d90", "#3a1c1f", "#6f3437"],
+  warn: ["#e9bf60", "#33290f", "#5f4e1f"], good: ["#72d49c", "#15301f", "#2e5c40"], quiet: ["#aab0b9", "#2a2d33", "#4a4f58"],
+};
+// A state's icon; the rest take their type's (an issue closed, which was resolved, a check).
+const STATE_ICON = { merged: "merge", draft: "draft", "not planned": "circle-slash", failed: "circle-x", cancelled: "circle-slash", succeeded: "circle-check" };
+// A pull request's checks and review as its detail says them: [words, tone, icon].
+const CHECKS = { success: ["passing", "good"], failure: ["failing", "bad"], error: ["failing", "bad"], pending: ["running", "warn"], expected: ["running", "warn"] };
+const CHECKS_ICON = { good: "circle-check", bad: "circle-x", warn: "clock" };
+const REVIEW = { approved: ["approved", "good", "circle-check"], "changes requested": ["changes requested", "bad", "circle-x"], "review required": ["review required", "quiet", "eye"] };
+// Why it came, as an icon.
+const REASON_ICON = {
+  comment: "message", mention: "at", team_mention: "users", review_requested: "eye", assign: "user-check", author: "user",
+  state_change: "check", subscribed: "bell", manual: "bookmark", ci_activity: "play", security_alert: "shield", invitation: "mail",
+  approval_requested: "check",
+};
 // The row menu's filter items, by group: [command, field, op, label].
 const ROW_RULES = [
   [["only-org", "org", "only", (it) => `Only ${it.org}`], ["hide-org", "org", "not", (it) => `Hide ${it.org}`], ["hide-repo", "repo", "not", (it) => `Hide ${it.repo}`]],
@@ -174,33 +187,58 @@ export default class Inbox extends View {
     this.markRead([it], cx);
   }
 
-  // Under an open row: what it is and how it stands, the last thing done on it, why it came, and what
-  // to do with it.
+  // A tag: an icon and a word in a tone's colors; with `url` a click opens it in the browser (the
+  // notification stays unread).
+  tag(t, id, icon, text, tone, url, tip) {
+    const [ink, fill, edge] = TONE[tone];
+    return h_flex().id(id).flex_none().h(22).px(8).gap(5).items_center().rounded(11).bg(fill).border(1).border_color(edge)
+      .text_size(11.5).font_medium().text_color(ink)
+      .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.border_color(ink)).tooltip(tip)
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); }))
+      .child(svg(`mods/inbox/${icon}.svg`).size(12).flex_none().text_color(ink))
+      .child(text);
+  }
+
+  // A row's state as its pill: the tone's colors and the state's icon.
+  statePill(t, it, state) {
+    const icon = STATE_ICON[state] ?? (it.type === "CheckSuite" ? "circle-slash" : it.type === "Issue" ? "issue" : "pr");
+    return this.tag(t, `inbox-state-${it.id}`, state === "closed" && it.type === "Issue" ? "circle-check" : icon, state, lib.inbox.stateTone(it, state));
+  }
+
+  // Under an open row: chips for how it stands (each opens its page), the last thing done on it, why it
+  // came, and what to do with it.
   details(t, d, it, detail, now) {
     const ci = it.type === "CheckSuite" ? lib.inbox.ciRun(it.title) : null;
+    const web = `https://github.com/${it.repo}`;
     const last = detail?.last;
-    const lines = [
-      detail && [detail.kind === "pr" ? "Pull request" : "Issue", `${detail.state} · opened by @${detail.author}`],
-      detail?.checks && ["Checks", CHECKS[detail.checks] ?? detail.checks],
-      detail?.review && ["Review", detail.review],
-      last && ["Last", `@${last.who} ${last.what} · ${lib.inbox.ago(last.at, now)}`],
-      ci && ["Workflow", ci.workflow],
-      ci && ["Branch", ci.branch],
-      ci && ["Result", ci.outcome],
-      !detail && lib.inbox.detailable(it) && !d.details?.[it.id] && ["State", "Reading it from GitHub…"],
-      ["Why", lib.inbox.why(it.reason)],
+    const [checks, checksTone] = CHECKS[detail?.checks] ?? [];
+    const [review, reviewTone, reviewIcon] = REVIEW[detail?.review] ?? [];
+    const run = this.runs[it.id]?.url;
+    const chips = [
+      detail && this.tag(t, `inbox-d-author-${it.id}`, "user", `@${detail.author}`, "quiet", `https://github.com/${detail.author}`, "Who opened it"),
+      checks && this.tag(t, `inbox-d-checks-${it.id}`, CHECKS_ICON[checksTone], `checks ${checks}`, checksTone, `${it.url}/checks`, "Open its checks"),
+      review && this.tag(t, `inbox-d-review-${it.id}`, reviewIcon, review, reviewTone),
+      ci && this.tag(t, `inbox-d-workflow-${it.id}`, "play", ci.workflow, "quiet", run, "Open this run"),
+      ci && this.tag(t, `inbox-d-branch-${it.id}`, "branch", ci.branch, "quiet", `${web}/tree/${ci.branch}`, "Open the branch"),
     ].filter(Boolean);
-    const button = (id, label, main, action) => h_flex().id(id).flex_none().h(28).px(10).items_center().rounded(7).text_size(12.5).cursor_pointer()
+    const line = (id, icon, color, text, url) => h_flex().id(id).gap(8).items_center().text_size(12.5).text_color(t.muted)
+      .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip("Open it in the browser")
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); }))
+      .child(svg(`mods/inbox/${icon}.svg`).size(13).flex_none().text_color(color))
+      .child(div().min_w(0).truncate().child(text));
+    const button = (id, icon, label, main, action) => h_flex().id(id).flex_none().h(28).px(10).gap(6).items_center().rounded(7).text_size(12.5).cursor_pointer()
       .when(main, (el) => el.bg(t.accent).text_color(t.accent_foreground).hover((s) => s.opacity(0.9)))
       .when(!main, (el) => el.border(1).border_color(t.border).bg(t.raised).text_color(t.foreground).hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
-    return v_flex().id(`inbox-details-${it.id}`).pl(72).pr(16).pb(12).gap(4)
-      .children(lines.map(([name, value]) => h_flex().gap(10).items_start().text_size(12.5)
-        .child(div().w(84).flex_none().text_color(t.dim).child(name))
-        .child(div().flex_1().min_w(0).text_color(t.foreground).child(value))))
-      .child(h_flex().pt(8).gap(8)
-        .child(button(`inbox-open-${it.id}`, "Open in browser", true, (cx) => this.openItem(it, detail, cx)))
-        .child(button(`inbox-details-read-${it.id}`, "Mark as read", false, (cx) => this.markRead([it], cx))));
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .child(svg(`mods/inbox/${icon}.svg`).size(13).flex_none().text_color(main ? t.accent_foreground : t.muted)).child(label);
+    return v_flex().id(`inbox-details-${it.id}`).pl(72).pr(16).pb(14).gap(8)
+      .when(chips.length > 0, (el) => el.child(h_flex().gap(6).items_center().flex_wrap().children(chips)))
+      .when(Boolean(last), (el) => el.child(line(`inbox-d-last-${it.id}`, last.what === "commented" ? "message" : "eye", t.muted, `@${last.who} ${last.what} · ${lib.inbox.ago(last.at, now)}`, last.url)))
+      .when(!detail && lib.inbox.detailable(it) && !d.details?.[it.id], (el) => el.child(line(`inbox-d-wait-${it.id}`, "clock", t.dim, "Reading its state from GitHub…")))
+      .child(line(`inbox-d-why-${it.id}`, REASON_ICON[it.reason] ?? "bell", t.accent, lib.inbox.why(it.reason)))
+      .child(h_flex().pt(4).gap(8)
+        .child(button(`inbox-open-${it.id}`, "external", "Open in browser", true, (cx) => this.openItem(it, detail, cx)))
+        .child(button(`inbox-details-read-${it.id}`, "check", "Mark as read", false, (cx) => this.markRead([it], cx))));
   }
 
   command(c, cx) {
@@ -568,13 +606,14 @@ export default class Inbox extends View {
         .on_click((_e, cx) => this.startNaming({}, "New view", cx)).child("+ New view"));
   }
 
-  // A row of a day's card: a line above all but the first, the last rounded as the card's corners. A
+  // A row of a day's card: a line above all but the first, the last rounded as the card's corners. Its
+  // state is the one pill; why it came is an icon and words with no box, so the two never look alike. A
   // click shows its details under it.
   row(t, d, it, now, first, last) {
     const [icon, color] = TYPE_ICON[it.type] ?? ["bell", null];
-    const [fill, edge, gray] = PILL;
     const detail = lib.inbox.detailOf(d.details, it);
     const state = lib.inbox.stateLabel(it, detail);
+    const ci = it.type === "CheckSuite" ? lib.inbox.ciRun(it.title) : null;
     const busy = this.busy.has(it.id);
     const on = this.selected.has(it.id);
     const open = this.open === it.id;
@@ -583,7 +622,12 @@ export default class Inbox extends View {
     const slot = this.selecting ? this.checkbox(t, `inbox-pick-${it.id}`, on)
       : this.hovered === it.id && !busy ? this.checkbox(t, `inbox-pick-${it.id}`, false).on_click((_e, cx) => { cx.stop_propagation(); this.pick(it.id, false, cx); })
       : div().size(7).flex_none().rounded(4).bg(t.accent);
-    const pill = (text, tone) => div().flex_none().px(8).py(1).rounded(10).bg(fill).border(1).border_color(edge).text_size(11).font_medium().text_color(tone).child(text);
+    const sep = () => div().flex_none().child("·");
+    const meta = h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
+      .child(div().min_w(0).truncate().child(it.repo))
+      .when(Boolean(it.number), (el) => el.child(sep()).child(div().flex_none().child(`#${it.number}`)))
+      .when(Boolean(ci), (el) => el.child(sep()).child(svg("mods/inbox/branch.svg").size(12).flex_none().text_color(t.dim)).child(div().min_w(0).truncate().child(ci.branch)))
+      .child(sep()).child(div().flex_none().child(lib.inbox.ago(it.updatedAt, now)));
     const line = h_flex().id(`inbox-row-${it.id}`).flex_none().px(16).py(10).gap(12).items_center()
       .cursor_pointer().hover((s) => s.bg(t.hover)).when(last && !open, (el) => el.rounded_b(9))
       .on_click((e, cx) => {
@@ -594,10 +638,12 @@ export default class Inbox extends View {
       .child(div().size(16).flex_none().flex().items_center().justify_center().child(slot))
       .child(svg(`mods/inbox/${icon}.svg`).size(16).flex_none().text_color(color ?? t.muted))
       .child(v_flex().flex_1().min_w(0).gap(3)
-        .child(div().truncate().text_size(13.5).text_color(t.foreground).child(it.title))
-        .child(div().truncate().text_size(12).text_color(t.dim).child([it.repo, it.number && `#${it.number}`, lib.inbox.ago(it.updatedAt, now)].filter(Boolean).join(" · "))))
-      .when(Boolean(state), (el) => el.child(pill(state, gray)))
-      .child(pill(lib.inbox.reasonLabel(it.reason), t.accent))
+        .child(div().truncate().text_size(13.5).text_color(t.foreground).child(ci?.workflow ?? it.title))
+        .child(meta))
+      .when(Boolean(state), (el) => el.child(this.statePill(t, it, state)))
+      .child(h_flex().flex_none().gap(5).items_center().text_size(11.5).text_color(t.muted)
+        .child(svg(`mods/inbox/${REASON_ICON[it.reason] ?? "bell"}.svg`).size(12).flex_none().text_color(t.muted))
+        .child(lib.inbox.reasonLabel(it.reason)))
       .child(this.hovered === it.id && !busy
         ? div().id(`inbox-read-${it.id}`).size(28).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim)
           .hover((s) => s.bg(t.raised)).tooltip("Mark as read")
@@ -605,7 +651,8 @@ export default class Inbox extends View {
           .on_hover((on, cx) => { this.hoveredCheck = on ? it.id : null; cx.notify(); })
           .on_click((_e, cx) => { cx.stop_propagation(); this.markRead([it], cx); })
           .child(svg("mods/inbox/check.svg").size(14).text_color(this.hoveredCheck === it.id ? t.accent : t.dim))
-        : div().size(28).flex_none());
+        : div().size(28).flex_none().flex().items_center().justify_center()
+          .child(svg(`mods/inbox/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
     return v_flex().id(`inbox-item-${it.id}`).flex_none()
       .when(!first, (el) => el.border_t(1).border_color(t.border)).when(last, (el) => el.rounded_b(9))
       .when(on, (el) => el.bg(t.selected)).when(busy, (el) => el.opacity(0.5))

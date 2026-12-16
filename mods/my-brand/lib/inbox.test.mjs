@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   toItem, parseResponse, nextLink, visible, matches, search, addRule, removeValue, parseFilters,
   move, describe, choices, toggleValue, flipRule, dropRule, pickValues, arrivals, news, groups, ago, ALL,
-  ciRun, pickRun, detailable, detailQuery, parseDetails, detailOf, stateLabel, target, why,
+  ciRun, pickRun, detailable, detailQuery, parseDetails, detailOf, stateLabel, stateTone, target, why,
 } from "./inbox.js";
 
 const thread = (over = {}) => ({
@@ -280,4 +280,11 @@ test("Open in browser goes to the comment, else to a review just made, else to t
 test("a reason says why the notification came", () => {
   assert.equal(why("review_requested"), "Your review was requested");
   assert.equal(why("some_new_reason"), "some new reason");
+});
+
+test("a state's tone: resolved, open, failed, cancelled, passed, or neither good nor bad", () => {
+  const pr = { type: "PullRequest" }, issue = { type: "Issue" }, ci = { type: "CheckSuite" };
+  assert.deepEqual(["merged", "closed", "open", "draft"].map((s) => stateTone(pr, s)), ["done", "quiet", "open", "quiet"]);
+  assert.deepEqual(["closed", "not planned", "open"].map((s) => stateTone(issue, s)), ["done", "quiet", "open"]);
+  assert.deepEqual(["failed", "timed out", "cancelled", "succeeded", "skipped"].map((s) => stateTone(ci, s)), ["bad", "bad", "warn", "good", "quiet"]);
 });
