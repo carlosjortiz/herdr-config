@@ -20,6 +20,8 @@
 //   --log <file>  also append each line printed to this file (the modal reads it while the run goes on)
 //   --repos       print the code repository of --folder as JSON and stop: the folder itself when it
 //                 is a checkout, else none (what it holds inside does not count)
+//   --checkouts '<json list>'  print which of those folders are repositories as JSON and stop:
+//                 { <folder>: "main" | "linked" (a worktree) | null }
 //   --issues      print the open issues of --repo as JSON and stop, each with the branch and the
 //                 worktree it already has (the dialog's list)
 //   --agent <key> --agent-run '<json argv>'  the agent the session runs (default: Claude Code). Claude
@@ -61,7 +63,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,8 +120,15 @@ const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(roo
 function settingsFor(folder) {
   const shared = json(readFileSync(join(HERE, "..", "shared.json"), "utf8"));
   const roots = (shared.workspaces ?? []).flatMap((w) => w.roots ?? []);
-  const root = roots.filter((r) => under(folder, r)).sort((a, b) => b.length - a.length)[0];
-  if (!root) fail(`${folder} is in no herdr workspace (shared.json roots)`);
+  // A workspace can have no root folder (its spaces were put there by hand): its root is then the
+  // outermost folder above this one that has settings.
+  let outermost = null;
+  for (let dir = resolve(folder); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".wade", "tasks.json"))) outermost = dir;
+    if (dirname(dir) === dir) break;
+  }
+  const root = roots.filter((r) => under(folder, r)).sort((a, b) => b.length - a.length)[0] ?? outermost;
+  if (!root) fail(`${folder} is in no herdr workspace (shared.json roots) and no folder above it has .wade/tasks.json`);
   if (!existsSync(join(root, ".wade", "tasks.json"))) fail(`the workspace ${root} has no .wade/tasks.json`);
   const files = [];
   for (let dir = resolve(folder); ; dir = dirname(dir)) {
@@ -405,13 +414,19 @@ function main() {
       issue: { type: "string" }, text: { type: "string" }, task: { type: "string" }, stage: { type: "string", default: "todo" },
       existing: { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false },
       background: { type: "boolean", default: false },
-      log: { type: "string" }, repos: { type: "boolean", default: false }, issues: { type: "boolean", default: false },
+      log: { type: "string" }, repos: { type: "boolean", default: false }, issues: { type: "boolean", default: false }, checkouts: { type: "string" },
       agent: { type: "string" }, "agent-run": { type: "string" }, model: { type: "string" }, where: { type: "string" },
     },
   });
   if (opts.log) {
     mkdirSync(dirname(opts.log), { recursive: true });
     logFile = opts.log;
+  }
+  if (opts.checkouts) {
+    // A checkout's .git is a folder, a worktree's a file.
+    const kind = (folder) => statSync(join(folder, ".git"), { throwIfNoEntry: false });
+    emit({ checkouts: Object.fromEntries(json(opts.checkouts).map((f) => [f, kind(f) ? (kind(f).isDirectory() ? "main" : "linked") : null])) });
+    return 0;
   }
   if (opts.repos) {
     if (!opts.folder) fail("give --folder <space folder>");

@@ -2,9 +2,9 @@
 // Keyboard first, one step at a time: Workspace, Space, Repo (only when the space has several),
 // then Issue. Each step is a search field over a list: typing filters it, ↑↓ moves, ↵ picks and
 // moves the pick up to the chips row; Alt+← goes back a step and Alt+→ on to the next with the
-// highlighted row. A workspace's own root is a space like the others. Space follows herdr's tree of
-// spaces, one level at a time: a space with subspaces opens them, with itself as the first row ("this
-// space"), so any level is a place to stop; Alt+← goes up a level. In the Issue step a
+// highlighted row. Space shows the workspace's spaces as the sidebar does (same order, icons and
+// indents), each subspace under its parent: any level can be picked, and each row says whether its
+// folder is a repo, and how many of its subspaces are. A filter keeps the parents of what matches. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
 // task from the text. Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
@@ -21,20 +21,23 @@
 // reads, so one line shows the step under way; the dialog closes once the new session is up.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, Scrollbar } from "gpui-base";
 import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand, focused } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const POLL_MS = 150;
 const ROWS = 7;
+// The tree of spaces scrolls past this height: ten rows and half of the next.
+const TREE_HEIGHT = 440;
 const DEFAULT_AGENT = "claude";
 // The agents new-menu lists per machine ("" = this computer), as the anchor shows them.
 const KNOWN = "new-menu.agents";
 const STEPS = ["workspace", "space", "repo", "issue"];
 
-// The sidebar's marks (my-spaces): a workspace's badge, a space's avatar (its color, its type's icon
-// or its first letter). Kept in step with workspaceBadge() and row() there.
+// The sidebar's marks (my-spaces): a workspace's badge; a top space's avatar (its color, its type's
+// icon or its first letter); a subspace's plain gray icon, indented. Kept in step with
+// workspaceBadge() and row() there.
 const WS_COLORS = { ansi4: "#5b8def", ansi6: "#22a99a", ansi2: "#3fae6a", ansi3: "#e3814f", ansi1: "#d9649a", ansi5: "#8b7cf6", neutral: null };
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
@@ -56,12 +59,27 @@ function spaceAvatar(s, size, t) {
     .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
 }
 
+// A space as its sidebar row draws it: a subspace (depth > 0) by its type's icon alone.
+function spaceMark(s, depth, t) {
+  if (!depth) return spaceAvatar(s, 18, t);
+  const type = TYPE_ICONS[(shared("space.types") ?? {})[s.id]];
+  return svg(type ? `mods/my-spaces/icons/${type}.svg` : "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).filter((w) => (w.roots ?? []).length);
+// Herdr's spaces and workspaces, read once when the dialog opens: the tree asks for them many times
+// per key, and each read is a call to the app.
+let world = null;
+function look() {
+  const list = shared("workspaces");
+  world = { spaces: spaces(), workspaces: Array.isArray(list) ? list : [], subs: shared("subspaces") ?? {}, stored: shared("space.workspace") ?? {} };
+  world.members = new Map();
+}
+const workspaces = () => world.workspaces;
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const isNumber = (q) => /^#?\d+$/.test(q.trim());
 
@@ -76,39 +94,77 @@ function ranked(list, query, nameOf) {
     .map((r) => r.it);
 }
 
-// The spaces of a workspace a task can go to: on this computer, under its roots or a root itself (the
-// space named as the workspace), and not a worktree's (a task's worktree comes from its repo).
-function spacesIn(ws) {
-  const seen = new Set();
-  return spaces()
-    .filter((s) => !s.machine && s.folder && ws.roots.some((r) => under(s.folder, r)) && !norm(s.folder).includes("/.worktrees/"))
-    .filter((s) => (seen.has(norm(s.folder)) ? false : seen.add(norm(s.folder))))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-// herdr's tree of spaces, among those a task can go to (`list`): a space's parent, its subspaces, the
-// spaces with no parent there, and the spaces above one, outermost first.
-const parentOf = (s, list) => list.find((x) => x.id === (shared("subspaces") ?? {})[s.id]) ?? null;
-const childrenOf = (s, list) => list.filter((x) => (shared("subspaces") ?? {})[x.id] === s.id);
-const topSpaces = (list) => list.filter((s) => !parentOf(s, list));
+const parentOf = (s, list) => (world.subs[s.id] && world.subs[s.id] !== s.id && list.find((x) => x.id === world.subs[s.id])) || null;
+const childrenOf = (s, list) => list.filter((x) => parentOf(x, list)?.id === s.id);
+// The spaces above one, outermost first.
 function ancestorsOf(s, list) {
   const out = [];
-  for (let p = parentOf(s, list); p && !out.includes(p) && p !== s; p = parentOf(p, list)) out.unshift(p);
+  for (let p = parentOf(s, list); p && p.id !== s.id && !out.includes(p); p = parentOf(p, list)) out.unshift(p);
+  return out;
+}
+
+// The workspace a space shows under in the sidebar (own() in my-spaces): its top parent's, which is the
+// one picked from its menu, else the one whose root folder holds it (the deepest), else the one it was
+// first seen in.
+function workspaceOf(s, all = world.spaces) {
+  const list = workspaces();
+  const top = ancestorsOf(s, all)[0] ?? s;
+  const stored = world.stored[top.id];
+  const byId = (id) => list.find((w) => w.id === id) ?? null;
+  if (stored?.manual && byId(stored.ws)) return byId(stored.ws);
+  return rootedIn(top.folder, list) ?? byId(stored?.ws);
+}
+
+function rootedIn(folder, list = workspaces()) {
+  const held = list.flatMap((w) => (w.roots ?? []).filter((r) => under(folder, r)).map((r) => ({ w, depth: norm(r).length })));
+  return held.sort((a, b) => b.depth - a.depth)[0]?.w ?? null;
+}
+
+// The spaces of a workspace a task can go to, in the sidebar's order: on this computer, and not a
+// worktree's (a task's worktree comes from its repo).
+const WORKTREE = /\/\.worktrees\/|\/\.orca\/workspaces\/|\/\.herdr\/worktrees\//;
+function spacesIn(ws) {
+  if (world.members.has(ws.id)) return world.members.get(ws.id);
+  const seen = new Set();
+  const mine = world.spaces
+    .filter((s) => !s.machine && s.folder && !WORKTREE.test(norm(s.folder)) && workspaceOf(s)?.id === ws.id)
+    .filter((s) => (seen.has(norm(s.folder)) ? false : seen.add(norm(s.folder))));
+  world.members.set(ws.id, mine);
+  return mine;
+}
+
+// Those spaces as the sidebar's tree, flat: [{ s, depth }], each subspace under its parent. With
+// `from`, that space and what is under it.
+function treeOf(list, from = null) {
+  const out = [];
+  const walk = (s, depth) => {
+    if (out.some((x) => x.s.id === s.id)) return;
+    out.push({ s, depth });
+    for (const kid of childrenOf(s, list)) walk(kid, depth + 1);
+  };
+  if (from) walk(from, 0);
+  else {
+    for (const s of list) if (!parentOf(s, list)) walk(s, 0);
+    for (const s of list) walk(s, 0); // parents that point at each other
+  }
   return out;
 }
 
 export default class CreateTask extends View {
   init(_props, cx) {
+    look();
     this.phase = "form"; // form | running | ask | exists | error
-    this.path = []; // the spaces opened on the way down the tree, outermost first
-    this.floor = 0; // how many of them Alt+← never leaves (an anchor's own space)
+    this.top = null; // the space whose part of the tree shows: an anchor's own, with its subspaces
+    this.checkouts = {}; // space folder -> "main" | "linked" | null: whether the folder is a repo
+    this.treeScroll = ScrollHandle.new();
+    this.readCheckouts(cx);
     this.stage = "todo";
     this.text = "";
     this.at = 0;
     this.repos = new Map(); // space folder -> [{ name, path }], null while read
     this.issues = new Map(); // repo path -> [{ number, title, branch, worktree }], null while read
     this.input = InputState.new({ placeholder: "" });
-    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.at = 0; this.problem = ""; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.problem = ""; this.moveTo(this.firstMatch()); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.enterOnce(cx, "submit"));
     this.agentInput = InputState.new({ placeholder: "Search agents" });
     this.agentInput.on("change", (_e, cx) => { this.agentText = this.agentInput.value(); this.agentAt = 0; cx.notify(); });
@@ -145,39 +201,33 @@ export default class CreateTask extends View {
     if (p.task) {
       this.task = p.task;
       const at = p.task.cwd;
-      this.ws = workspaces().find((w) => w.roots.some((r) => under(at, r))) ?? null;
       const held = spaces().filter((s) => !s.machine && s.folder && under(at, s.folder)).sort((a, b) => b.folder.length - a.folder.length)[0];
-      this.space = { name: held?.name ?? at.split(/[\\/]/).filter(Boolean).pop(), folder: at };
+      this.ws = held ? workspaceOf(held) : rootedIn(at);
+      this.space = { id: held?.id, name: held?.name ?? at.split(/[\\/]/).filter(Boolean).pop(), folder: at };
       this.locked = new Set(["workspace", "space"]);
       return this.go("repo", cx);
     }
     // From an anchor the space is given and locked; from the palette it is the focused one, unlocked.
     const palette = !p.global && !p.space;
     const own = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
-    const root = own && workspaces().find((w) => w.roots.some((r) => norm(r) === norm(own.folder)));
-    const ws = own && (root ?? workspaces().find((w) => w.roots.some((r) => under(own.folder, r))));
+    const ws = own ? workspaceOf(own) : null;
+    const all = ws ? spacesIn(ws) : [];
+    const inTree = all.find((s) => s.id === own.id);
+    // A workspace's own space: its root folder, or the folder every other space of it is in.
+    const root = Boolean(own && ws) && ((ws.roots ?? []).some((r) => norm(r) === norm(own.folder)) || (all.length > 1 && all.every((s) => under(s.folder, own.folder))));
     this.locked = new Set();
-    if (!p.global && ws && !root) {
-      this.ws = ws;
-      const all = spacesIn(ws);
-      const inTree = all.find((s) => s.id === own.id);
-      const kids = inTree ? childrenOf(inTree, all) : [];
-      if (!palette && kids.length) {
-        // The anchor of a space with subspaces: here or one of them, never above it.
-        this.path = [inTree];
-        this.floor = 1;
-        this.locked.add("workspace");
-        return this.go("space", cx);
-      }
-      this.path = inTree ? [...ancestorsOf(inTree, all), ...(kids.length ? [inTree] : [])] : [];
-      this.space = own;
-      if (!palette) this.locked.add("workspace").add("space");
-      this.go("repo", cx);
-    } else if (!p.global && root) {
-      this.ws = root;
-      if (!palette) this.locked.add("workspace");
+    if (p.global || !ws) return this.go("workspace", cx);
+    this.ws = ws;
+    if (!palette) this.locked.add("workspace");
+    if (root || (!palette && inTree && childrenOf(inTree, all).length)) {
+      // Here or a space under it; the workspace's own space offers the whole workspace.
+      if (!root) this.top = inTree;
       this.go("space", cx);
-    } else this.go("workspace", cx);
+      return this.moveTo(this.rows().findIndex((r) => r.id === `sp-${own.id}`));
+    }
+    this.space = own;
+    if (!palette) this.locked.add("space");
+    this.go("repo", cx);
   }
 
   installedAgents(list) {
@@ -215,7 +265,6 @@ export default class CreateTask extends View {
 
   // The step Alt+← goes back to: the one before, past a Repo step that had one repo, never into a locked one.
   backTo() {
-    if (this.step === "space" && this.path.length > this.floor) return "space";
     const steps = this.steps();
     for (let j = steps.indexOf(this.step) - 1; j >= 0; j--) {
       const step = steps[j];
@@ -228,17 +277,49 @@ export default class CreateTask extends View {
 
   back(cx) {
     const step = this.backTo();
-    // Up a level of the tree of spaces.
-    if (step && this.step === "space" && this.path.length > this.floor) {
-      this.path.pop();
-      return this.go("space", cx);
-    }
+    const { ws, space } = this;
     if (step) {
-      if (step === "workspace") { this.ws = null; this.space = null; this.repo = null; this.path = []; }
+      if (step === "workspace") { this.ws = null; this.space = null; this.repo = null; }
+      // A worktree's space is not in the tree: the space of the checkout it is in stands for it.
+      const listed = step === "space" ? spacesIn(ws) : [];
+      const held = listed.find((s) => s.id === space?.id) ?? listed.filter((s) => under(space?.folder, s.folder)).sort((a, b) => b.folder.length - a.folder.length)[0];
+      const was = step === "workspace" ? `ws-${ws?.id}` : step === "space" ? `sp-${held?.id}` : null;
       if (step === "space") { this.space = null; this.repo = null; }
       if (step === "repo") this.repo = null;
-      return this.go(step, cx);
+      this.go(step, cx);
+      // Back on the row it left from.
+      if (was) this.moveTo(this.rows().findIndex((r) => r.id === was));
     }
+  }
+
+  // Which spaces' folders are repos, for the tree's rows: one look at the disk for all of them.
+  readCheckouts(cx) {
+    const folders = [...new Set(spaces().filter((s) => !s.machine && s.folder).map((s) => s.folder))];
+    if (!folders.length) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [SCRIPT(), "--checkouts", JSON.stringify(folders)], { timeout: 20000 });
+        const found = lines(r.stdout).find((e) => e.checkouts)?.checkouts ?? {};
+        this.checkouts = Object.fromEntries(Object.entries(found).map(([folder, kind]) => [norm(folder), kind]));
+        cx.notify();
+      } catch {}
+    });
+  }
+
+  // Highlight row `i`, in view.
+  moveTo(i) {
+    this.at = Math.max(0, i);
+    if (this.step === "space") this.treeScroll.scroll_to_item(this.at);
+  }
+
+  // The row a filter highlights: in the tree, the first whose own name matches (one that starts with
+  // the text before one that holds it), not a parent that only leads to it.
+  firstMatch() {
+    const q = fold(this.text.trim());
+    if (this.step !== "space" || !q) return 0;
+    const names = this.rows().map((r) => fold(r.name));
+    const starts = names.findIndex((n) => n.startsWith(q));
+    return starts >= 0 ? starts : names.findIndex((n) => n.includes(q));
   }
 
   loadRepos(folder, cx) {
@@ -266,15 +347,6 @@ export default class CreateTask extends View {
     });
   }
 
-  // A space with subspaces opens them; one with none is where the task goes.
-  pickSpace(s, cx) {
-    if (childrenOf(s, spacesIn(this.ws)).length) {
-      this.path.push(s);
-      return this.go("space", cx);
-    }
-    this.chooseSpace(s, cx);
-  }
-
   chooseSpace(s, cx) {
     this.space = s;
     this.go("repo", cx);
@@ -294,16 +366,20 @@ export default class CreateTask extends View {
         pick: (cx) => { this.ws = w; this.go("space", cx); },
       }));
     if (this.step === "space") {
-      // One level of the tree: the workspace's top spaces, or the opened space ("this space", first) and its subspaces.
-      const all = this.ws ? spacesIn(this.ws) : [];
-      const open = this.path.at(-1);
-      const here = open ? ranked([open], q, (s) => s.name).map((s) => ({
-        id: "sp-here", name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder, aside: "this space", pick: (cx) => this.chooseSpace(s, cx),
-      })) : [];
-      return [...here, ...ranked(open ? childrenOf(open, all) : topSpaces(all), q, (s) => s.name).map((s) => {
-        const kids = childrenOf(s, all).length;
-        return { id: `sp-${s.id}`, name: s.name, mark: (t) => spaceAvatar(s, 20, t), detail: s.folder, aside: kids ? plural(kids, "subspace") : "", pick: (cx) => this.pickSpace(s, cx) };
-      })];
+      const list = this.ws ? spacesIn(this.ws) : [];
+      const tree = treeOf(list, this.top);
+      const want = fold(q.trim());
+      // What matches, with the parents that lead to it.
+      const hits = new Set(tree.filter((x) => fold(x.s.name).includes(want)).flatMap((x) => [x.s, ...ancestorsOf(x.s, list)]).map((s) => s.id));
+      const isRepo = (s) => Boolean(this.checkouts[norm(s.folder)]);
+      return tree.filter((x) => hits.has(x.s.id)).map(({ s, depth }) => {
+        const inside = treeOf(list, s).slice(1).filter((x) => isRepo(x.s)).length;
+        return {
+          id: `sp-${s.id}`, name: s.name, depth, mark: (t) => spaceMark(s, depth, t), tip: s.folder,
+          detail: inside ? `${plural(inside, "repo")} inside` : "", repo: this.checkouts[norm(s.folder)] === undefined ? undefined : isRepo(s),
+          pick: (cx) => this.chooseSpace(s, cx),
+        };
+      });
     }
     if (this.step === "repo")
       return ranked(this.repos.get(norm(this.space?.folder)) ?? [], q, (r) => r.name).map((r) => ({
@@ -459,8 +535,8 @@ export default class CreateTask extends View {
       this.agentAt = n ? ((this.agentAt ?? 0) + (k === "down" ? 1 : n - 1)) % n : 0;
       cx.notify();
     } else if (k === "down" || k === "up") {
-      const n = Math.min(this.rows().length, ROWS);
-      this.at = n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0;
+      const n = this.step === "space" ? this.rows().length : Math.min(this.rows().length, ROWS);
+      this.moveTo(n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0);
       cx.notify();
     } else if (alt && !control && !shift && (k === "left" || k === "right")) this.moveOnce(cx, k === "left" ? "back" : "forward", "key");
     else if (k === "tab" && !control && !alt && !this.task) { this.stage = this.stage === "todo" ? "backlog" : "todo"; cx.notify(); }
@@ -484,17 +560,20 @@ export default class CreateTask extends View {
   }
 
   chips(t) {
-    const chip = (step, label, value, extra) => h_flex().id(`chip-${step}`).h(28).px(10).gap(8).items_center().rounded(7).border(1)
+    const chip = (step, label, value, extra, mark) => h_flex().id(`chip-${step}`).h(28).px(10).gap(8).items_center().rounded(7).border(1)
       .border_color(t.border).bg(t.background).text_size(12.5).flex_none()
       .when(this.locked.has(step), (el) => el.child(this.lock(t)))
       .child(div().text_color(t.muted).child(label))
+      .when(Boolean(mark), (el) => el.child(mark))
       .child(div().text_color(t.foreground).child(value))
       .when(Boolean(extra), (el) => el.child(div().text_color(t.muted).child(extra)));
     const list = [];
-    if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name));
-    // The way down the tree, then the space picked.
-    const way = [...this.path, ...(this.space && !this.path.some((s) => s.id === this.space.id) ? [this.space] : [])];
-    if (way.length) list.push(chip("space", "Space", way.map((s) => s.name).join(" › "), this.space?.branch ? `· ${this.space.branch}` : ""));
+    if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name, "", workspaceBadge(this.ws, 18, t)));
+    // The space picked, after the spaces it is under.
+    if (this.space) {
+      const above = this.space.id ? ancestorsOf(this.space, world.spaces) : [];
+      list.push(chip("space", "Space", [...above, this.space].map((s) => s.name).join(" › "), this.space.branch ? `· ${this.space.branch}` : "", spaceMark(this.space, above.length, t)));
+    }
     if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
     if (this.phase === "running" && this.what?.issue) list.push(chip("issue", "Issue", `#${this.what.issue}`, this.stage === "todo" ? "To do" : "Backlog"));
     return list.length ? h_flex().flex_wrap().gap(8).children(list) : null;
@@ -515,7 +594,7 @@ export default class CreateTask extends View {
       .when(this.phase === "form", (el) => el.child(this.kbd(t, "Alt+A")))
       .child(div().flex_1())
       .when(this.phase === "form", (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.muted).children(
-        steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s[0].toUpperCase() + s.slice(1))]))));
+        steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s === "issue" ? "Task" : s[0].toUpperCase() + s.slice(1))]))));
   }
 
   agentMenu(t) {
@@ -537,27 +616,32 @@ export default class CreateTask extends View {
   }
 
   row(t, r, i, digits) {
-    const on = i === Math.min(this.at, ROWS - 1);
+    const on = i === this.at;
     const badge = { worktree: ["worktree open", t.done], branch: ["has a branch", t.working], new: ["new", t.muted] }[r.badge];
     return h_flex().id(r.id).min_h(40).px(10).gap(10).items_center().rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => r.pick(cx))
+      .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
+      .when(Boolean(r.depth), (el) => el.pl(10 + 22 * r.depth))
       .when(Boolean(r.mark), (el) => el.child(r.mark(t)))
       .when(Boolean(r.fresh), (el) => el.child(svg("mods/workspace-chrome/plus.svg").size(13).flex_none().text_color(t.foreground)))
       .when(r.number !== undefined, (el) => el.child(div().w(14 + 8 * digits).flex_none().text_size(12.5).text_color(t.accent).child(`#${r.number}`)))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(r.name))
       .when(Boolean(r.detail), (el) => el.child(div().flex_none().max_w(240).truncate().text_size(11.5).text_color(t.muted).child(r.detail)))
       .when(r.aside !== undefined, (el) => el.child(div().w(96).ml(14).flex_none().text_size(11.5).text_color(t.muted).text_right().child(r.aside)))
+      .when(r.repo !== undefined, (el) => el.child(div().flex_none().px(5).rounded(4).border(1).text_size(11)
+        .border_color(r.repo ? t.ansi10 || t.ansi2 : t.border).text_color(r.repo ? t.ansi10 || t.ansi2 : t.muted).child(r.repo ? "repo" : "no repo")))
       .when(Boolean(badge), (el) => el.child(div().flex_none().px(5).rounded(4).border(1).border_color(badge[1]).text_size(11).text_color(badge[1]).child(badge[0])))
       .child(this.kbd(t, "↵").when(!on, (el) => el.invisible()));
   }
 
   form(t) {
-    const rows = this.rows().slice(0, ROWS);
+    const tree = this.step === "space";
+    const rows = tree ? this.rows() : this.rows().slice(0, ROWS);
     const digits = Math.max(1, ...rows.filter((r) => r.number !== undefined).map((r) => String(r.number).length));
     const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
-    const label = { workspace: "Workspace", space: "Space", repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
+    const label = { workspace: "Workspace", space: this.top ? `${this.top.name}, or a space inside it` : `Space of ${this.ws?.name}: any level`, repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
     const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.",
       issue: !this.repo ? "This space has no repo: describe the task, and it runs here." : this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
     const back = this.backTo();
@@ -568,7 +652,11 @@ export default class CreateTask extends View {
       .child(v_flex().gap(2)
         .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
         .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
-        .when(!loading, (el) => el.children(rows.map((r, i) => this.row(t, r, i, digits)))))
+        .when(tree && rows.length > 0, (el) => el.child(div().relative()
+          .child(v_flex().id("space-tree").max_h(TREE_HEIGHT).overflow_y_scroll().track_scroll(this.treeScroll).gap(2)
+            .children(rows.map((r, i) => this.row(t, r, i, digits).flex_none())))
+          .child(Scrollbar.vertical("space-tree").absolute().inset_0())))
+        .when(!loading && !tree, (el) => el.children(rows.map((r, i) => this.row(t, r, i, digits)))))
       .when(this.step === "issue", (el) => el.child(h_flex().gap(8).items_center().text_size(12)
         .child(div().text_color(t.muted).child("Stage"))
         .child(this.stageChip(t, "todo", "To do · start now"))

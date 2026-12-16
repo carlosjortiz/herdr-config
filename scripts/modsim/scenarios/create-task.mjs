@@ -46,19 +46,23 @@ export default {
       space("spW", 4, `${SANDBOX}\\.worktrees\\feat-2-x`, [tab("t4", 1)], { name: "feat-2-x" }),
       space("spC", 5, CAOS, [tab("t5", 1)], { name: "caos-devspace" }),
       space("spDR", 6, `${DEVSPACE}\\repos\\space-dev`, [tab("t6", 1)], { name: "space-dev-repo" }),
+      space("spB", 7, "D:\\bitallink\\logo", [tab("t7", 1)], { name: "logo" }),
     ],
     panes: [], agents: [], focused: { space: "spS", tab: "t2", pane: null },
     shared: {
       workspaces: [
         { id: "w1", name: "personal", icon: "user", style: "filled", color: "ansi3", roots: ["D:\\personal"] },
         { id: "w2", name: "bussinet", roots: ["D:\\businet"] },
+        { id: "w3", name: "bitallink", icon: "rocket", style: "plain", color: "ansi2", roots: [] },
       ],
       "new-menu.agents": { "": AGENTS },
       subspaces: { spW: "spS", spX: "spS", spDR: "spD" },
-      "space.types": { spD: "devspace" },
+      "space.types": { spD: "devspace", spDR: "code" },
+      "space.workspace": { spB: { ws: "w3", manual: true } },
     },
   },
   exec(a) {
+    if (a.args.includes("--checkouts")) return ok(line({ checkouts: Object.fromEntries(JSON.parse(a.args.at(-1)).map((f) => [f, f === SANDBOX || f.endsWith("\\repos\\space-dev") ? "main" : null])) }));
     if (a.args.includes("--repos")) return ok(line({ repos: REPOS[a.args[a.args.indexOf("--folder") + 1]] ?? [] }));
     if (a.args.includes("--issues")) return ok(line({ issues: ISSUES }));
     return ok(line({ step: "config", label: "Reading settings…" }) + line(answer));
@@ -68,12 +72,12 @@ export default {
   },
   // A run takes a while, as the real script does, so the dialog polls its log meanwhile.
   latency(kind, args) {
-    return kind === "exec" && !args.args.includes("--repos") && !args.args.includes("--issues") ? 300 : 50;
+    return kind === "exec" && !args.args.includes("--repos") && !args.args.includes("--checkouts") && !args.args.includes("--issues") ? 300 : 50;
   },
   async play(sim, View) {
     const text = () => { sim.frame(true); return JSON.stringify(serialize(sim.tree)); };
     const check = (cond, msg) => { if (!cond) sim.errors.push(`check failed: ${msg}`); };
-    const runs = () => sim.trace.filter((e) => e.kind === "exec" && !e.args.includes("--repos") && !e.args.includes("--issues"));
+    const runs = () => sim.trace.filter((e) => e.kind === "exec" && !e.args.includes("--repos") && !e.args.includes("--checkouts") && !e.args.includes("--issues"));
     const arg = (name) => { const a = runs().at(-1)?.args ?? []; return a.includes(name) ? a[a.indexOf(name) + 1] : undefined; };
     const type = async (value, input = "input") => { sim.view[input].set_value(value); sim.view[input].emit("change", {}, sim.cx()); await sim.advance(10); };
     const key = async (k, modifiers = {}) => { await sim.click("create-task", "on_key_down", { key: k, modifiers }); await sim.advance(200); };
@@ -93,7 +97,7 @@ export default {
     check(text().includes("ws-w1") && !text().includes("chip-workspace"), "Alt+← goes back to Workspace");
     await type("per");
     await key("enter");
-    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("1 subspace") && !text().includes("sp-spDR") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "the top spaces show their avatar, folder and subspace count; a subspace waits inside its space");
+    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("sp-spDR") && text().includes(DEVSPACE.replace(/\\/g, "\\\\")), "the tree shows every space with its mark and folder");
     await type("sand");
     check(text().includes("sp-spS") && !text().includes("sp-spD") && !text().includes("sp-spW") && !text().includes("sp-spRoot"), "spaces filter; no worktree");
     await key("enter");
@@ -264,29 +268,36 @@ export default {
     await sim.advance(400);
     check(runs().length === before9 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === "D:\\personal" && arg("--text") === "Review the week's notes", "the task goes to the folder, with no repo");
 
-    // 10. The tree of spaces, a level at a time: a space with subspaces opens them, itself first, so any
-    // level is a place to stop; Alt+← goes up a level. From that space's anchor it starts there, never above.
+    // 10. The tree of spaces, as the sidebar draws it: the sidebar's order, a subspace under its parent
+    // with its type's plain icon, and each row says whether its folder is a repo. Any level is one pick.
     await mount({ global: true, overlay: "ov15" });
     await type("per");
     await key("enter");
-    await type("space");
-    await key("enter");
-    check(text().includes("sp-here") && text().includes("this space") && text().includes("sp-spDR") && !text().includes("sp-spS"), "a space with subspaces opens: itself first, then them");
-    check(text().includes("chip-space") && !text().includes("chip-issue"), "the chip shows the way down");
-    await key("left", { alt: true });
-    check(text().includes("sp-spS") && text().includes("sp-spD") && !text().includes("sp-here"), "Alt+← goes up a level");
-    await type("space");
-    await key("enter");
-    await key("enter");
-    await sim.advance(300);
-    check(text().includes("issue-1072") && !text().includes("sp-here"), "↵ on the first row stops at the space itself");
-    await key("left", { alt: true });
-    check(text().includes("sp-here") && text().includes("sp-spDR"), "back from Issue returns to that level");
-    await key("down");
+    const order = ["sp-spRoot", "sp-spS", "sp-spD", "sp-spDR"].map((id) => text().indexOf(`"${id}"`));
+    check(order.every((at, i) => at > (order[i - 1] ?? 0)), `the sidebar's order, the subspace under its parent (${order})`);
+    check(text().includes("mods/my-spaces/icons/brain.svg") && text().includes("mods/my-spaces/icons/code.svg") && text().includes("1 repo inside"), "type icons, and the repos a space holds");
+    check((text().match(/"no repo"/g) ?? []).length === 2 && (text().match(/"repo"/g) ?? []).length === 2, "each row says repo or no repo");
+    sim.snapshot("tree");
+    await type("space-dev-r");
+    check(text().includes('"sp-spD"') && text().includes('"sp-spDR"') && !text().includes("sp-spS"), "a filter keeps the parent of what matches");
     await key("enter");
     await sim.advance(300);
-    check(text().includes("space-dev › space-dev-repo") && text().includes("What the task is about"), "a subspace picked: the way down in the chip (no repo in the fake: a description)");
+    check(text().includes("space-dev › space-dev-repo") && text().includes("What the task is about"), "and ↵ picks the match, not its parent (no repo in the fake: a description)");
+    await key("left", { alt: true });
+    check(sim.view.rows()[sim.view.at]?.id === "sp-spDR", "Alt+← goes back to the tree, on the space it left");
+    await type("space");
+    await key("enter");
+    await sim.advance(300);
+    check(sim.view.space?.id === "spD", "the parent itself is a pick like any other");
     await mount({ space: "spD", overlay: "ov16" });
-    check(text().includes("sp-here") && text().includes("sp-spDR") && !text().includes("back to"), "the anchor of a space with subspaces starts at its level, with no way above");
+    check(text().includes('"sp-spD"') && text().includes('"sp-spDR"') && !text().includes("sp-spS") && !text().includes("back to"), "the anchor of a space with subspaces: that space and its own, nothing above");
+    await mount({ space: "spRoot", overlay: "ov17" });
+    check(text().includes('"sp-spS"') && sim.view.rows()[sim.view.at]?.id === "sp-spRoot", "the anchor of the workspace's own space: the whole workspace, itself highlighted");
+
+    // 11. A workspace with no root folder holds the spaces put there by hand, as in the sidebar.
+    await mount({ global: true, overlay: "ov18" });
+    await type("bita");
+    await key("enter");
+    check(text().includes('"sp-spB"') && !text().includes("sp-spRoot"), "a workspace with no root lists its spaces");
   },
 };
