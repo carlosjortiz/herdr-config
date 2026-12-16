@@ -17,9 +17,9 @@
 // terminal of its own (update-<id>), since a download outlasts exec's ten minutes. It writes
 // data/my-updates/status.json and job-<id>.json; a loop here reads them into shared "updates.state"
 // for the bar and the card, which is this same mod opened with props { card: <id> }.
-// Claude Code gives its limits only to its statusline: ~/.claude/statusline.sh keeps its last input in
-// data/my-updates/claude-statusline.json, read by the same loop. The others' come from `updater.mjs
-// limits`, run every ten minutes, in limits.json.
+// Claude Code gives its 5-hour and weekly limits to its statusline: ~/.claude/statusline.sh keeps its last
+// input in data/my-updates/claude-statusline.json, read by the same loop. The weekly limit it keeps for one
+// model (Fable) and the others' limits come from `updater.mjs limits`, run every ten minutes, in limits.json.
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -101,7 +101,8 @@ function start(cx) {
       if (memo.owner !== me) return;
       tell(jobs);
       const told = await readJson(`${data()}/limits.json`);
-      const limits = { ...(told?.agents ?? {}), claude: (await readJson(`${data()}/claude-statusline.json`))?.rate_limits ?? null };
+      // Claude Code's two windows are newer in its statusline; the limit of one model is only in limits.json.
+      const limits = { ...(told?.agents ?? {}), claude: { ...told?.agents?.claude, ...(await readJson(`${data()}/claude-statusline.json`))?.rate_limits } };
       const next = { status, jobs, live, limits, why: told?.errors ?? {} };
       if (JSON.stringify(next) !== JSON.stringify(shared("updates.state") ?? null)) setShared("updates.state", next);
       if (!status || Date.now() - (status.checkedAt ?? 0) > CHECK_EVERY) check();

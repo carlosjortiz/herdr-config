@@ -15,7 +15,9 @@
 //   status.json    { checkedAt, agents: { <id>: { installed, latest, size, error } } }
 //   limits.json    { at, agents: { <id>: limits | null }, errors: { <id>: why it has none } }. Codex's are
 //                  { five_hour, seven_day }, each { used_percentage, resets_at (epoch seconds) }, as Claude
-//                  Code's statusline gives its own (the mod reads those); HyperFrames' are { credits }
+//                  Code's statusline gives its own (the mod reads those first); Claude Code's also have
+//                  `scoped`, the weekly limit of one model: [{ key, name, used_percentage, resets_at }];
+//                  HyperFrames' are { credits }
 //   job-<id>.json  the update of one agent: { state: "downloading" | "installing" | "paused" | "done" | "failed",
 //                  from, to, downloaded, total, percent, error, bar, at }
 // and a line per step in ~/.claude/logs/agents-update.log.
@@ -342,8 +344,35 @@ function hyperframesLimits() {
   return Number.isFinite(credits) ? { credits } : null;
 }
 
+// Claude Code's statusline gives its 5-hour and weekly limits only. The weekly limit it keeps for one
+// model (Fable) comes from what its /usage screen asks: the usage of the signed-in account, with the
+// token Claude Code keeps in ~/.claude/.credentials.json. The token goes to api.anthropic.com and
+// nowhere else, and is never renewed here: one that ran out waits for Claude Code to renew it.
+async function claudeLimits() {
+  const oauth = readJson(join(homedir(), ".claude", ".credentials.json"))?.claudeAiOauth;
+  if (!oauth?.accessToken) throw new Error("not signed in");
+  if (oauth.expiresAt && oauth.expiresAt < Date.now()) throw new Error("its sign-in ran out: Claude Code renews it when next used");
+  const response = await fetch("https://api.anthropic.com/api/oauth/usage", {
+    headers: { Authorization: `Bearer ${oauth.accessToken}`, "anthropic-beta": "oauth-2025-04-20" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 401) throw new Error("its sign-in was refused: Claude Code renews it when next used");
+  if (!response.ok) throw new Error(`its usage answered ${response.status}`);
+  const usage = await response.json();
+  const seconds = (at) => (at ? Math.floor(Date.parse(at) / 1000) : null);
+  const out = {};
+  for (const key of ["five_hour", "seven_day"]) {
+    const w = usage?.[key];
+    if (Number.isFinite(w?.utilization)) out[key] = { used_percentage: w.utilization_precise ?? w.utilization, resets_at: seconds(w.resets_at) };
+  }
+  const scoped = (usage?.limits ?? []).filter((l) => l?.kind === "weekly_scoped" && l.scope?.model?.display_name && Number.isFinite(l.percent))
+    .map((l) => ({ key: l.scope_key ?? l.scope.model.display_name.toLowerCase(), name: l.scope.model.display_name, used_percentage: l.percent_precise ?? l.percent, resets_at: seconds(l.resets_at) }));
+  if (scoped.length) out.scoped = scoped;
+  return Object.keys(out).length ? out : null;
+}
+
 // Antigravity's `agy usage --json` and Pi have none to read here: see the mod's header.
-const LIMITS = { codex: codexLimits, hyperframes: hyperframesLimits };
+const LIMITS = { claude: claudeLimits, codex: codexLimits, hyperframes: hyperframesLimits };
 
 async function limits() {
   const agents = {}, errors = {};

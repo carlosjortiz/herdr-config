@@ -81,15 +81,18 @@ export function megabytes(bytes) {
 // missing at times. `left` is the whole percent still to use; a window whose reset has passed is whole
 // again, and `resets` (ms) is null. An agent that counts credits (HyperFrames: { credits }) gets
 // { key: "credits", name, count } instead: how many are left, with no percent and no reset.
+// `limits.scoped` are the weekly limits a plan keeps for one model (Claude's Fable), each
+// { key, name, used_percentage, resets_at }: they follow the windows, under the model's name.
 const WINDOWS = [["five_hour", "5h", "5-hour limit"], ["seven_day", "7d", "Weekly limit"]];
 export function quota(limits, now) {
   const out = [];
-  for (const [key, short, name] of WINDOWS) {
-    const w = limits?.[key];
-    if (!w || !Number.isFinite(w.used_percentage)) continue;
+  const add = (key, short, name, w) => {
+    if (!w || !Number.isFinite(w.used_percentage)) return;
     const over = !(w.resets_at * 1000 > now);
     out.push({ key, short, name, left: over ? 100 : Math.max(0, Math.min(100, Math.round(100 - w.used_percentage))), resets: over ? null : w.resets_at * 1000 });
-  }
+  };
+  for (const [key, short, name] of WINDOWS) add(key, short, name, limits?.[key]);
+  for (const w of Array.isArray(limits?.scoped) ? limits.scoped : []) add(`scoped-${w?.key}`, w?.name, `${w?.name} weekly limit`, w);
   if (Number.isFinite(limits?.credits)) out.push({ key: "credits", name: "Credits", count: limits.credits });
   return out.length ? out : null;
 }

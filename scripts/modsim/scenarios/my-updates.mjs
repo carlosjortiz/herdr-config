@@ -13,7 +13,7 @@ const state = {
   } },
   jobs: {}, live: [],
   why: { codex: "its sign-in was refused: run `codex login` again" },
-  limits: { hyperframes: { credits: 4867 }, claude: { five_hour: { used_percentage: 63, resets_at: NOW / 1000 + 4500 }, seven_day: { used_percentage: 91, resets_at: NOW / 1000 + 200000 } } },
+  limits: { hyperframes: { credits: 4867 }, claude: { five_hour: { used_percentage: 63, resets_at: NOW / 1000 + 4500 }, seven_day: { used_percentage: 91, resets_at: NOW / 1000 + 200000 }, scoped: [{ key: "fable", name: "Fable", used_percentage: 65, resets_at: NOW / 1000 + 200000 }] } },
 };
 
 export default {
@@ -27,12 +27,12 @@ export default {
     let bar = text();
     check(bar.includes("update-claude") && bar.includes("update-agy") && bar.includes("update-pi") && bar.includes("update-codex") && bar.includes("update-hyperframes"), "an icon per installed agent");
     check(bar.includes("4,867 cr left"), "HyperFrames' credits in the bar");
-    check(bar.includes("5h 37%") && bar.includes("7d 9%"), "Claude Code's limits say what is left");
+    check(bar.includes("5h 37%") && bar.includes("7d 9%") && bar.includes("Fable 35%"), "Claude Code's limits say what is left, its one model's too");
     sim.snapshot("bar");
     await sim.mount(View, { card: "claude" });
     let card = text();
     check(card.includes("Up to date") && card.includes("2.1.348") && !card.includes("updates-go"), "a current agent's card: its version, nothing to get");
-    check(card.includes("5-hour limit") && card.includes("37 % left") && card.includes("resets in 1h 15m") && card.includes("Weekly limit") && card.includes("9 % left"), "each limit with what is left and its reset");
+    check(card.includes("5-hour limit") && card.includes("37 % left") && card.includes("resets in 1h 15m") && card.includes("Weekly limit") && card.includes("9 % left") && card.includes("Fable weekly limit") && card.includes("35 % left"), "each limit with what is left and its reset");
     sim.snapshot("card");
     await sim.mount(View, { card: "hyperframes" });
     check(text().includes("Credits") && text().includes("4,867 left"), "credits in the card");

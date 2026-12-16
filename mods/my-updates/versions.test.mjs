@@ -113,6 +113,19 @@ test("the plan's limits say what is left, and a window past its reset is whole a
   assert.equal(quota({}, now), null);
 });
 
+test("a limit kept for one model follows the plan's windows, under that model's name", () => {
+  const now = 1_000_000_000_000;
+  const limits = {
+    seven_day: { used_percentage: 57, resets_at: now / 1000 + 600 },
+    scoped: [{ key: "fable", name: "Fable", used_percentage: 64.6, resets_at: now / 1000 + 900 }, { key: "old", name: "Old", used_percentage: 80, resets_at: now / 1000 - 5 }, { key: "bad", name: "Bad" }],
+  };
+  assert.deepEqual(quota(limits, now), [
+    { key: "seven_day", short: "7d", name: "Weekly limit", left: 43, resets: now + 600_000 },
+    { key: "scoped-fable", short: "Fable", name: "Fable weekly limit", left: 35, resets: now + 900_000 },
+    { key: "scoped-old", short: "Old", name: "Old weekly limit", left: 100, resets: null },
+  ]);
+});
+
 test("the time to a reset reads in minutes, hours or days", () => {
   assert.equal(until(12 * 60_000, 0), "12m");
   assert.equal(until(185 * 60_000, 0), "3h 05m");
