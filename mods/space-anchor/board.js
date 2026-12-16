@@ -92,25 +92,6 @@ function openTask(task, entry) {
   openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
 }
 
-// The dialog that says when a backlog task starts by itself, and with what (the task-schedule mod).
-function openSchedule(task) {
-  openOverlay({ mod: "task-schedule", kind: "dialog", modal: true, width: 560, props: { task } });
-}
-
-// A scheduled task's clock: when it starts next and how often, then the agent (when not Claude) and
-// model it runs with. It opens the schedule. The words come from my-brand's lib, as the dialogs' do.
-function scheduleRow(t, task, now) {
-  const s = task.schedule;
-  const words = globalThis[Symbol.for("herdr.lib.v1")]?.schedule;
-  const how = [s.agent && s.agent !== "claude" ? s.agent : null, s.model].filter(Boolean).join(" · ");
-  return h_flex().id(`anchor-task-${task.id}-schedule`).gap(6).items_center().min_w(0).text_size(11).text_color(t.working)
-    .cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip("Starts by itself · change its schedule")
-    .on_click((_e, cx) => { cx.stop_propagation(); openSchedule(task); })
-    .child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none())
-    .child(div().flex_1().min_w(0).truncate().child(words ? words.label(s, now) : "Scheduled"))
-    .when(Boolean(how), (row) => row.child(div().flex_none().text_color(t.dim).child(how)));
-}
-
 // What the global board needs to say where each card belongs, read from Herdr once per render: every
 // space of this computer with its place, the parent map, and each top space's workspace. Asking spaces()
 // and panes() per card made a render with many spaces run out of time.
@@ -240,8 +221,8 @@ function chip(t, id, icon, label, color, url) {
 
 // A task, as a GitHub card: a header with its stage, its id and where it belongs, its workspace (on the global board),
 // the status of the agent on it, then its whole title on as many lines as it takes. Then its issue and
-// pull request, the session working on it, its branch (or how it ended) and the session's steps, the
-// clock of one scheduled to start by itself, and why it is paused. What was written about it is read in the dialog, not cut short here.
+// pull request, the session working on it, its branch (or how it ended) and the session's steps, and
+// why it is paused. What was written about it is read in the dialog, not cut short here.
 function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   const mark = agent ? agentMark(t, agent.status) : null;
   const where = task.stage === "done"
@@ -281,7 +262,6 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
     .when(Boolean(where), (el) => el.child(h_flex().gap(6).items_center().min_w(0).text_size(11).text_color(t.dim)
       .when(OPEN_STAGES.includes(task.stage), (row) => row.child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none()))
       .child(div().flex_1().min_w(0).truncate().child(where))))
-    .when(task.stage === "backlog" && Boolean(task.schedule), (el) => el.child(scheduleRow(t, task, now)))
     .when(Boolean(task.pause), (el) => el.child(h_flex().px(7).py(5).gap(6).items_start().rounded(6).bg(t.working + "17")
       .text_size(11).text_color(t.working)
       .child(svg("mods/space-anchor/icons/pause.svg").size(11).flex_none().mt(2))
