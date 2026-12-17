@@ -28,6 +28,7 @@ export default {
     focused: { space: "sp1", tab: "tb2", pane: "p2", terminal: "t2", shown: null, agent: null, cwd: FOLDER },
     layout: layoutWith(false, "files"),
   },
+  exec: (a) => ({ code: 0, stdout: a.args[1] === "agents" ? '{"tasks":[]}' : a.command === "git" ? FOLDER : "", stderr: "" }),
   onRun(command, args, sim) {
     const panel = sim.state.layout.children[1].children[0], body = panel.children[0];
     if (command === "layout.hide") panel.hidden = true;

@@ -3,6 +3,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, terminals, focused, exec, run, openOverlay, closeOverlay, theme, window, shared, layout, settings, nextCommand, checking, appHome } from "herdr";
 import { AnchorKeeper, anchorTabs, closeActiveTab, closeFocusedPane } from "./anchor.js";
 import { RecentTabs } from "./recent.js";
+import { About, aboutChips } from "./about.js";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -84,27 +85,30 @@ function toggleFloat(root, id, pressedAt) {
   } else floatPanel(root, id);
 }
 
-// Whether the folder you look at (where the Changes panel looks: the focused pane's) is in a git
-// repository: asked of git once per folder, and again after a minute (a git init meanwhile). Unknown
-// counts as yes, so the Changes button doesn't blink while git answers.
-const repos = new Map();
-function inRepo(cx) {
+// The folder you look at, where the Changes panel looks: the focused pane's.
+function lookedAt() {
   const space = spaces().find((s) => s.active), f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  const cwd = pane?.cwd || f?.cwd || space?.folder;
-  if (!cwd) return false;
+  return { space, on, cwd: pane?.cwd || f?.cwd || space?.folder || null, terminal: pane?.terminal ?? null };
+}
+
+// The top folder of the git repository or worktree that folder is in: asked of git once per folder, and
+// again after a minute (a git init meanwhile). Null outside git, undefined until git answers.
+const repos = new Map();
+function topOf({ cwd, on }, cx) {
+  if (!cwd) return null;
   const key = JSON.stringify([on, cwd]), known = repos.get(key);
   if (!known || (!known.asking && Date.now() - known.at > 60000)) {
-    repos.set(key, { repo: known?.repo ?? null, at: Date.now(), asking: true });
+    repos.set(key, { top: known?.top, at: Date.now(), asking: true });
     cx.spawn(async (cx) => {
-      const r = await exec("git", ["rev-parse", "--is-inside-work-tree"], { cwd, on }).catch(() => null);
-      const repo = r?.code === 0 && r.stdout.trim() === "true";
-      repos.set(key, { repo, at: Date.now(), asking: false });
-      if (repo !== known?.repo) cx.notify();
+      const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+      const top = r?.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+      repos.set(key, { top, at: Date.now(), asking: false });
+      if (top !== known?.top) cx.notify();
     });
   }
-  return known?.repo ?? true;
+  return known?.top;
 }
 
 export default class Tabs extends View {
@@ -141,6 +145,7 @@ export default class Tabs extends View {
       exec("node", [appHome() + "/scripts/claude-resume.mjs", "resume"], { timeout: 180000 }).catch(() => {});
     }
     this.keeper = new AnchorKeeper();
+    this.about = new About(cx);
     cx.timer.every(1000, () => this.keeper.ensure());
     cx.spawn(async () => {
       for (;;) {
@@ -304,8 +309,10 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // The panels the welcome enables; Changes only where there is a git repository to show.
+    // Unknown counts as yes, so the button doesn't blink while git answers.
+    const place = lookedAt(), top = topOf(place, cx);
     const offered = (shared("workspace.panels") ?? ["files", "changes"])
-      .filter((id) => id !== "changes" || inRepo(cx));
+      .filter((id) => id !== "changes" || top !== null);
     // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
     // its choice for the other tabs) and its buttons float the panel over the board instead.
     const onAnchor = anchored.has(selected);
@@ -316,6 +323,11 @@ export default class Tabs extends View {
     const changesStatus = totals?.files ? [div().relative().size(12).flex_none()
       .child(svg("mods/my-tabs/plus.svg").absolute().size(12).text_color(t.ansi2))
       .child(svg("mods/my-tabs/minus.svg").absolute().size(12).text_color(t.ansi1))] : [];
+    // The totals are still the last place's for a moment after a switch, or another repository's when
+    // the panel was told to show one: only this place's say its branch.
+    const repo = top && totals && totals.on === place.on && lib.folders.norm(totals.root) === lib.folders.norm(top) ? totals : null;
+    shared("prs.changed"); // read, so a pull request asked of gh elsewhere shows here too
+    const about = this.about ? aboutChips(t, this.about.of({ ...place, top, repo }, cx), onAnchor ? null : shown.find((c) => anchored.has(c.id))?.id ?? null) : [];
     // Before the panel buttons (only where Changes shows), a chip for the commits to pull and one for
     // those to push (remote.js), which run on that repository. A failure shows until its totals change.
     const mine = totals && this.syncing[totals.root];
@@ -345,8 +357,10 @@ export default class Tabs extends View {
       .when(offered.includes("changes") && Boolean(totals?.root && (totals.behind || totals.ahead)), el => el.child(h_flex().flex_none().gap(1).items_center()
         .when(totals.behind > 0, el => el.child(chip("pull")))
         .when(totals.ahead > 0, el => el.child(chip("push")))))
+      .when(about.length > 0, el => el.child(h_flex().flex_none().gap(1).items_center().children(about)))
       .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
+      .when(Boolean(top), el => el.child(button("git-graph", svg("mods/my-changes/icons/git-graph.svg").size(14), () => openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: top, on: place.on, mode: "dialog" } })).tooltip("Git graph")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

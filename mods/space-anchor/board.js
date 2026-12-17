@@ -49,15 +49,15 @@ const mainFree = () => {
 
 // The stages a session works in.
 export const OPEN_STAGES = ["todo", "progress", "review"];
-// The task columns, in order: the stage `board agents` gives, its title, its icon's color, what it says empty.
+// The task columns, in order: the stage `board agents` gives and what it says empty.
 const COLUMNS = [
-  ["backlog", "Backlog", "muted", "Nothing put off"],
-  ["todo", "To do", "green", "Nothing taken"],
-  ["progress", "In progress", "working", "Nothing in progress"],
-  ["review", "Review", "green", "Nothing in review"],
-  ["done", "Done", "done", "Nothing done this week"],
+  ["backlog", "Nothing put off"],
+  ["todo", "Nothing taken"],
+  ["progress", "Nothing in progress"],
+  ["review", "Nothing in review"],
+  ["done", "Nothing done this week"],
 ];
-const DISCARDED = ["discarded", "Discarded", "muted", "Nothing discarded"];
+const DISCARDED = ["discarded", "Nothing discarded"];
 
 // A workspace's mark, as the sidebar draws it under the list. Kept in step with badge() in the workspace mod.
 const WS_COLORS = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a", neutral: null };
@@ -76,10 +76,7 @@ function workspaceCorner(t, id, cwd, ix) {
   return w ? div().id(`${id}-ws`).flex_none().tooltip(w.name || "Workspace").child(workspaceBadge(t, w, 18)) : null;
 }
 
-function stageIcon(t, stage, size = 13) {
-  const color = ([...COLUMNS, DISCARDED].find(([key]) => key === stage) ?? COLUMNS[0])[2];
-  return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(color === "green" ? t.ansi10 || t.ansi2 : t[color]);
-}
+const stageIcon = (t, stage, size) => lib.board.stageIcon(t, stage, size);
 
 // An agent's status as the Agents panel draws it (my-agents' status()): working spins, blocked asks
 // for you, later is a clock, idle a ring, done a dot. Kept in step with my-agents.
@@ -384,12 +381,12 @@ export function taskBoard(t, { tasks, loose }, { global = false, filter = "", no
     .on_click((_e, cx) => discarded.toggle(cx))
     .child(stageIcon(t, key === "done" ? "discarded" : "done", 12))
     .child(key === "done" ? `${gone} discarded` : "Back to Done");
-  const column = ([key, title, , empty]) => {
+  const column = ([key, empty]) => {
     const mine = tasks.filter((x) => x.task.stage === key).sort((a, b) => when(b) - when(a));
     return v_flex().id(`anchor-column-${key}`).flex_1().min_w(0).min_h(0).gap(10)
       .child(h_flex().flex_none().gap(7).items_center()
         .child(stageIcon(t, key, 14))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(title))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).text_color(t.foreground).child(lib.board.STAGES[key][0]))
         .child(div().flex_none().px(5).py(1).rounded(4).border(1).border_color(t.border).text_size(10).text_color(t.muted).child(String(mine.length))))
       .child(mine.length
         ? div().flex_1().min_h(0).relative()

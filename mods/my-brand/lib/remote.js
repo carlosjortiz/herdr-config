@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, readTextFile } from "herdr";
+import { exec, readTextFile, setShared } from "herdr";
 import { prIcon, checksIcon, prWords } from "./github.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
@@ -42,7 +42,8 @@ export const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??=
 export const FETCH_EVERY = 5 * 60 * 1000;
 
 // The pull request of each repository's branch, as { pr, at }: `pr` is { number, url, state, checks }
-// (see github.js), null when the branch has none, and `at` when gh was last asked.
+// (see github.js) with the `issue` it closes ({ number, url } or null), null when the branch has none, and
+// `at` when gh was last asked. Shared "prs.changed" tells a view that didn't ask that one changed.
 export const prs = globalThis[Symbol.for("herdr.myChanges.prs")] ??= new Map();
 export const prKey = (root, branch) => `${root}\n${branch}`;
 export const prOf = (root, branch) => prs.get(prKey(root, branch))?.pr ?? null;
@@ -62,17 +63,20 @@ export async function askPr(root, on, branch) {
   prs.set(key, { pr: known, at: Date.now() });
   const pr = await branchPr(root, on).catch(() => known);
   prs.set(key, { pr, at: Date.now() });
-  return JSON.stringify(pr) !== JSON.stringify(known);
+  const changed = JSON.stringify(pr) !== JSON.stringify(known);
+  if (changed) setShared("prs.changed", Date.now());
+  return changed;
 }
 
 async function branchPr(root, on) {
-  const r = await exec("gh", ["pr", "view", "--json", "number,url,state,isDraft,statusCheckRollup"], { cwd: root, on, timeout: 30000 });
+  const r = await exec("gh", ["pr", "view", "--json", "number,url,state,isDraft,statusCheckRollup,closingIssuesReferences"], { cwd: root, on, timeout: 30000 });
   if (r.code !== 0) {
     if (/no pull requests found/i.test(r.stderr)) return null;
     throw new Error(r.stderr.trim() || "gh could not read the pull request");
   }
-  const { number, url, state, isDraft, statusCheckRollup } = JSON.parse(r.stdout);
-  return { number, url, state: state === "OPEN" && isDraft ? "draft" : state.toLowerCase(), checks: rollup(statusCheckRollup) };
+  const { number, url, state, isDraft, statusCheckRollup, closingIssuesReferences: [closes] = [] } = JSON.parse(r.stdout);
+  return { number, url, state: state === "OPEN" && isDraft ? "draft" : state.toLowerCase(), checks: rollup(statusCheckRollup),
+    issue: closes ? { number: closes.number, url: closes.url } : null };
 }
 
 // One word for a pull request's checks, from gh's list: a check that ran again counts by its last run,

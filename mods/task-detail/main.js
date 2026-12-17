@@ -22,16 +22,6 @@ const asReason = (text) => {
   return line.length > REASON_MAX ? `${line.slice(0, REASON_MAX - 1).trimEnd()}…` : line;
 };
 
-// Each stage's title and the theme color of its icon, as the anchor draws them.
-const STAGES = {
-  backlog: ["Backlog", "muted"],
-  todo: ["To do", "green"],
-  progress: ["In progress", "working"],
-  review: ["Review", "green"],
-  done: ["Done", "done"],
-  discarded: ["Discarded", "muted"],
-};
-
 function age(ms) {
   if (ms < 3600000) return Math.max(1, Math.floor(ms / 60000)) + "m ago";
   if (ms < 86400000) return Math.floor(ms / 3600000) + "h ago";
@@ -130,8 +120,8 @@ export default class TaskDetail extends View {
     const task = p.task;
     if (!task || !lib.rev) return div().size_full().bg(t.popover);
     const close = () => closeOverlay(p.overlay);
-    const [stage, color] = STAGES[task.stage] ?? STAGES.backlog;
-    const tint = color === "green" ? t.ansi10 || t.ansi2 : t[color];
+    const [stage] = lib.board.STAGES[task.stage] ?? lib.board.STAGES.backlog;
+    const tint = lib.board.stageColor(t, task.stage);
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
@@ -161,7 +151,7 @@ export default class TaskDetail extends View {
       })
       .size_full().p(18).gap(12).bg(t.popover).text_color(t.foreground)
       .child(h_flex().gap(8).items_center().text_size(12)
-        .child(svg(`mods/space-anchor/icons/stage-${task.stage}.svg`).size(14).flex_none().text_color(tint))
+        .child(lib.board.stageIcon(t, task.stage, 14))
         .child(div().font_semibold().text_color(tint).child(stage))
         .child(div().text_color(t.dim).child(`· #${task.id}`))
         .child(div().flex_1())

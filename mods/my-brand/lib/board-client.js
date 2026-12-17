@@ -3,6 +3,7 @@
 // each) and herdr-core is asked to start it for the next read.
 // The anchor tab (mods/space-anchor) and the Changes panel use it, as lib.board. The changes a person makes
 // to a task from its card or its dialog (mods/task-detail) go through the CLI, below.
+import { svg } from "gpui-kit";
 import { exec, hc, watchFolder } from "herdr";
 
 const DIR = "D:/personal/agent-plugins/board";
@@ -18,6 +19,23 @@ function startServer() {
   startedAt = Date.now();
   hc(["run", "--bg", "--no-parent", "--no-notify", "--rm", "--name", NAME, "--cwd", DIR, "--", "node", "board.mjs", "serve"])
     .catch((e) => console.log(`board-client: starting the server failed: ${e}`));
+}
+
+// A task's stages, each with its title and the theme color of its icon, the same wherever one shows.
+export const STAGES = {
+  backlog: ["Backlog", "muted"],
+  todo: ["To do", "green"],
+  progress: ["In progress", "working"],
+  review: ["Review", "green"],
+  done: ["Done", "done"],
+  discarded: ["Discarded", "muted"],
+};
+export function stageColor(t, stage) {
+  const [, color] = STAGES[stage] ?? STAGES.backlog;
+  return color === "green" ? t.ansi10 || t.ansi2 : t[color];
+}
+export function stageIcon(t, stage, size = 13) {
+  return svg(`mods/space-anchor/icons/stage-${stage}.svg`).size(size).flex_none().text_color(stageColor(t, stage));
 }
 
 // `route`: "view" or "agents". `query`: each flag's value, or a list of values for a repeated flag.

@@ -205,13 +205,13 @@ export default class Changes extends View {
   }
 
   // The changes of the repository you look at, its commits to push and to pull, and where it is (so
-  // the tab bar can pull and push it), for the Changes button and the chips beside it in the tab bar
+  // the tab bar can pull and push it, and tell its pull request), for the Changes button and the chips beside it in the tab bar
   // (my-tabs). Null outside a repository. Set only when they change, since setting re-renders every mod.
   shareTotals(files) {
     const totals = files ? {
       files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0),
       ahead: this.sync?.ahead ?? 0, behind: this.sync?.behind ?? 0, conflict: Boolean(this.sync?.conflict),
-      root: this.root, on: this.on ?? null, branch: this.branch,
+      root: this.root, on: this.on ?? null, branch: this.branch, isMain: Boolean(this.sync?.isMain),
     } : null;
     if (JSON.stringify(totals) !== JSON.stringify(shared("changes.totals") ?? null)) setShared("changes.totals", totals);
   }
