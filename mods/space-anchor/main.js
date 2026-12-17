@@ -161,6 +161,7 @@ export default class Anchor extends View {
     this.initProps = _props ?? null;
     this.shownAt = null;
     this.filter = "";
+    this.showDiscarded = false; // the discarded tasks, in Done's place
     if (checking()) return;
     // The global board's parts. Its props may arrive after init, so the timers ask this.global each time.
     this.filterInput = InputState.new({ placeholder: "Filter by title or space…" });
@@ -327,7 +328,8 @@ export default class Anchor extends View {
     if (s?.machine && !this.global) return div().flex_1().min_w(0).text_size(12).text_color(t.dim).child("Tasks list on this computer only.");
     const k = this.kanban;
     const items = k && k.for === this.kanbanKey(s) ? boardItems(k, { global: this.global }) : { tasks: [], loose: [] };
-    return taskBoard(t, items, { global: this.global, filter: this.filter, now: k?.now ?? Date.now(), here: s?.id ?? null });
+    return taskBoard(t, items, { global: this.global, filter: this.filter, now: k?.now ?? Date.now(), here: s?.id ?? null,
+      discarded: { shown: this.showDiscarded, toggle: (cx) => { this.showDiscarded = !this.showDiscarded; cx.notify(); } } });
   }
 
   // The closed sessions, newest first, or with a query the ones that match, best first (newest on a tie).

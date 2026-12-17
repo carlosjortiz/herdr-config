@@ -40,5 +40,27 @@ export default {
     await sim.advance(100);
     if (deletes().length !== 1 || !deletes()[0].args.includes("1289") || !deletes()[0].args.includes("--any")) sim.errors.push("check failed: Delete deletes the task, wherever it belongs");
     if (sim.trace.filter((e) => e.kind === "closeOverlay").length !== closed + 1) sim.errors.push("check failed: and closes the dialog");
+    // Discard asks why: a usual reason fills the field, and the board gets it. Opened with `discard` it asks at once.
+    const ran = (...words) => sim.trace.filter((e) => e.kind === "exec" && words.every((w) => e.args.includes(w))).length;
+    await sim.mount(View, { task, agent: null, overlay: "ov6" });
+    await sim.click("td-discard");
+    await sim.click("td-reason-1");
+    sim.snapshot("discarding");
+    if (ran("discard")) sim.errors.push("check failed: asking discards nothing");
+    await sim.click("td-discard-now");
+    await sim.advance(100);
+    if (ran("discard", "1290", "--reason", "Done another way", "--any") !== 1) sim.errors.push("check failed: Discard sends the reason");
+    await sim.mount(View, { task, agent: null, overlay: "ov7", discard: true });
+    await sim.click("td-discard-now");
+    await sim.advance(100);
+    if (ran("discard") !== 2 || ran("discard", "--reason") !== 1) sim.errors.push("check failed: the reason is optional");
+    // A discarded task says why and can be restored, to the session it had.
+    const gone = { ...task, stage: "discarded", pause: null, doneAt: 1_699_999_000_000, discard: { reason: "No longer needed" } };
+    await sim.mount(View, { task: gone, agent: null, overlay: "ov8" });
+    sim.snapshot("discarded");
+    if (!sim.text().includes("No longer needed")) sim.errors.push("check failed: a discarded task says why");
+    await sim.click("td-restore");
+    await sim.advance(100);
+    if (ran("stage", "1290", "todo", "--any") !== 1) sim.errors.push("check failed: Restore");
   },
 };

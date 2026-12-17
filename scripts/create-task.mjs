@@ -526,7 +526,7 @@ function main() {
   const board = (args) => run(process.execPath, [BOARD, ...args, "--session", BOARD_SESSION], { cwd: main });
   // One task per piece of work: an open one for the same issue or branch in this repo is reused.
   const open = from ?? json(run(process.execPath, [BOARD, "agents", "--cwd", main], { cwd: main })).tasks
-    .find((t) => t.stage !== "done" && ((branch && t.branch === branch) || (issue && t.issue?.number === number)));
+    .find((t) => !["done", "discarded"].includes(t.stage) && ((branch && t.branch === branch) || (issue && t.issue?.number === number)));
   const detail = issue ? `Issue #${number}: ${issue.url}` : text;
   const task = open?.id ?? /deferred (?:#\d+ )?as #?(\w+)/.exec(board(["defer", "--title", title, "--detail", detail]))?.[1];
   if (!task) fail("board defer printed no task id");

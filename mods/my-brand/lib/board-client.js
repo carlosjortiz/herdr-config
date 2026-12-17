@@ -1,7 +1,8 @@
 // The board's reads for the panels (D:\personal\agent-plugins\board). `board serve` answers them in
 // milliseconds and says when the board changes; while it is down they fall back to the CLI (a node start
 // each) and herdr-core is asked to start it for the next read.
-// The anchor tab (mods/space-anchor) and the Changes panel use it, as lib.board.
+// The anchor tab (mods/space-anchor) and the Changes panel use it, as lib.board. The changes a person makes
+// to a task from its card or its dialog (mods/task-detail) go through the CLI, below.
 import { exec, hc, watchFolder } from "herdr";
 
 const DIR = "D:/personal/agent-plugins/board";
@@ -31,6 +32,23 @@ export async function boardRead(route, query) {
   if (r.code !== 0) throw new Error((r.stderr || `board ${route} failed`).trim());
   return JSON.parse(r.stdout);
 }
+
+// Runs a command that changes a task, wherever it belongs; throws with the board's own words.
+async function change(args) {
+  let r;
+  try {
+    r = await exec("node", [DIR + "/board.mjs", ...args, "--any", "--session", "herdr-task-detail"], { timeout: 20000 });
+  } catch (error) {
+    r = { code: 1, stderr: String(error) };
+  }
+  if (r.code !== 0) throw new Error(String(r.stderr || r.stdout || "board did not answer").replace(/^Nothing changed\.\s*/, "").trim());
+}
+export const deleteTask = (task) => change(["delete", String(task.id)]);
+// It won't be done: it leaves the board's columns, with why.
+export const discardTask = (task, reason) => change(["discard", String(task.id), ...(reason ? ["--reason", reason] : [])]);
+export const moveTask = (task, stage) => change(["stage", String(task.id), stage]);
+// A discarded task goes back to the session it had, else to the backlog.
+export const restoreTask = (task) => moveTask(task, task.session ? "todo" : "backlog");
 
 // Calls `then` after each change of the board, for as long as it runs (start it in cx.spawn): the
 // server's long poll, else the next change in the store's folder.

@@ -40,8 +40,10 @@ export function look(it, state) {
   return [STATE_ICON[it.type]?.[state] ?? type, TONE[tone][0], tone];
 }
 
-export function issueIcon(size) {
-  const [icon, color] = look({ type: "Issue" }, null);
+// A board task's issue, { number, state } with the state as the board keeps it (none until it asked).
+const ISSUE_STATE = { OPEN: "open", COMPLETED: "closed", NOT_PLANNED: "not planned", DUPLICATE: "not planned" };
+export function issueIcon(issue, size) {
+  const [icon, color] = look({ type: "Issue" }, ISSUE_STATE[issue.state] ?? null);
   return svg(iconPath(icon)).size(size).flex_none().text_color(color);
 }
 
@@ -60,6 +62,8 @@ export function checksIcon(pr, size) {
   const [, tone] = checksOf(pr);
   return tone && tone !== "good" ? svg(iconPath(CHECKS_ICON[tone])).size(size).flex_none().text_color(TONE[tone][0]) : null;
 }
+
+export const issueWords = (issue) => [`Issue #${issue.number}`, ISSUE_STATE[issue.state]].filter(Boolean).join(" · ");
 
 // The same in words, for a tooltip: "PR #57 · open · checks failing".
 export function prWords(pr) {
