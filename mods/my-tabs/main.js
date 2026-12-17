@@ -359,8 +359,8 @@ export default class Tabs extends View {
         .when(totals.ahead > 0, el => el.child(chip("push")))))
       .when(about.length > 0, el => el.child(h_flex().flex_none().gap(1).items_center().children(about)))
       .when(Boolean(top), el => el.child(button("git-graph", svg("mods/my-changes/icons/git-graph.svg").size(14), () => openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: top, on: place.on, mode: "dialog" } })).tooltip("Git graph")))
-      .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
+      .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
