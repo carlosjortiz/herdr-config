@@ -22,6 +22,25 @@ function place(s, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
+// This computer's spaces by the folder each is in now (the first in a folder), from one pass over the
+// panes: a render asks about every folder listed, and walking spaces and panes for each ran out of time.
+function spacesByFolder() {
+  const owner = new Map();
+  const all = spaces().filter((s) => !s.machine);
+  for (const s of all) for (const c of s.tabs ?? []) owner.set(c.id, s.id);
+  const live = new Map();
+  for (const p of panes()) {
+    const id = p.cwd ? owner.get(p.tab) : null;
+    if (id && !live.has(id)) live.set(id, p.cwd);
+  }
+  const found = new Map();
+  for (const s of all) {
+    const key = lib.folders.norm(live.get(s.id) || s.folder);
+    if (!found.has(key)) found.set(key, s);
+  }
+  return found;
+}
+
 // The active workspace's folders, picked as my-spaces does: the stored one, else the first.
 function workspaceRoots() {
   const list = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
@@ -71,12 +90,6 @@ export default class Subspace extends View {
     return this.kind === "temporary" ? [["~", lib.folders.asDir(home())], ...named] : this.kind === "permanent" ? named : [];
   }
 
-  // The space already in `folder`, if any.
-  spaceAt(folder, ps) {
-    const key = lib.folders.norm(folder);
-    return spaces().find((s) => !s.machine && lib.folders.norm(place(s, ps)) === key);
-  }
-
   create(cx) {
     const folder = this.browser.target();
     if (!folder) return this.fail("Pick an existing folder.", cx);
@@ -94,8 +107,7 @@ export default class Subspace extends View {
     if (!parent) return this.fail("The space this was opened from is gone.", cx);
     const folder = this.browser.target();
     if (!folder) return this.fail("Pick an existing folder.", cx);
-    const ps = panes();
-    const there = this.spaceAt(folder, ps);
+    const there = spacesByFolder().get(lib.folders.norm(folder));
     if (there) {
       if (there.id === parent.id) return this.fail("That is this space's own folder.", cx);
       // Moving an ancestor under its own descendant would make a loop.
@@ -150,8 +162,8 @@ export default class Subspace extends View {
     const starts = this.starts();
     const pick = b.target() ?? lib.folders.split(b.text)[0];
     const outside = Boolean(pick) && !this.allowed(pick);
-    const ps = panes();
-    const open = (folder) => this.spaceAt(folder, ps) ? div().flex_none().text_size(11).text_color(t.accent).child("open") : null;
+    const taken = spacesByFolder();
+    const open = (folder) => taken.has(lib.folders.norm(folder)) ? div().flex_none().text_size(11).text_color(t.accent).child("open") : null;
     return v_flex()
       .id("subspace")
       .track_focus(this.handle)
