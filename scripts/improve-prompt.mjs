@@ -3,7 +3,7 @@
 // automation dialogs. Claude gets the text alone, with no tools and none of the person's settings, so
 // it can only reword it. Nothing is saved: the dialog puts the answer in its field.
 //
-//   node ~/.config/herdr-app/scripts/improve-prompt.mjs '{ "text", "kind": "task" | "automation", "folder", "when"? }'
+//   node ~/.config/herdr-app/scripts/improve-prompt.mjs '{ "text", "kind": "task" | "automation", "folder", "when"?, "after"? }'
 //
 // Prints { text }, or exits 1 with the reason on stderr.
 import { execFileSync } from "node:child_process";
@@ -13,12 +13,12 @@ const MODEL = "sonnet";
 const LIMIT = 20000;
 
 const fail = (reason) => { process.stderr.write(String(reason).trim().slice(0, 400) + "\n"); process.exit(1); };
-const { text = "", kind = "task", folder = "", when = "" } = JSON.parse(process.argv[2] ?? "{}");
+const { text = "", kind = "task", folder = "", when = "", after = "" } = JSON.parse(process.argv[2] ?? "{}");
 if (!text.trim()) fail("there is nothing to improve yet");
 if (text.length > LIMIT) fail(`the text is over ${LIMIT} characters`);
 
 const setting = kind === "automation"
-  ? `The agent runs it by itself in the folder ${folder}${when ? `, on this schedule: ${when}` : ""}. Nobody is there to answer: it has to decide alone, and the person reads only its final answer, so the request says what that answer must contain. Relative dates (yesterday, this week) stay relative: it runs again and again. Leave the schedule itself out of the request.`
+  ? `The agent runs it by itself in the folder ${folder}${when ? `, on this schedule: ${when}` : ""}. Nobody is there to answer: it has to decide alone, ${after === "silent" ? "and nobody waits for its answer, which is only a short record of what it did." : "and the person reads only its final answer, so the request says what that answer must contain."} Relative dates (yesterday, this week) stay relative: it runs again and again. Leave the schedule itself out of the request.`
   : `The agent is started on it in the folder ${folder}, in a session the person can follow.`;
 const prompt = [
   "Rewrite the request below so that an AI agent on the person's computer does it well.",

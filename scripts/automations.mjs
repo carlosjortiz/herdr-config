@@ -11,7 +11,7 @@
 // nothing. A start that fails leaves its run failed, for the person to see; it is not tried again.
 //
 // Prints one JSON object per line, and appends the same, dated, to data/automations/log.txt:
-//   { started: { id, run, title } }   { skipped: { id, title, note } }   { failed: { id, title, output } }
+//   { started: { id, run, title } }   { skipped: { id, title, note } }   { failed: { id, run?, title, output } }
 //   { made: { id, title } }
 
 import { execFileSync } from "node:child_process";
@@ -59,7 +59,7 @@ function start(item, force) {
     emit({ started: { id: item.id, run: run.id, title: item.title } });
   } catch (error) {
     board("automation", "fail", run.id, "--note", `It did not start: ${why(error)}`);
-    emit({ failed: { id: item.id, title: item.title, output: why(error) } });
+    emit({ failed: { id: item.id, run: run.id, title: item.title, output: why(error) } });
   }
 }
 

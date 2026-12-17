@@ -1,5 +1,5 @@
 // New automation dialog: what an agent is to do by itself, when, where, with which agent and model, and
-// whether its answer waits for the person. From the command palette and the Automations view; with
+// whether its answer notifies the person, waits for them, or neither. From the command palette and the Automations view; with
 // { automation } it changes that one. Where starts at the focused space and opens into every
 // workspace's tree of spaces, drawn as the sidebar draws them (lib.spaces); a filter narrows it.
 // ↵ saves, Shift+↵ breaks a line of the prompt, Alt+I has Claude improve it, Esc closes the tree, then the dialog.
@@ -43,7 +43,7 @@ export default class CreateAutomation extends View {
     this.when = a?.at ? (a.every ? lib.automations.clock(a.at) : this.dated(a.at)) : "09:00";
     this.model = a?.model ?? "";
     this.agentKey = a?.agent ?? DEFAULT_AGENT;
-    this.silent = a?.silent ?? false;
+    this.after = a ? lib.automations.afterOf(a) : "notify"; // what happens to its answer (lib.automations.AFTER)
     this.browser = a?.browser ?? false;
     const all = lib.spaces.allSpaces().filter((s) => !s.machine && s.folder);
     const held = a && all.filter((s) => lib.spaces.under(a.cwd, s.folder)).sort((x, y) => y.folder.length - x.folder.length)[0];
@@ -148,7 +148,7 @@ export default class CreateAutomation extends View {
   improve(cx) {
     if (this.saving || this.picking) return;
     const every = lib.automations.EVERY.find(([key]) => key === this.every)?.[1] ?? "";
-    this.improver.start(cx, { text: this.text, kind: "automation", folder: this.space?.folder ?? "", when: `${every} ${this.when}`.trim() });
+    this.improver.start(cx, { text: this.text, kind: "automation", after: this.after, folder: this.space?.folder ?? "", when: `${every} ${this.when}`.trim() });
   }
 
   save(cx) {
@@ -163,7 +163,7 @@ export default class CreateAutomation extends View {
     const fields = {
       ...(this.was ? { id: this.was.id, ...(prompt === this.was.prompt ? { title: this.was.title } : {}) } : {}),
       prompt, at, every: this.every || "once", cwd: this.space.folder, agent: agent.key, agentRun: claude ? null : agent.run ?? null,
-      model: claude ? this.model : "", silent: this.silent, browser: this.browser,
+      model: claude ? this.model : "", silent: this.after === "silent", notify: this.after !== "wait", browser: this.browser,
     };
     this.saving = true;
     this.problem = "";
@@ -264,8 +264,8 @@ export default class CreateAutomation extends View {
         agent.key === DEFAULT_AGENT ? null : div().text_size(12).text_color(t.muted).child("Only Claude's answers are kept here: this one's is in its tab.")))
       .when(agent.key === DEFAULT_AGENT, (el) => el.child(this.section(t, "Model", this.chips(MODELS.map(([key, name]) => this.chip(t, `ca-model-${key || "default"}`, this.model === key, name, () => { this.model = key; }))))))
       .child(this.section(t, "After it runs",
-        this.chips(this.chip(t, "ca-review", !this.silent, "Waits for my review", () => { this.silent = false; }), this.chip(t, "ca-silent", this.silent, "Silent", () => { this.silent = true; })),
-        div().text_size(12).text_color(t.muted).child(this.silent ? "Keeps its answer and says nothing, unless it fails or needs you." : "Its answer stays under Waiting for you until you check it.")))
+        this.chips(lib.automations.AFTER.map(([key, name]) => this.chip(t, `ca-after-${key}`, this.after === key, name, () => { this.after = key; }))),
+        div().id("ca-after").text_size(12).text_color(t.muted).child(`${lib.automations.AFTER.find(([key]) => key === this.after)[2]} It always tells you when it fails or needs you.`)))
       .child(this.section(t, "Browser", this.chips(this.chip(t, "ca-zen", this.browser, this.browser ? "Uses Zen" : "Doesn't use Zen", () => { this.browser = !this.browser; })),
         this.browser ? div().text_size(12).text_color(t.muted).child("Zen is one window: automations that use it go one at a time.") : null))
       .when(Boolean(this.problem || this.improver.problem), (el) => el.child(div().id("ca-problem").text_size(12).text_color(t.blocked).child(this.problem || this.improver.problem)))

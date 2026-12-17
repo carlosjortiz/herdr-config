@@ -11,6 +11,7 @@ import { theme, run, window, shared, setShared, layout } from "herdr";
 import "./lib/index.js";
 import { startInbox } from "./lib/poll.js";
 import { startAutomations } from "./lib/automations.js";
+import { isOut, next as nextBubble } from "./lib/bubble.js";
 import { visible } from "./lib/inbox.js";
 
 const WORK_STACK = "work-stack";
@@ -44,6 +45,8 @@ export default class Brand extends View {
   init(_props, cx) {
     startInbox(cx);
     startAutomations(cx);
+    // Bubbles come out of the bell and the bolt one at a time.
+    cx.timer.every(400, nextBubble);
   }
 
   button(id, label, action, tip, on = false) {
@@ -66,18 +69,18 @@ export default class Brand extends View {
     const board = shown === "board", inbox = shown === "inbox", automations = shown === "automations";
     const waiting = shared("automations.waiting") ?? 0;
     const count = unread();
-    // While a new notification is out of the bell (mods/inbox-alert), the bell has no number: it is
-    // the badge that fell. A time, not a flag, so a window closed under it can't hide the badge for good.
-    const out = Date.now() - (shared("inbox.alert") ?? 0) < 12_000;
+    // While a notification is out of a button (mods/inbox-alert), the button has no number: it is the
+    // badge that fell.
+    const out = isOut("inbox.alert"), outOfBolt = isOut("automations.alert");
     return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, (el) => el.pl(76))
       .when(!collapsed, (el) => el.child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(5)).child(div().font_semibold().text_color(t.foreground).child("Herdr"))))
       .when(!collapsed, (el) => el.child(this.button("board", svg("mods/my-brand/board.svg").size(15),
         () => run("layout.select", { stack: WORK_STACK, child: board ? "work" : "board" }), board ? "Back to work (Esc)" : "All tasks", board)))
-      .when(!collapsed, (el) => el.child(this.button("automations", svg("mods/automations/icons/zap.svg").size(15),
+      .when(!collapsed, (el) => el.child(this.button("automations", svg("mods/automations/icons/zap.svg").size(15).when(outOfBolt, (s) => s.text_color(t.accent)),
         () => run("layout.select", { stack: WORK_STACK, child: automations ? "work" : "automations" }), automations ? "Back to work (Esc)" : "Automations", automations)
         .relative()
-        .when(waiting > 0, (b) => b.child(this.badge(t, waiting)))))
+        .when(waiting > 0 && !outOfBolt, (b) => b.child(this.badge(t, waiting)))))
       .when(!collapsed, (el) => el.child(this.button("inbox", svg("mods/inbox/bell.svg").size(15).when(out, (s) => s.text_color(t.accent)),
         () => run("layout.select", { stack: WORK_STACK, child: inbox ? "work" : "inbox" }), inbox ? "Back to work (Esc)" : "Inbox", inbox)
         .relative()

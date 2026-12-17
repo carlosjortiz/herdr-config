@@ -61,6 +61,12 @@ export default {
     await key("escape");
     check(!text().includes("au-answer-") && text().includes("au-read-12"), "Esc closes the answer");
 
+    // A click on a notification names its run: the view opens on it.
+    sim.state.shared["automations.show"] = "10";
+    await sim.advance(700);
+    check(text().includes("au-answer-10") && !sim.state.shared["automations.show"], "a notification's click opens its answer, once");
+    await key("escape");
+
     await sim.click("au-auto-1");
     await sim.click("au-pause-a1");
     await sim.click("au-run-a1");

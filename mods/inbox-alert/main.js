@@ -1,10 +1,11 @@
-// A new inbox notification, shown from the bell: the bell's badge drops off it, starts to widen a few
-// px below the bell while it still falls, lands as a bar and opens both ways into the notification.
-// When it closes it goes back the same way, and the badge is on the bell again. The poller in
-// my-brand opens this as a frameless window that spans from the header to the notification, with
-// props { items: [{ title, body }], badge: { x, y }, grow, card: { x, y, w, h } } in this window's px
-// (badge: its centre; grow: the line where widening starts). While it is out, shared "inbox.alert"
-// holds a recent time, and my-brand draws the bell without its number.
+// A notification that comes out of a button of my-brand's bar, the bell or the automations' bolt: its
+// badge drops off it, starts to widen a few px below while it still falls, lands as a bar and opens
+// both ways into the notification. When it closes it goes back the same way, and the badge is on the
+// button again. my-brand's lib/bubble.js opens this as a frameless window that spans from the header to
+// the notification, with props { items: [{ title, body, color?, show? }], icon, open, key, badge: { x, y },
+// grow, card: { x, y, w, h } } in this window's px (badge: its centre; grow: the line where widening
+// starts). While it is out, the shared value named `key` holds a recent time, and my-brand draws the
+// button without its number. A click opens the button's view (`open`), on the item clicked (`show`).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme, setShared, playSound } from "herdr";
@@ -12,7 +13,6 @@ import { props, closeOverlay, run, theme, setShared, playSound } from "herdr";
 const DOT = 15;
 const HOLD = 8000;
 const ROW = 50;
-const OPEN = { name: "layout.select", args: { stack: "work-stack", child: "inbox" } };
 
 // Each step: where the bubble goes, how long it takes, and whether it is the notification by then.
 const IN = [["grow", 130, "ease-in"], ["bar", 240, "ease-out"], ["open", 200, "ease-out"]];
@@ -33,7 +33,7 @@ export default class InboxAlert extends View {
     this.at = "badge";
     this.move = { duration: 1, easing: "linear" };
     if (!this.p.card) return;
-    setShared("inbox.alert", Date.now());
+    setShared(this.p.key, Date.now());
     cx.spawn(async (cx) => {
       // One frame as the badge, so the first move has somewhere to start from.
       await cx.sleep(50);
@@ -42,7 +42,7 @@ export default class InboxAlert extends View {
       for (let left = HOLD, beat = 0; left > 0 && !this.leaving; beat++) {
         await cx.sleep(200);
         if (!this.over) left -= 200;
-        if (beat % 20 === 19) setShared("inbox.alert", Date.now());
+        if (beat % 20 === 19) setShared(this.p.key, Date.now());
       }
       await this.leave(cx);
     });
@@ -60,9 +60,9 @@ export default class InboxAlert extends View {
   async leave(cx) {
     if (this.left) return;
     this.left = true;
-    setShared("inbox.alert", Date.now());
+    setShared(this.p.key, Date.now());
     await this.play(OUT, cx);
-    setShared("inbox.alert", 0);
+    setShared(this.p.key, 0);
     playSound("mods/inbox-alert/return.mp3");
     closeOverlay(this.p.overlay);
   }
@@ -72,20 +72,22 @@ export default class InboxAlert extends View {
     if (!p.card) return div();
     const b = box(this.at, p), open = this.at === "open", move = this.move;
     const moving = (el) => el.transition("left", move).transition("top", move).transition("width", move).transition("height", move);
-    const rows = (p.items ?? []).map((it, i) => h_flex().h(ROW).gap(12).items_center()
-      .child(svg("mods/inbox/bell.svg").size(18).flex_none().text_color(i === 0 ? t.accent : t.muted))
+    const rows = (p.items ?? []).map((it, i) => h_flex().id(`alert-row-${i}`)
+      // The press goes on to the bubble, which opens the view.
+      .on_click(() => { if (it.show) setShared(...it.show); }).h(ROW).gap(12).items_center()
+      .child(svg(p.icon).size(18).flex_none().text_color(it.color ? t[it.color] : i === 0 ? t.accent : t.muted))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().font_semibold().text_size(13).text_color(t.foreground).child(it.title ?? ""))
         .when(Boolean(it.body), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(String(it.body).split("\n", 1)[0])))));
-    // A press here must not drag the window, and a click anywhere on it goes to the Inbox, as the bell
-    // under it would.
+    // A press here must not drag the window, and a click anywhere on it goes where its button
+    // would.
     return div().id("inbox-alert").relative().size_full()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(moving(div().id("inbox-alert-bubble").absolute().left(b.left).top(b.top).w(b.width).h(b.height))
         .rounded(open ? 10 : DOT / 2).overflow_hidden().bg(t.popover ?? t.raised).shadow_lg().cursor_pointer()
         .on_hover((on) => { this.over = on; })
         .on_click((_e, cx) => {
-          run(OPEN.name, OPEN.args);
+          run(p.open.name, p.open.args);
           this.leaving = true;
           cx.spawn((cx) => this.leave(cx));
         })

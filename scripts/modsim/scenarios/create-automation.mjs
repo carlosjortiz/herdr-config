@@ -29,7 +29,7 @@ export default {
     sim.view.draft.emit("submit", {}, sim.cx());
     await sim.advance(100);
     const a = saves().at(-1);
-    check(a.prompt === "Sum up\nyesterday" && a.every === "day" && a.cwd === "D:\\personal" && a.agent === "claude" && a.agentRun === null && a.silent === false && new Date(a.at).getHours() === 9, "↵ saves with the lines as written");
+    check(a.prompt === "Sum up\nyesterday" && a.every === "day" && a.cwd === "D:\\personal" && a.agent === "claude" && a.agentRun === null && a.silent === false && a.notify === true && new Date(a.at).getHours() === 9, "↵ saves with the lines as written");
     check(sim.trace.some((e) => e.kind === "closeOverlay"), "and closes");
 
     await sim.mount(View, { overlay: "ov2" });
@@ -45,7 +45,7 @@ export default {
     await sim.advance(50);
     check(!text().includes("ca-tree") && text().includes("pulso-web"), "↵ picks the match");
     await sim.click("ca-agent-pi");
-    await sim.click("ca-silent");
+    await sim.click("ca-after-silent");
     await sim.click("ca-zen");
     check(!text().includes("ca-model-opus"), "the models are Claude's");
     await sim.click("ca-save");
@@ -53,14 +53,14 @@ export default {
     const b = saves().at(-1);
     check(b.every === "week" && new Date(b.at).getDay() === (now.getDay() + 3) % 7 && b.at > sim.now && b.cwd.endsWith("web") && b.agent === "pi" && b.agentRun[0] === "pi" && b.model === "" && b.silent && b.browser, "a weekly one, on its day, with what was picked");
 
-    const automation = { id: "7", title: "Kept", prompt: "Old", cwd: "D:\\personal", at: new Date(now.getFullYear() + 1, 0, 5, 7, 15).getTime(), model: "opus", silent: true, browser: false, paused: false };
+    const automation = { id: "7", title: "Kept", prompt: "Old", cwd: "D:\\personal", at: new Date(now.getFullYear() + 1, 0, 5, 7, 15).getTime(), model: "opus", silent: false, notify: false, browser: false, paused: false };
     await sim.mount(View, { overlay: "ov3", automation });
     await sim.advance(200);
     check(text().includes("Edit automation") && sim.view.whenInput.value().endsWith("-01-05 07:15"), "one that runs once keeps its date");
     await sim.click("ca-save");
     await sim.advance(100);
     const c = saves().at(-1);
-    check(c.id === "7" && c.title === "Kept" && c.at === automation.at && c.every === "once" && c.model === "opus" && c.silent, "saving it changes nothing it was not asked to");
+    check(c.id === "7" && c.title === "Kept" && c.at === automation.at && c.every === "once" && c.model === "opus" && !c.silent && c.notify === false, "saving it changes nothing it was not asked to");
 
     // Improve: Claude gets the prompt with its schedule; a failure says so and leaves the text alone.
     await sim.mount(View, { overlay: "ov4" });

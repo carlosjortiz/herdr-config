@@ -2,10 +2,11 @@
 // runs it, since its bar always shows: an automation starts while herdr is open, and one that came due
 // while it was closed starts when it opens. The loop looks at the board after each of its changes and
 // every half minute; a due automation goes to scripts/automations.mjs, a run that waits for the person is
-// counted in shared "automations.waiting" (the button's badge) and told once, and the tab of a run that
+// counted in shared "automations.waiting" (the button's badge) and comes out of it once, and the tab of a run that
 // waits for nobody closes. The Automations view and dialog use the rest, as lib.automations.
 import { exec, appHome, notify, checking, run, setShared, shared, spaces, agents, focused, home } from "herdr";
 import { boardRead, onBoardChange } from "./board-client.js";
+import { bubble } from "./bubble.js";
 
 const LOOK_EVERY = 30_000;
 const ICON = "mods/automations/icons/zap.svg";
@@ -13,8 +14,7 @@ const SCRIPT = () => `${appHome()}/scripts/automations.mjs`;
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 
 // One loop per VM: the last start owns it, and an older one (a reloaded build's) stops at its next step.
-// `told`: the runs already announced, null before the first look.
-const loop = globalThis[Symbol.for("herdr.automations.v1")] ??= { owner: null, told: null, starting: false };
+const loop = globalThis[Symbol.for("herdr.automations.v1")] ??= { owner: null, starting: false };
 
 const events = (text) => String(text ?? "").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 
@@ -45,6 +45,22 @@ export function rule(a) {
   if (!a.at || a.every === "hour" || !a.every) return name;
   return `${a.every === "week" ? ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"][new Date(a.at).getDay()] : name} · ${clock(a.at)}`;
 }
+
+// An answer's first words, with no Markdown marks, for its row and its notification: past a title, which
+// says little more than the automation's own.
+export function firstLine(markdown) {
+  const lines = String(markdown ?? "").split(/\r?\n/).filter((l) => l.trim());
+  const line = lines.find((l) => !/^\s*(#|```|\||---)/.test(l)) ?? lines[0] ?? "";
+  return line.replace(/^[#>\s-]+/, "").replace(/[*`_]/g, "").trim().slice(0, 200);
+}
+
+// What happens to an automation's answer: [key, name, what it means], as the dialog and the view say it.
+export const AFTER = [
+  ["notify", "Notify me", "Its answer comes out of the bolt when it is ready, and waits there until you check it."],
+  ["wait", "Leave it waiting", "Its answer waits under Waiting for you, with no notification."],
+  ["silent", "Silent", "Keeps its answer and waits for nobody."],
+];
+export const afterOf = (a) => (a.silent ? "silent" : a.notify === false ? "wait" : "notify");
 
 export function took(r) {
   if (!r.endedAt || r.outcome === "skipped") return "";
@@ -132,23 +148,34 @@ const OPEN = { name: "layout.select", args: { stack: "work-stack", child: "autom
 
 function tell(list) {
   for (const e of list) {
+    // A run that failed to start waits for the person, and comes out of the bolt by itself.
+    if (e.failed?.run) continue;
     if (e.failed) notify({ title: e.failed.title || "Automation", body: `It did not start: ${e.failed.output}`, level: "error", icon: ICON, action: OPEN, timeout: 20000 });
     else if (e.skipped) notify({ title: e.skipped.title, body: `Skipped this time. ${e.skipped.note}`, level: "info", icon: ICON, action: OPEN });
   }
 }
 
-const SAYS = { done: ["Its answer is ready", "success"], need: ["It needs you", "warning"], failed: ["It failed", "error"] };
+// What a bubble says before the answer's first words, and its icon's color.
+const SAYS = { done: ["", null], need: ["Needs you · ", "working"], failed: ["Failed · ", "blocked"] };
 
+// Count the runs that wait, and bring out of the bolt those that started to since the last look: an
+// answer when its automation notifies, and always one that failed or needs the person. Those told are
+// kept shared, so a restart of herdr neither repeats them nor forgets one that ended meanwhile.
 function announce(k) {
   const waiting = k.runs.filter((r) => r.waits);
   if ((shared("automations.waiting") ?? 0) !== waiting.length) setShared("automations.waiting", waiting.length);
-  const ids = new Set(waiting.map((r) => `${r.id}:${r.endedAt}`));
-  if (loop.told) for (const r of waiting) {
-    if (loop.told.has(`${r.id}:${r.endedAt}`)) continue;
-    const [body, level] = SAYS[r.outcome] ?? SAYS.done;
-    notify({ title: k.automations.find((a) => a.id === r.automationId)?.title ?? "Automation", body, level, icon: ICON, action: OPEN });
-  }
-  loop.told = ids;
+  const told = shared("automations.told"), idOf = (r) => `${r.id}:${r.endedAt}`;
+  const now = waiting.map(idOf);
+  if (JSON.stringify(told) !== JSON.stringify(now)) setShared("automations.told", now);
+  if (!Array.isArray(told)) return;
+  const items = waiting.filter((r) => !told.includes(idOf(r)) && (r.notify || r.outcome !== "done")).map((r) => {
+    const [before, color] = SAYS[r.outcome] ?? SAYS.done;
+    return {
+      title: k.automations.find((a) => a.id === r.automationId)?.title ?? "Automation",
+      body: before + (firstLine(r.result) || r.note || "Its answer is ready"), ...(color ? { color } : {}), show: ["automations.show", r.id],
+    };
+  });
+  bubble({ key: "automations.alert", button: "automations", icon: ICON, toast: ICON, open: OPEN, items });
 }
 
 // A run that waits for nobody leaves no tab behind: its session can be resumed from the view. Not the

@@ -18,7 +18,7 @@
   for the space on screen. Note the panel shown (`python scripts/shot.py -`) before, and put it back after
   (`layout.select` panel-body + `layout.show` panel).
 - A mod can only import files from its own folder. Code several mods use lives in `mods/my-brand/lib/`
-  (`hunks.js`, `remote.js`, `folders.js` + `dirs.cmd`, `board-client.js`, `inbox.js`, `automations.js`, `spaces.js`, `improve.js`; `index.js` lists them):
+  (`hunks.js`, `remote.js`, `folders.js` + `dirs.cmd`, `board-client.js`, `inbox.js`, `automations.js`, `spaces.js`, `improve.js`, `bubble.js`; `index.js` lists them):
   my-brand, always shown, publishes it on `globalThis[Symbol.for("herdr.lib.v1")]`, and the other mods call
   `lib.remote.runRemote(...)`, `lib.hunks...`, `lib.folders...`, `lib.board...`, `lib.inbox...`, `lib.automations...`, `lib.spaces...`, `lib.improve...`. Call `lib` only
   inside functions; a view waits for `lib.rev` before it sets up (see any mod's `init`). Saving a file there

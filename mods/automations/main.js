@@ -7,7 +7,7 @@
 // ↑↓ go through the answers; Esc closes the answer, then brings the work area back.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, TextView } from "gpui-base";
-import { theme, run, layout, focused, openOverlay, checking } from "herdr";
+import { theme, run, layout, focused, openOverlay, checking, shared, setShared } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -52,14 +52,6 @@ export function pieces(markdown) {
   return out;
 }
 
-// An answer's first words, with no Markdown marks, for its row: past a title, which says little more
-// than the automation's own.
-export function firstLine(markdown) {
-  const lines = String(markdown ?? "").split(/\r?\n/).filter((l) => l.trim());
-  const line = lines.find((l) => !/^\s*(#|```|\||---)/.test(l)) ?? lines[0] ?? "";
-  return line.replace(/^[#>\s-]+/, "").replace(/[*`_]/g, "").trim().slice(0, 200);
-}
-
 export default class Automations extends View {
   // The shared code (lib) comes with my-brand: a view made before it has loaded waits for it.
   init(_props, cx) {
@@ -101,6 +93,9 @@ export default class Automations extends View {
         cx.notify();
       } else if (!shown) this.shownAt = null;
       else if (focusAt() !== this.shownAt) backToWork();
+      // A notification was clicked: its answer.
+      const show = shown && shared("automations.show");
+      if (show && this.k?.runs.some((r) => r.id === show)) { setShared("automations.show", null); this.read(show, cx); }
       const now = Math.floor(Date.now() / 60000);
       if (shown && now !== minute) { minute = now; cx.notify(); }
     });
@@ -270,7 +265,7 @@ export default class Automations extends View {
         fact("Where", [ws?.name, space].filter(Boolean).join(" › ")),
         fact("Agent", [a.agent && a.agent !== "claude" ? a.agent : "Claude Code", a.model].filter(Boolean).join(" · ") + (a.browser ? " · uses Zen" : "")),
         fact("Took", r ? lib.automations.took(r) : ""),
-        fact("After", a.silent ? "Silent unless it fails or needs you" : "Waits for your review"),
+        fact("After", lib.automations.AFTER.find(([key]) => key === lib.automations.afterOf(a))[1]),
       ].filter(Boolean)))
       .child(this.asking === a.id
         ? v_flex().gap(8).child(div().text_size(11.5).text_color(t.blocked).child("Delete it and the answers of all its runs? It can't be undone."))
@@ -306,7 +301,7 @@ export default class Automations extends View {
     const [, words, color] = r ? stateOf(r) : ["next", a.paused ? "Paused" : lib.automations.rule(a), "dim"];
     const on = this.open === key;
     const { ws } = this.placeOf(a);
-    const line = r ? r.note && !r.result ? r.note : firstLine(r.result) : firstLine(a.prompt);
+    const line = r ? r.note && !r.result ? r.note : lib.automations.firstLine(r.result) : lib.automations.firstLine(a.prompt);
     return v_flex().id(`au-${key}`).flex_none().rounded(9).when(on, (el) => el.bg(t.raised)).cursor_pointer().hover((s) => s.bg(t.raised))
       .on_click((_e, cx) => { this.open = on ? null : key; this.asking = null; cx.notify(); })
       .child(h_flex().h(44).px(12).gap(12).items_center()
