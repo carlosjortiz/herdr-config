@@ -11,7 +11,7 @@ export default {
     spaces: [space("sp1", 1, "D:\\personal", [tab("t1", 1)], { name: "personal" }), space("sp2", 2, "D:\\businet\\pulso", [tab("t2", 1)], { name: "pulso-devspace" }), space("sp3", 3, "D:\\businet\\pulso\\repos\\web", [tab("t3", 1)], { name: "pulso-web" })],
     shared: { workspaces: [{ id: "w1", name: "personal", icon: "user", roots: ["D:\\personal"] }, { id: "w2", name: "businet", icon: "globe", roots: ["D:\\businet"] }], subspaces: { sp3: "sp2" }, "new-menu.agents": { "": AGENTS } },
   },
-  exec: (a) => (a.args.includes("--new") ? ok(JSON.stringify({ made: { id: "20", title: "Named" } }) + "\n") : ok("")),
+  exec: (a) => (a.args[0].endsWith("improve-prompt.mjs") ? (a.args[1].includes('"fail"') ? { code: 1, stdout: "", stderr: "no luck" } : ok(JSON.stringify({ text: "Better" }))) : a.args.includes("--new") ? ok(JSON.stringify({ made: { id: "20", title: "Named" } }) + "\n") : ok("")),
   async play(sim, View) {
     const text = () => { sim.frame(true); return JSON.stringify(serialize(sim.tree)); };
     const check = (cond, msg) => { if (!cond) sim.errors.push(`check failed: ${msg}`); };
@@ -61,5 +61,18 @@ export default {
     await sim.advance(100);
     const c = saves().at(-1);
     check(c.id === "7" && c.title === "Kept" && c.at === automation.at && c.every === "once" && c.model === "opus" && c.silent, "saving it changes nothing it was not asked to");
+
+    // Improve: Claude gets the prompt with its schedule; a failure says so and leaves the text alone.
+    await sim.mount(View, { overlay: "ov4" });
+    await sim.advance(200);
+    await type("draft", "resumen de ayer");
+    await sim.click("improve");
+    await sim.advance(1500);
+    const ask = JSON.parse(sim.trace.filter((e) => e.kind === "exec" && e.args[0].endsWith("improve-prompt.mjs")).at(-1).args[1]);
+    check(ask.kind === "automation" && ask.when === "Daily 09:00" && ask.folder === "D:\\personal" && sim.view.draft.value() === "Better", "the improved prompt is in the field");
+    await type("draft", "fail");
+    await sim.click("improve");
+    await sim.advance(200);
+    check(text().includes("It could not be improved: no luck") && sim.view.draft.value() === "fail", "a failure says why and keeps the text");
   },
 };

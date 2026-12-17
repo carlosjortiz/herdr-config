@@ -62,6 +62,7 @@ export default {
     },
   },
   exec(a) {
+    if (a.args[0].endsWith("improve-prompt.mjs")) return ok(JSON.stringify({ text: "Corrige el total.\nRevisa el redondeo." }));
     if (a.args.includes("--checkouts")) return ok(line({ checkouts: Object.fromEntries(JSON.parse(a.args.at(-1)).map((f) => [f, f === SANDBOX || f.endsWith("\\repos\\space-dev") ? "main" : null])) }));
     if (a.args.includes("--repos")) return ok(line({ repos: REPOS[a.args[a.args.indexOf("--folder") + 1]] ?? [] }));
     if (a.args.includes("--issues")) return ok(line({ issues: ISSUES }));
@@ -77,7 +78,7 @@ export default {
   async play(sim, View) {
     const text = () => { sim.frame(true); return JSON.stringify(serialize(sim.tree)); };
     const check = (cond, msg) => { if (!cond) sim.errors.push(`check failed: ${msg}`); };
-    const runs = () => sim.trace.filter((e) => e.kind === "exec" && !e.args.includes("--repos") && !e.args.includes("--checkouts") && !e.args.includes("--issues"));
+    const runs = () => sim.trace.filter((e) => e.kind === "exec" && !e.args[0].endsWith("improve-prompt.mjs") && !e.args.includes("--repos") && !e.args.includes("--checkouts") && !e.args.includes("--issues"));
     const arg = (name) => { const a = runs().at(-1)?.args ?? []; return a.includes(name) ? a[a.indexOf(name) + 1] : undefined; };
     const type = async (value, input = "input") => { sim.view[input].set_value(value); sim.view[input].emit("change", {}, sim.cx()); await sim.advance(10); };
     const key = async (k, modifiers = {}) => { await sim.click("create-task", "on_key_down", { key: k, modifiers }); await sim.advance(200); };
@@ -324,5 +325,24 @@ export default {
     await mount({ global: true, overlay: "ov20" });
     await key("enter", { shift: true });
     check(!text().includes("chip-workspace") && !sim.view.lined, "Shift+↵ does nothing where there is no description");
+
+    // 13. Improve: a description only; while Claude writes, ↵ creates nothing; a long answer takes the
+    // field of several lines, and Undo brings back what was typed.
+    await mount({ space: "spS", overlay: "ov21" });
+    const asks = () => sim.trace.filter((e) => e.kind === "exec" && e.args[0].endsWith("improve-prompt.mjs"));
+    await type("107");
+    await sim.click("improve");
+    check(!asks().length, "an issue's number is not improved");
+    await type("arregla el total");
+    await sim.click("improve");
+    const before13 = runs().length;
+    await key("enter");
+    check(text().includes("Improving…") && text().includes("improving-row-0") && runs().length === before13, "while it writes the field is covered and ↵ waits");
+    await sim.advance(1500);
+    const ask = JSON.parse(asks().at(-1).args[1]);
+    check(ask.text === "arregla el total" && ask.kind === "task" && ask.folder === SANDBOX, "Claude gets the text and the folder");
+    check(sim.view.lined && sim.view.draft.value() === "Corrige el total.\nRevisa el redondeo." && !text().includes("improving-row-0"), "the answer is in the field, over several lines");
+    await sim.click("improve-undo");
+    check(sim.view.draft.value() === "arregla el total" && !text().includes("improve-undo"), "Undo brings back what was typed");
   },
 };

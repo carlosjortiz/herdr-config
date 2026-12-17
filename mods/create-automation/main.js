@@ -2,11 +2,11 @@
 // whether its answer waits for the person. From the command palette and the Automations view; with
 // { automation } it changes that one. Where starts at the focused space and opens into every
 // workspace's tree of spaces, drawn as the sidebar draws them (lib.spaces); a filter narrows it.
-// ↵ saves, Shift+↵ breaks a line of the prompt, Esc closes the tree, then the dialog.
+// ↵ saves, Shift+↵ breaks a line of the prompt, Alt+I has Claude improve it, Esc closes the tree, then the dialog.
 // scripts/automations.mjs names the automation from its prompt (lib.automations.save).
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, Scrollbar } from "gpui-base";
-import { props, closeOverlay, theme, shared, knownAgents, notify, focused } from "herdr";
+import { props, closeOverlay, theme, shared, knownAgents, notify, focused, nextCommand } from "herdr";
 
 const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 const DEFAULT_AGENT = "claude";
@@ -52,6 +52,15 @@ export default class CreateAutomation extends View {
     this.query = "";
     this.at = 0;
     this.problem = "";
+    this.improver = new lib.improve.Improver((text) => {
+      this.text = this.before = text;
+      this.problem = "";
+      this.draft.set_value(text);
+      this.draft.set_selected_range({ start: text.length, end: text.length });
+      this.draft.focus();
+    });
+    // keys.json's "mod:create-automation" command: alt-i → "improve".
+    cx.spawn(async (cx) => { for (;;) if ((await nextCommand()) === "improve") this.improve(cx); });
     this.draft = TextareaState.new({ placeholder: "Sum up what was done yesterday in all my repos", value: this.text });
     this.draft.set_auto_grow(3, 10);
     this.draft.on("change", (_e, cx) => { this.before = this.text; this.text = this.draft.value(); this.problem = ""; cx.notify(); });
@@ -136,8 +145,14 @@ export default class CreateAutomation extends View {
     this.setPicking(false, cx);
   }
 
-  save(cx) {
+  improve(cx) {
     if (this.saving || this.picking) return;
+    const every = lib.automations.EVERY.find(([key]) => key === this.every)?.[1] ?? "";
+    this.improver.start(cx, { text: this.text, kind: "automation", folder: this.space?.folder ?? "", when: `${every} ${this.when}`.trim() });
+  }
+
+  save(cx) {
+    if (this.saving || this.picking || this.improver.busy) return;
     const now = Date.now(), prompt = this.text.trim(), at = this.firstRun(now);
     const stop = (why) => { this.problem = why; cx.notify(); };
     if (!prompt) return stop("Write what it has to do.");
@@ -231,8 +246,10 @@ export default class CreateAutomation extends View {
     return v_flex().id("create-automation").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx)).w_full().p(20).gap(15).bg(t.popover).text_size(13).text_color(t.foreground)
       .child(h_flex().gap(9).items_center().child(svg("mods/automations/icons/zap.svg").size(15).flex_none().text_color(t.accent))
         .child(div().text_size(14).font_semibold().child(this.was ? "Edit automation" : "New automation")).child(div().flex_1()).child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(v_flex().gap(6).child(div().text_size(11.5).text_color(t.muted).child("What it has to do"))
-        .child(this.field(t, Textarea.new(this.draft).w_full().py(9))))
+      .child(v_flex().gap(6)
+        .child(h_flex().items_center().child(div().flex_1().text_size(11.5).text_color(t.muted).child("What it has to do"))
+          .child(this.improver.button(t, Boolean(this.text.trim()) && !this.saving, (cx) => this.improve(cx))))
+        .child(div().relative().child(this.field(t, Textarea.new(this.draft).w_full().py(9))).child(this.improver.cover(t) ?? div())))
       .child(this.section(t, "When",
         this.chips(lib.automations.EVERY.map(([key, name]) => this.chip(t, `ca-every-${key || "once"}`, this.every === key, name, () => { this.every = key; }))),
         this.every === "week" ? this.chips(WEEK.map((d) => this.chip(t, `ca-day-${d}`, this.day === d, lib.automations.DAYS[d], () => { this.day = d; }))) : null,
@@ -251,11 +268,11 @@ export default class CreateAutomation extends View {
         div().text_size(12).text_color(t.muted).child(this.silent ? "Keeps its answer and says nothing, unless it fails or needs you." : "Its answer stays under Waiting for you until you check it.")))
       .child(this.section(t, "Browser", this.chips(this.chip(t, "ca-zen", this.browser, this.browser ? "Uses Zen" : "Doesn't use Zen", () => { this.browser = !this.browser; })),
         this.browser ? div().text_size(12).text_color(t.muted).child("Zen is one window: automations that use it go one at a time.") : null))
-      .when(Boolean(this.problem), (el) => el.child(div().id("ca-problem").text_size(12).text_color(t.blocked).child(this.problem)))
+      .when(Boolean(this.problem || this.improver.problem), (el) => el.child(div().id("ca-problem").text_size(12).text_color(t.blocked).child(this.problem || this.improver.problem)))
       .child(h_flex().gap(8).pt(12).items_center().border_t(1).border_color(t.border)
         .child(h_flex().flex_1().gap(14).text_size(11).text_color(t.muted)
           .when(Boolean(this.saving), (el) => el.child(h_flex().gap(8).child(div().text_color(t.accent).child(div().frames(SPINNER, 90))).child(this.was ? "Saving…" : "Naming it…")))
-          .when(!this.saving, (el) => el.child("↵ save").child("Shift+↵ new line")))
+          .when(!this.saving, (el) => el.child("↵ save").child("Shift+↵ new line").child("Alt+I improve")))
         .child(button("ca-cancel", "Cancel", false, () => this.close()))
         .child(button("ca-save", this.was ? "Save" : "Create", true, (cx) => this.save(cx))));
   }

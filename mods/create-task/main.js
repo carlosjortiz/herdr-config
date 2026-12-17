@@ -6,7 +6,7 @@
 // indents), each subspace under its parent: any level can be picked, and each row says whether its
 // folder is a repo, and how many of its subspaces are. A filter keeps the parents of what matches. In the Issue step a
 // number lists the open issues it starts, words search their titles, and the first row offers a new
-// task from the text (Shift+↵ breaks its line: the field then holds several). Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
+// task from the text (Shift+↵ breaks its line: the field then holds several; Alt+I has Claude improve it). Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
@@ -90,6 +90,7 @@ export default class CreateTask extends View {
     // What the task is about, once it has a line break (Shift+↵): a field of several lines takes the
     // place of the one-line one, where ↑↓ move the cursor. In the one-line field they choose a row.
     this.lined = false;
+    this.improver = new lib.improve.Improver((text) => this.setText(text));
     this.draft = TextareaState.new({ placeholder: "" });
     this.draft.set_auto_grow(2, 10);
     this.draft.on("change", (_e, cx) => { this.before = this.text; this.text = this.draft.value(); this.problem = ""; this.at = 0; cx.notify(); });
@@ -112,11 +113,12 @@ export default class CreateTask extends View {
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
     // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape", alt-left → "back",
-    // alt-right → "forward" (herdr's own Alt+arrows move between panes).
+    // alt-right → "forward", alt-i → "improve" (herdr's own Alt+arrows move between panes).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "agent" && this.phase === "form") this.setAgentOpen(!this.agentOpen, cx);
+        else if (c === "improve") this.improve(cx);
         else if (c === "escape") this.escapeOnce(cx, "command");
         else if ((c === "back" || c === "forward") && this.phase === "form" && !this.agentOpen) this.moveOnce(cx, c, "command");
       }
@@ -188,6 +190,8 @@ export default class CreateTask extends View {
     this.text = "";
     this.at = 0;
     this.input.set_value("");
+    this.improver.before = null;
+    this.improver.problem = "";
     if (this.lined) {
       this.lined = false;
       this.input.focus();
@@ -376,15 +380,31 @@ export default class CreateTask extends View {
     if (this.phase !== "form" || this.step !== "issue" || this.agentOpen || this.lined) return;
     const text = this.input.value();
     const { start, end } = this.input.selected_range() ?? { start: text.length, end: text.length };
-    this.text = text.slice(0, start) + "\n" + text.slice(end);
-    this.before = this.text;
-    this.lined = true;
+    this.setText(text.slice(0, start) + "\n" + text.slice(end), start + 1);
+    cx.notify();
+  }
+
+  // Put a text in the description's field, the cursor at `at`: one with several lines, or too long to
+  // read in one, takes the field that holds them.
+  setText(text, at = text.length) {
+    this.text = this.before = text;
     this.at = 0;
     this.problem = "";
-    this.draft.set_value(this.text);
-    this.draft.set_selected_range({ start: start + 1, end: start + 1 });
-    this.draft.focus();
-    cx.notify();
+    this.lined = this.lined || text.includes("\n") || text.length > 80;
+    const field = this.lined ? this.draft : this.input;
+    field.set_value(text);
+    field.set_selected_range({ start: at, end: at });
+    field.focus();
+  }
+
+  // A description can be improved; an issue's number can't.
+  canImprove() {
+    const text = this.text.trim();
+    return this.phase === "form" && this.step === "issue" && !this.agentOpen && Boolean(text) && !(isNumber(text) && this.repo);
+  }
+
+  improve(cx) {
+    if (this.canImprove()) this.improver.start(cx, { text: this.text, kind: "task", folder: this.space.folder });
   }
 
   // Esc closes the agent menu first, the dialog only when no menu is open. One Esc may come both as
@@ -417,7 +437,7 @@ export default class CreateTask extends View {
   enter(cx) {
     if (this.phase === "ask") return this.start(cx, this.last, true);
     if (this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(30, () => this.focusMain()); return; }
-    if (this.phase !== "form") return;
+    if (this.phase !== "form" || this.improver.busy) return;
     if (this.agentOpen) return this.pickAgent(this.agentRows()[this.agentAt ?? 0], cx);
     const rows = this.rows();
     const row = rows[Math.min(this.at, rows.length - 1)];
@@ -604,9 +624,12 @@ export default class CreateTask extends View {
     const back = this.backTo();
     return v_flex().gap(12)
       .child(v_flex().gap(6)
-        .child(div().text_size(11.5).text_color(t.muted).child(label))
-        .child((this.lined ? Textarea.new(this.draft).w_full().py(9) : Input.new(this.input).h(38).items_center())
-          .px(12).rounded(8).border(1).border_color(this.agentOpen ? t.input : t.accent).bg(t.background).text_size(14).text_color(t.foreground)))
+        .child(h_flex().min_h(24).items_center().child(div().flex_1().min_w(0).text_size(11.5).text_color(t.muted).child(label))
+          .when(this.step === "issue", (el) => el.child(this.improver.button(t, this.canImprove(), (cx) => this.improve(cx)))))
+        .child(div().relative()
+          .child((this.lined ? Textarea.new(this.draft).w_full().py(9) : Input.new(this.input).h(38).items_center())
+            .px(12).rounded(8).border(1).border_color(this.agentOpen ? t.input : t.accent).bg(t.background).text_size(14).text_color(t.foreground))
+          .child(this.improver.cover(t, this.lined ? 4 : 1) ?? div())))
       .child(v_flex().gap(2)
         .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
         .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
@@ -620,11 +643,11 @@ export default class CreateTask extends View {
         .child(this.stageChip(t, "todo", "To do · start now"))
         .child(this.stageChip(t, "backlog", "Backlog · later"))
         .child(this.kbd(t, "Tab"))))
-      .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
+      .when(Boolean(this.problem || this.improver.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem || this.improver.problem)))
       .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .when(!this.lined, (el) => el.child("↑↓ choose"))
         .child(this.step === "issue" ? "↵ create" : "↵ select")
-        .when(this.step === "issue", (el) => el.child("Shift+↵ new line"))
+        .when(this.step === "issue", (el) => el.child("Shift+↵ new line").child("Alt+I improve"))
         .when(Boolean(back), (el) => el.child(`Alt+← back to ${back}`))
         .when(this.step !== "issue", (el) => el.child("Alt+→ next"))
         .child("Esc close"));

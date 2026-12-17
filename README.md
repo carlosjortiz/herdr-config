@@ -92,6 +92,7 @@ lib.remote.runRemote(action, where);
 | `create-task.mjs` | Creates a task as the Create task button does: branch, board task, Claude session |
 | `automations.mjs` | Starts the automations that are due, or one now, each in a tab of its own in its space; names and saves one (`--new`). my-brand runs it; what it did is in `data/automations/log.txt` |
 | `mermaid.mjs` | Draws a Mermaid diagram as a picture for the Automations view, with `mmdc` (`pnpm add -g @mermaid-js/mermaid-cli`, with `PUPPETEER_SKIP_DOWNLOAD=true`) and the computer's Edge |
+| `improve-prompt.mjs` | Rewrites the text of a new task or automation so an agent does it well (the Improve button of both dialogs, Alt+I) |
 | `herdr-tabs.mjs` | Opens a session in a space, for the scripts that start agents |
 | `claude-main.mjs` | Claude Code hook: labels a terminal `main=free` while only sub-agents run |
 | `claude-resume.mjs` | Claude Code hook: brings sessions back into their terminals after a reboot |
