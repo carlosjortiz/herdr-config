@@ -51,7 +51,7 @@ export function rule(a) {
 export function firstLine(markdown) {
   const lines = String(markdown ?? "").split(/\r?\n/).filter((l) => l.trim());
   const line = lines.find((l) => !/^\s*(#|```|\||---)/.test(l)) ?? lines[0] ?? "";
-  return line.replace(/^[#>\s-]+/, "").replace(/[*`_]/g, "").trim().slice(0, 200);
+  return line.replace(/^[#>\s-]+/, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*`]/g, "").trim().slice(0, 200);
 }
 
 // What happens to an automation's answer: [key, name, what it means], as the dialog and the view say it.

@@ -32,6 +32,8 @@ export default {
     const key = async (k) => { await sim.click("automations", "on_key_down", { key: k, modifiers: {} }); await sim.advance(50); };
     const wrote = (...args) => sim.trace.some((e) => e.kind === "exec" && args.every((x) => e.args.includes(x)));
     await sim.mount(View, {});
+    const { firstLine } = globalThis[Symbol.for("herdr.lib.v1")].automations;
+    check(firstLine("# Title\n\n- **Offers** ([#122](https://x/122)) in `my_file`") === "Offers (#122) in my_file", "an answer's first line has no Markdown left, links included");
     await sim.advance(600);
     sim.snapshot("tray");
     check(["WAITING FOR YOU · 2", "NEXT · 3", "RAN · 1"].every((x) => text().includes(x)), "the tray's groups; an old run waits outside the week");

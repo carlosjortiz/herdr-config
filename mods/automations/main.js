@@ -30,14 +30,27 @@ function findNode(node, id) {
 const viewShown = () => findNode(layout(), WORK_STACK)?.active === "automations";
 const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
 
-// What a run's dot and words say: [key for the filter, words, the theme's color].
+// One fixed color per kind of fact, so each is told at a glance (the theme's terminal colors are too pale).
+const HUE = { time: "#5b8def", after: "#9b7cf6", took: "#3fae6a", zen: "#d9649a", prompt: "#e3a14f" };
+const OWN = "mods/automations/icons", INBOX = "mods/inbox", CHROME = "mods/workspace-chrome";
+
+// What a run says of itself: [key for the filter, words, the theme's color (or a fixed one), icon].
 function stateOf(r) {
-  if (r.outcome === "running") return ["running", "Running", "working"];
-  if (r.outcome === "skipped") return ["done", "Skipped", "dim"];
-  if (r.waits) return r.outcome === "need" ? ["need", "Needs you", "working"] : r.outcome === "failed" ? ["failed", "Failed", "blocked"] : ["review", "To review", "accent"];
-  return r.reviewedAt ? ["done", "Reviewed", "green"] : ["done", "Silent", "dim"];
+  if (r.outcome === "running") return ["running", "Running", "working", null];
+  if (r.outcome === "skipped") return ["done", "Skipped", "muted", `${OWN}/skip.svg`];
+  if (r.waits) {
+    if (r.outcome === "need") return ["need", "Needs you", "working", `${INBOX}/user.svg`];
+    if (r.outcome === "failed") return ["failed", "Failed", "blocked", `${INBOX}/circle-x.svg`];
+    return ["review", "To review", "accent", `${INBOX}/message.svg`];
+  }
+  return r.reviewedAt ? ["done", "Reviewed", "green", `${INBOX}/circle-check.svg`] : ["done", "Silent", "muted", `${OWN}/bell-off.svg`];
 }
-const tint = (t, name) => (name === "green" ? t.ansi10 || t.ansi2 : t[name]);
+// The same of an automation to come.
+const nextState = (a) => (a.paused ? ["next", "Paused", "muted", "mods/space-anchor/icons/pause.svg"] : ["next", lib.automations.rule(a), HUE.time, `${INBOX}/clock.svg`]);
+const tint = (t, name) => (name === "green" ? t.ansi10 || t.ansi2 : name.startsWith("#") ? name : t[name]);
+const AFTER_ICON = { notify: "bell", wait: "hourglass", silent: "bell-off" };
+// A prompt longer than this shows its start, and a way to the rest.
+const PROMPT_SHOWN = 420;
 
 // An answer's Markdown, cut at its Mermaid blocks: [{ text } | { diagram }].
 export function pieces(markdown) {
@@ -75,6 +88,7 @@ export default class Automations extends View {
     this.reading = null; // the run whose answer shows on the right
     this.open = null; // the automation unfolded in the tray
     this.asking = null; // the automation whose Delete was pressed
+    this.whole = null; // the automation whose long prompt shows whole
     this.shownAt = null;
     lib.spaces.look();
     if (checking()) return;
@@ -206,16 +220,12 @@ export default class Automations extends View {
 
   // ---------- drawing ----------
 
-  button(t, id, label, action, { solid = false, bad = false } = {}) {
-    return h_flex().id(id).h(28).px(11).flex_none().items_center().rounded(7).border(1).text_size(12).font_medium().cursor_pointer()
-      .border_color(solid ? t.solid : bad ? t.blocked : t.input).bg(solid ? t.solid : t.raised).text_color(solid ? t.solid_foreground : bad ? t.blocked : t.foreground)
-      .hover((s) => s.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
-  }
-
-  // A small button with no box, for what is done to the automation itself.
-  link(t, id, label, action, bad = false) {
-    return div().id(id).flex_none().text_size(11.5).text_color(bad ? t.blocked : t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
+  button(t, id, label, action, { solid = false, bad = false, icon = null, color = null } = {}) {
+    const ink = solid ? t.solid_foreground : bad ? t.blocked : t.foreground;
+    return h_flex().id(id).h(28).px(11).gap(7).flex_none().items_center().rounded(7).border(1).text_size(12).font_medium().cursor_pointer()
+      .border_color(solid ? t.solid : bad ? t.blocked + "66" : t.input).bg(solid ? t.solid : t.background).text_color(ink)
+      .hover((s) => s.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); action(cx); })
+      .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none().text_color(color ?? ink))).child(label);
   }
 
   segments(t, id, list, now, pick) {
@@ -246,92 +256,151 @@ export default class Automations extends View {
       .when(Boolean(this.problem), (el) => el.child(div().id("au-problem").text_size(12).text_color(t.blocked).child(this.problem)));
   }
 
-  dot(t, color, spins = false) {
-    if (spins) return svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900);
-    return div().size(8).flex_none().rounded(4).bg(color);
+  // An icon on a square of its own color.
+  mark(t, icon, color, size = 26) {
+    return h_flex().size(size).flex_none().items_center().justify_center().rounded(Math.round(size * 0.27)).bg(color + "26")
+      .child(icon ? svg(icon).size(Math.round(size * 0.54)).flex_none().text_color(color)
+        : svg(`${CHROME}/spinner.svg`).size(Math.round(size * 0.5)).flex_none().text_color(color).spin(900));
   }
 
-  // The facts of an automation (and of the run, when given), what can be done to it, and its earlier runs.
-  facts(t, { run: r, auto: a }, now) {
-    const { space, ws } = this.placeOf(a);
-    const fact = (label, value) => (value ? h_flex().gap(10).items_start().child(div().w(58).flex_none().text_color(t.dim).child(label)).child(div().flex_1().min_w(0).text_color(t.muted).child(value)) : null);
+  // One fact: its mark, what it is, and under it what it says.
+  tile(t, id, mark, label, value, more = "") {
+    return h_flex().id(id).gap(10).px(10).py(8).items_center().rounded(9).border(1).border_color(t.border).bg(t.background)
+      .child(mark)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().text_size(10.5).text_color(t.dim).child(label))
+        .child(div().truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(value))
+        .when(Boolean(more), (el) => el.child(div().truncate().text_size(11.5).text_color(t.muted).child(more))));
+  }
+
+  tiles(t, { run: r, auto: a }, now) {
+    const { space, ws, id } = this.placeOf(a);
+    const held = id && lib.spaces.allSpaces().find((s) => s.id === id);
+    const known = (shared("new-menu.agents")?.[""] ?? []).find((x) => x.key === (a.agent ?? "claude")) ?? { name: a.agent ?? "Claude Code", icon: a.agent ? null : "icons/claude.svg" };
+    const boxed = (child) => h_flex().size(26).flex_none().items_center().justify_center().child(child);
+    const logo = known.icon ? boxed(known.tint ? svg(known.icon).size(19).text_color(t.foreground) : image(known.icon).size(20)) : this.mark(t, "mods/workspace/icons/bot.svg", HUE.prompt);
+    const after = lib.automations.afterOf(a), took = r ? lib.automations.took(r) : "";
+    return [
+      this.tile(t, "au-when", this.mark(t, `${INBOX}/clock.svg`, HUE.time), "When", lib.automations.rule(a), a.paused ? "Paused" : a.at ? `Next: ${lib.automations.whenText(a.at, now)}` : "It already ran"),
+      this.tile(t, "au-where", held ? boxed(lib.spaces.spaceMark(held, 0, t)) : this.mark(t, "mods/workspace/icons/folder.svg", HUE.took), "Where", space, ws?.name ?? ""),
+      this.tile(t, "au-agent", logo, "Agent", known.name, a.model ? `Model: ${a.model}` : "Its default model"),
+      this.tile(t, "au-after", this.mark(t, `${OWN}/${AFTER_ICON[after]}.svg`, HUE.after), "After it runs", lib.automations.AFTER.find(([key]) => key === after)[1],
+        { notify: "And waits for your check", wait: "Until you check it", silent: "Tells only if it fails or needs you" }[after]),
+      took ? this.tile(t, "au-took", this.mark(t, `${OWN}/timer.svg`, HUE.took), "Took", took, `Ended ${lib.automations.clock(r.endedAt)}`) : null,
+      a.browser ? this.tile(t, "au-zen", this.mark(t, "mods/workspace/icons/globe.svg", HUE.zen), "Browser", "Uses Zen", "One at a time") : null,
+    ].filter(Boolean);
+  }
+
+  // A box with a title and its icon: the prompt, the runs.
+  box(t, icon, color, title, body) {
+    return v_flex().gap(8).p(12).rounded(9).border(1).border_color(t.border).bg(t.background)
+      .child(h_flex().gap(7).items_center().child(svg(icon).size(13).flex_none().text_color(color)).child(div().text_size(11.5).font_semibold().text_color(t.muted).child(title)))
+      .child(body);
+  }
+
+  prompt(t, a) {
+    const long = a.prompt.length > PROMPT_SHOWN, whole = !long || this.whole === a.id;
+    return this.box(t, `${CHROME}/file-text.svg`, HUE.prompt, "What it does", v_flex().gap(6)
+      .child(v_flex().gap(4).text_size(12.5).text_color(t.foreground).children((whole ? a.prompt : a.prompt.slice(0, PROMPT_SHOWN).trimEnd() + "…").split(/\r?\n/).map((l) => div().flex_none().min_h(8).child(l))))
+      .when(long, (el) => el.child(div().id(`au-whole-${a.id}`).text_size(11.5).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.whole = whole ? null : a.id; cx.notify(); }).child(whole ? "Show less" : "Show all"))));
+  }
+
+  // The automation's other runs, newest first: a click shows one's answer.
+  past(t, { run: r, auto: a }, now) {
     const id = r ? `r${r.id}` : `a${a.id}`;
-    const past = this.k.runs.filter((x) => x.automationId === a.id && x.id !== r?.id).slice(0, 6);
-    return v_flex().gap(12)
-      .child(v_flex().gap(5).text_size(11.5).children([
-        r?.note ? h_flex().child(div().flex_1().min_w(0).text_color(t.working).child(r.note)) : null,
-        fact("Prompt", a.prompt.length > 320 ? a.prompt.slice(0, 320) + "…" : a.prompt),
-        fact("When", lib.automations.rule(a) + (a.paused ? " · paused" : a.at ? ` · next ${lib.automations.whenText(a.at, now)}` : "")),
-        fact("Where", [ws?.name, space].filter(Boolean).join(" › ")),
-        fact("Agent", [a.agent && a.agent !== "claude" ? a.agent : "Claude Code", a.model].filter(Boolean).join(" · ") + (a.browser ? " · uses Zen" : "")),
-        fact("Took", r ? lib.automations.took(r) : ""),
-        fact("After", lib.automations.AFTER.find(([key]) => key === lib.automations.afterOf(a))[1]),
-      ].filter(Boolean)))
-      .child(this.asking === a.id
-        ? v_flex().gap(8).child(div().text_size(11.5).text_color(t.blocked).child("Delete it and the answers of all its runs? It can't be undone."))
-          .child(h_flex().gap(8).child(this.button(t, `au-keep-${id}`, "Keep it", (cx) => { this.asking = null; cx.notify(); }))
-            .child(this.button(t, `au-delete-now-${id}`, "Delete", (cx) => { this.asking = this.reading = this.open = null; this.act(cx, "delete", a.id); }, { bad: true })))
-        : h_flex().gap(14).items_center()
-          .child(this.link(t, `au-run-${id}`, "Run now", (cx) => cx.spawn(async () => { await lib.automations.runNow(a.id); })))
-          .child(this.link(t, `au-edit-${id}`, "Edit", () => this.dialog(a)))
-          .when(Boolean(a.at), (el) => el.child(this.link(t, `au-pause-${id}`, a.paused ? "Resume" : "Pause", (cx) => this.act(cx, a.paused ? "resume" : "pause", a.id))))
-          .child(this.link(t, `au-delete-${id}`, "Delete", (cx) => { this.asking = a.id; cx.notify(); }, true)))
-      .when(past.length > 0, (el) => el.child(v_flex().gap(1)
-        .child(div().pb(3).text_size(10.5).text_color(t.dim).child(r ? "Other runs" : "Its runs"))
-        .children(past.map((x) => {
-          const [, words, color] = stateOf(x);
-          return h_flex().id(`au-past-${id}-${x.id}`).h(24).px(6).gap(8).items_center().rounded(5).text_size(11.5).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); this.read(x.id, cx); })
-            .child(div().size(6).flex_none().rounded(3).bg(tint(t, color))).child(div().flex_1().min_w(0).truncate().child(lib.automations.whenText(x.startedAt, now))).child(div().flex_none().text_color(tint(t, color)).child(words));
-        }))));
+    const list = this.k.runs.filter((x) => x.automationId === a.id && x.id !== r?.id);
+    if (!list.length) return null;
+    return this.box(t, `${OWN}/history.svg`, HUE.time, `${r ? "Other runs" : "Its runs"} · ${list.length}`, v_flex().mx(-6).gap(1).children(list.slice(0, 6).map((x) => {
+      const [, words, color, icon] = stateOf(x);
+      return h_flex().id(`au-past-${id}-${x.id}`).h(30).px(6).gap(9).items_center().rounded(6).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("See its answer")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.read(x.id, cx); })
+        .child(this.mark(t, icon, tint(t, color), 20))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(lib.automations.whenText(x.startedAt, now)))
+        .child(div().flex_none().text_size(11.5).text_color(tint(t, color)).child(words))
+        .child(svg(`${CHROME}/chevron-right.svg`).size(11).flex_none().text_color(t.dim));
+    })));
   }
 
-  runActions(t, x) {
-    const r = x.run;
-    return h_flex().gap(6).flex_wrap()
-      .when(r.waits, (el) => el.child(this.button(t, `au-check-${r.id}`, "✓ Reviewed", (cx) => this.act(cx, "review", r.id), { solid: true })))
-      .when(Boolean(r.reviewedAt), (el) => el.child(this.button(t, `au-undo-${r.id}`, "Undo", (cx) => this.act(cx, "review", r.id, "--undo"))))
-      .when(Boolean(r.sessionId), (el) => el.child(this.button(t, `au-session-${r.id}`, r.outcome === "need" && r.waits ? "Reply" : "Open session", () => this.openSession(x))));
+  // What can be done: to the run, when there is one, then to the automation.
+  actions(t, x, narrow) {
+    const { run: r, auto: a } = x;
+    const id = r ? `r${r.id}` : `a${a.id}`;
+    if (this.asking === a.id) return h_flex().gap(8).items_center().flex_wrap().p(10).rounded(9).bg(t.blocked + "1a")
+      .child(svg(`${INBOX}/circle-x.svg`).size(14).flex_none().text_color(t.blocked))
+      .child(div().flex_1().min_w(180).text_size(12).text_color(t.foreground).child("Delete it and the answers of all its runs? It can't be undone."))
+      .child(this.button(t, `au-keep-${id}`, "Keep it", (cx) => { this.asking = null; cx.notify(); }))
+      .child(this.button(t, `au-delete-now-${id}`, "Delete", (cx) => { this.asking = this.reading = this.open = null; this.act(cx, "delete", a.id); }, { bad: true, icon: "mods/my-menu/trash.svg" }));
+    return h_flex().gap(6).items_center().flex_wrap()
+      .when(Boolean(r?.waits), (el) => el.child(this.button(t, `au-check-${r.id}`, "Reviewed", (cx) => this.act(cx, "review", r.id), { solid: true, icon: `${INBOX}/check.svg` })))
+      .when(Boolean(r?.reviewedAt), (el) => el.child(this.button(t, `au-undo-${r.id}`, "Not reviewed", (cx) => this.act(cx, "review", r.id, "--undo"), { icon: "mods/my-changes/icons/undo.svg" })))
+      .when(Boolean(r?.sessionId), (el) => el.child(this.button(t, `au-session-${r.id}`, r.outcome === "need" && r.waits ? "Reply" : "Open session", () => this.openSession(x), { icon: `${CHROME}/terminal.svg`, color: HUE.took })))
+      .child(this.button(t, `au-run-${id}`, "Run now", (cx) => cx.spawn(async () => { await lib.automations.runNow(a.id); }), { icon: "mods/space-anchor/icons/play.svg", color: HUE.took }))
+      .child(this.button(t, `au-edit-${id}`, "Edit", () => this.dialog(a), { icon: `${OWN}/pencil.svg`, color: HUE.time }))
+      .when(Boolean(a.at), (el) => el.child(this.button(t, `au-pause-${id}`, a.paused ? "Resume" : "Pause", (cx) => this.act(cx, a.paused ? "resume" : "pause", a.id),
+        { icon: a.paused ? "mods/space-anchor/icons/play.svg" : "mods/space-anchor/icons/pause.svg", color: HUE.prompt })))
+      // Away from the rest, so it is not pressed by mistake.
+      .when(!narrow, (el) => el.child(div().flex_1()))
+      .child(this.button(t, `au-delete-${id}`, "Delete", (cx) => { this.asking = a.id; cx.notify(); }, { bad: true, icon: "mods/my-menu/trash.svg" }));
+  }
+
+  // A note the run left: why it was skipped, or failed.
+  note(t, r) {
+    return r?.note ? h_flex().gap(8).px(10).py(7).items_start().rounded(8).bg(t.working + "1a").text_size(12).text_color(t.working)
+      .child(svg(`${INBOX}/message.svg`).size(12).flex_none().mt(2)).child(div().flex_1().min_w(0).child(r.note)) : null;
+  }
+
+  // What a row unfolds: side by side with the whole width, one under the other when the tray is narrow.
+  unfolded(t, x, now, narrow) {
+    const past = this.past(t, x, now), note = this.note(t, x.run), tiles = this.tiles(t, x, now);
+    if (narrow) return v_flex().px(10).pb(12).gap(10).child(this.actions(t, x, true)).children([note, v_flex().gap(6).children(tiles), this.prompt(t, x.auto), past].filter(Boolean));
+    return v_flex().px(12).pb(14).gap(12).children([
+      note,
+      h_flex().gap(10).items_stretch().children(tiles.map((el) => el.flex_1().min_w(0))),
+      h_flex().gap(10).items_stretch().child(this.prompt(t, x.auto).flex_1().min_w(0)).when(Boolean(past), (el) => el.child(past.w(360).flex_none())),
+      this.actions(t, x, false),
+    ].filter(Boolean));
   }
 
   // A row with the whole width: a run, or an automation to come. A click unfolds it.
   wideRow(t, x, now) {
     const { run: r, auto: a } = x;
     const key = r ? `run-${r.id}` : `auto-${a.id}`;
-    const [, words, color] = r ? stateOf(r) : ["next", a.paused ? "Paused" : lib.automations.rule(a), "dim"];
+    const [, words, color, icon] = r ? stateOf(r) : nextState(a);
     const on = this.open === key;
     const { ws } = this.placeOf(a);
     const line = r ? r.note && !r.result ? r.note : lib.automations.firstLine(r.result) : lib.automations.firstLine(a.prompt);
-    return v_flex().id(`au-${key}`).flex_none().rounded(9).when(on, (el) => el.bg(t.raised)).cursor_pointer().hover((s) => s.bg(t.raised))
-      .on_click((_e, cx) => { this.open = on ? null : key; this.asking = null; cx.notify(); })
-      .child(h_flex().h(44).px(12).gap(12).items_center()
-        .child(this.dot(t, tint(t, color), r?.outcome === "running"))
+    return v_flex().flex_none().rounded(10).border(1).border_color(on ? t.border : t.background).when(on, (el) => el.bg(t.raised))
+      .child(h_flex().id(`au-${key}`).h(48).px(12).gap(12).items_center().rounded(10).cursor_pointer().when(!on, (el) => el.hover((s) => s.bg(t.raised)))
+        .on_click((_e, cx) => { this.open = on ? null : key; this.asking = null; cx.notify(); })
+        .child(this.mark(t, icon, tint(t, color)))
         .child(div().w(220).flex_none().truncate().text_size(13).font_semibold().text_color(t.foreground).child(a.title))
         .child(div().w(128).flex_none().truncate().text_size(12).text_color(t.muted).child(r ? lib.automations.whenText(r.startedAt, now) : a.paused ? "—" : lib.automations.whenText(a.at, now)))
         .child(div().w(150).flex_none().truncate().text_size(12).text_color(tint(t, color)).child(words))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(line))
-        .when(Boolean(r?.result), (el) => el.child(this.button(t, `au-read-${r.id}`, "See answer", (cx) => this.read(r.id, cx))))
-        .when(Boolean(r?.waits), (el) => el.child(this.button(t, `au-check-row-${r.id}`, "✓ Reviewed", (cx) => this.act(cx, "review", r.id))))
-        .when(Boolean(ws), (el) => el.child(div().id(`au-${key}-ws`).flex_none().tooltip(ws.name).child(lib.spaces.workspaceBadge(ws, 18, t)))))
-      .when(on, (el) => el.child(v_flex().px(32).pb(14).gap(12).max_w(760)
-        .when(Boolean(r), (e2) => e2.child(this.runActions(t, x))).child(this.facts(t, x, now))));
+        // Unfolded, the whole prompt is below.
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(on && !r ? "" : line))
+        .when(Boolean(r?.result), (el) => el.child(this.button(t, `au-read-${r.id}`, "See answer", (cx) => this.read(r.id, cx), { icon: `${INBOX}/eye.svg`, color: HUE.time })))
+        .when(Boolean(r?.waits) && !on, (el) => el.child(this.button(t, `au-check-row-${r.id}`, "Reviewed", (cx) => this.act(cx, "review", r.id), { icon: `${INBOX}/check.svg`, color: HUE.took })))
+        .when(Boolean(ws), (el) => el.child(div().id(`au-${key}-ws`).flex_none().tooltip(ws.name).child(lib.spaces.workspaceBadge(ws, 18, t))))
+        .child(svg(`${CHROME}/${on ? "chevron-down" : "chevron-right"}.svg`).size(12).flex_none().text_color(t.dim)))
+      .when(on, (el) => el.child(this.unfolded(t, x, now, false)));
   }
 
   // The same row folded to the left. The run being read unfolds its buttons and facts.
   narrowRow(t, x, now) {
     const { run: r, auto: a } = x;
     const key = r ? `run-${r.id}` : `auto-${a.id}`;
-    const [, words, color] = r ? stateOf(r) : ["next", a.paused ? "Paused" : lib.automations.rule(a), "dim"];
+    const [, words, color, icon] = r ? stateOf(r) : nextState(a);
     const on = r ? this.reading === r.id : this.open === key;
-    return v_flex().id(`au-${key}`).flex_none().rounded(9).when(on, (el) => el.bg(t.raised)).when(!on, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised)))
-      .on_click((_e, cx) => { if (r) return this.read(r.id, cx); this.open = on ? null : key; this.asking = null; cx.notify(); })
-      .child(h_flex().px(10).py(7).gap(10).items_center()
-        .child(this.dot(t, tint(t, color), r?.outcome === "running"))
+    return v_flex().flex_none().rounded(10).border(1).border_color(on ? t.border : t.background).when(on, (el) => el.bg(t.raised))
+      .child(h_flex().id(`au-${key}`).px(10).py(8).gap(10).items_center().rounded(10).cursor_pointer().when(!on, (el) => el.hover((s) => s.bg(t.raised)))
+        .on_click((_e, cx) => { if (r) return this.read(r.id, cx); this.open = on ? null : key; this.asking = null; cx.notify(); })
+        .child(this.mark(t, icon, tint(t, color)))
         .child(v_flex().flex_1().min_w(0).gap(1)
           .child(div().truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(a.title))
-          .child(h_flex().gap(6).text_size(11.5).text_color(t.dim).child(div().flex_none().child(r ? lib.automations.whenText(r.startedAt, now) : a.paused ? "—" : lib.automations.whenText(a.at, now)))
+          .child(h_flex().gap(6).text_size(11.5).text_color(t.muted).child(div().flex_none().child(r ? lib.automations.whenText(r.startedAt, now) : a.paused ? "—" : lib.automations.whenText(a.at, now)))
             .child(div().min_w(0).truncate().text_color(tint(t, color)).child(words)))))
-      .when(on, (el) => el.child(v_flex().pl(28).pr(10).pb(12).gap(12).when(Boolean(r), (e2) => e2.child(this.runActions(t, x))).child(this.facts(t, x, now))));
+      .when(on, (el) => el.child(this.unfolded(t, x, now, true)));
   }
 
   tray(t, groups, now, narrow) {
