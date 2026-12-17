@@ -2,14 +2,23 @@
 // (an agent's git status), then a commit moves the branch ahead of its upstream. The sidebar must show
 // the new ahead count; the metric is how many git reads each event cost. Watch paths come as Windows
 // gives them, in the long \\?\ form (seen in a dump of real watch results). Last, the worktree's branch
-// gets a pull request: its number must show on that row only, and stay when gh then fails.
+// gets a pull request: its number must show on that row only, with its state's icon and one for checks
+// that failed or still run, and stay when gh then fails.
 import { ok, pane, program, space, tab } from "./lib.mjs";
 
 const MAIN = "D:/repo", TREE = "D:/repo/.worktrees/feat", GIT = "D:/repo/.git";
 let ahead = 0, pr = "none";
+const run = (name, startedAt, conclusion) => ({ name, workflowName: "CI", startedAt, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "" });
+const pull = (state, statusCheckRollup = [], isDraft = false) => ok({ number: 57, url: "https://github.com/owner/repo/pull/57", state, isDraft, statusCheckRollup });
 const PR = {
   none: { code: 1, stdout: "", stderr: "no pull requests found for branch \"feat\"" },
-  open: ok({ url: "https://github.com/owner/repo/pull/57" }),
+  // The test failed, then passed when it ran again.
+  open: pull("OPEN", [run("test", "2026-01-01T10:00:00Z", "FAILURE"), run("test", "2026-01-01T11:00:00Z", "SUCCESS"), { context: "deploy", state: "SUCCESS" }]),
+  running: pull("OPEN", [run("test", "2026-01-01T10:00:00Z", "SUCCESS"), run("lint", "2026-01-01T10:00:00Z")]),
+  failing: pull("OPEN", [run("test", "2026-01-01T10:00:00Z", "FAILURE"), run("lint", "2026-01-01T10:00:00Z")]),
+  draft: pull("OPEN", [], true),
+  merged: pull("MERGED", [run("test", "2026-01-01T10:00:00Z", "FAILURE")]),
+  closed: pull("CLOSED"),
   down: { code: 1, stdout: "", stderr: "error connecting to api.github.com" },
 };
 
@@ -60,12 +69,20 @@ export default {
       sim.fire(GIT, ["\\\\?\\D:\\repo\\.git\\refs\\heads\\feat"]);
       await sim.advance(3000);
     };
-    pr = "open";
-    await lookAgain();
-    sim.snapshot("pull request opened");
+    const icons = { open: ["pr"], running: ["pr", "clock"], failing: ["pr", "circle-x"], draft: ["draft"], closed: ["pr-closed"], merged: ["merge"] };
+    for (const [state, want] of Object.entries(icons)) {
+      pr = state;
+      await lookAgain();
+      sim.snapshot(`pull request ${state}`);
+      const tree = JSON.stringify(sim.result().snapshots.at(-1).tree);
+      const got = [...tree.matchAll(/mods\/inbox\/([a-z-]+)\.svg/g)].map((m) => m[1]);
+      if (got.join() !== want.join()) sim.errors.push(`check failed: ${state} shows ${want}, not ${got}`);
+      if (tree.split('"#57"').length !== 2) sim.errors.push(`check failed: ${state} shows #57 on one row`);
+    }
     pr = "down";
     await lookAgain();
     sim.metric("gh reads", sim.trace.filter((e) => e.kind === "exec" && e.command === "gh").length);
     sim.snapshot("gh can't answer");
+    if (!JSON.stringify(sim.result().snapshots.at(-1).tree).includes('"#57"')) sim.errors.push("check failed: gh failing keeps the number");
   },
 };

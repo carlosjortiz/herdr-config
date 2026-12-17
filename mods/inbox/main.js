@@ -20,27 +20,6 @@ const MENU_PAD = 12, MENU_ROW = 31, MENU_LINE = 9;
 const FIELD_NAME = { org: "Organization", repo: "Repo", reason: "Reason", type: "Type" };
 // Marking many read runs this many gh calls at a time.
 const WAVE = 6;
-// What a row's icon says: its state, in the color of what that means (TONE and STATE_ICON), when it has
-// one; else its type, one color per type, fixed and saturated like the graph's lanes (the theme's
-// terminal colors are too pale to tell eight apart). Why it came is an icon and words with no box.
-const TYPE_ICON = {
-  PullRequest: ["pr", "#4cc38a"], Issue: ["issue", "#22b8d8"], CheckSuite: ["workflow", "#f2bf3b"], WorkflowRun: ["workflow", "#f2bf3b"],
-  Commit: ["commit", "#9789f7"], Release: ["tag", "#c3e04b"], Discussion: ["discussion", "#e571ab"],
-  RepositoryVulnerabilityAlert: ["shield", "#eb7478"], RepositoryDependabotAlertsThread: ["shield", "#eb7478"], RepositoryAdvisory: ["shield", "#eb7478"],
-  RepositoryInvitation: ["mail", "#b57ef3"],
-};
-// A chip's [text, fill, border] by what it means (lib.inbox.stateTone): purple for what was resolved,
-// red only for what failed; closed without merging is neither, so it stays gray.
-const TONE = {
-  done: ["#c6abff", "#2a2142", "#51407c"], open: ["#8ab8f5", "#182a40", "#34527b"], bad: ["#f18d90", "#3a1c1f", "#6f3437"],
-  warn: ["#e9bf60", "#33290f", "#5f4e1f"], good: ["#72d49c", "#15301f", "#2e5c40"], quiet: ["#aab0b9", "#2a2d33", "#4a4f58"],
-};
-// A state's icon by type; a state with none here keeps its type's.
-const STATE_ICON = {
-  PullRequest: { merged: "merge", draft: "draft", closed: "pr-closed" },
-  Issue: { closed: "circle-check", "not planned": "circle-slash" },
-  CheckSuite: { failed: "circle-x", "timed out": "circle-x", cancelled: "circle-slash", succeeded: "circle-check" },
-};
 // What a row is, in words under its title.
 const KIND = { PullRequest: "Pull request", Issue: "Issue", CheckSuite: "Workflow", WorkflowRun: "Workflow", Commit: "Commit", Release: "Release", Discussion: "Discussion" };
 // A row's sizes, which the moving summary is placed by: the row's height, its icon's left edge, where
@@ -52,9 +31,7 @@ const SIDE_W = REASON_W + 12 + 28;
 const MOVE = 240, GROW = 300, SPLIT = 200;
 // A details button's height and the gap between the two.
 const BUTTON_H = 28, BUTTON_GAP = 6;
-// A pull request's checks and review as its detail says them: [words, tone, icon].
-const CHECKS = { success: ["passing", "good"], failure: ["failing", "bad"], error: ["failing", "bad"], pending: ["running", "warn"], expected: ["running", "warn"] };
-const CHECKS_ICON = { good: "circle-check", bad: "circle-x", warn: "clock" };
+// A pull request's review as its detail says it: [words, tone, icon].
 const REVIEW = { approved: ["approved", "good", "circle-check"], "changes requested": ["changes requested", "bad", "circle-x"], "review required": ["review required", "quiet", "eye"] };
 // Why it came, as an icon.
 const REASON_ICON = {
@@ -239,7 +216,7 @@ export default class Inbox extends View {
   // A tag: an icon and a word in a tone's colors; with `url` a click opens it in the browser (the
   // notification stays unread).
   tag(t, id, icon, text, tone, url, tip) {
-    const [ink, fill, edge] = TONE[tone];
+    const [ink, fill, edge] = lib.github.TONE[tone];
     return h_flex().id(id).flex_none().h(22).px(8).gap(5).items_center().rounded(11).bg(fill).border(1).border_color(edge)
       .text_size(11.5).font_medium().text_color(ink)
       .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.border_color(ink)).tooltip(tip)
@@ -248,20 +225,18 @@ export default class Inbox extends View {
       .child(text);
   }
 
-  // A row's icon and its color: its state's when it has one (a pull request merged, a run that failed),
-  // else its type's.
+  // A row's icon, its color and tone: its state's when it has one, else its type's (github.js). Why it
+  // came is an icon and words with no box.
   icon(t, it, state) {
-    const [type, color] = TYPE_ICON[it.type] ?? ["bell", null];
-    if (!state) return [type, color ?? t.muted, "quiet"];
-    const tone = lib.inbox.stateTone(it, state);
-    return [STATE_ICON[it.type]?.[state] ?? type, TONE[tone][0], tone];
+    const [icon, color, tone] = lib.github.look(it, state);
+    return [icon, color ?? t.muted, tone];
   }
 
   // The summary: the state's icon and what happened, in the state's colors. Bare (`filled` false) it is
   // the icon alone, as it travels from the row; its icon sits where the row's does.
   summary(t, it, detail, state, now, filled) {
     const [icon, , tone] = this.icon(t, it, state);
-    const [ink, fill, edge] = TONE[tone];
+    const [ink, fill, edge] = lib.github.TONE[tone];
     const { lead, rest } = lib.inbox.summary(it, detail, now);
     return h_flex().h(SUMMARY_H).flex_none().gap(12).items_center().rounded(8).overflow_hidden().text_size(12.5).text_color(ink)
       .when(filled, (el) => el.px(10).border(1).border_color(edge).bg(fill)).when(!filled, (el) => el.px(11))
@@ -275,12 +250,12 @@ export default class Inbox extends View {
   details(t, d, it, detail, state, now, m) {
     const ci = it.type === "CheckSuite" ? lib.inbox.ciRun(it.title) : null;
     const web = `https://github.com/${it.repo}`;
-    const [checks, checksTone] = CHECKS[detail?.checks] ?? [];
+    const [checks, checksTone] = lib.github.CHECKS[detail?.checks] ?? [];
     const [review, reviewTone, reviewIcon] = REVIEW[detail?.review] ?? [];
     const run = this.runs[it.id]?.url;
     const tags = [
       detail && this.tag(t, `inbox-d-author-${it.id}`, "user", `@${detail.author}`, "quiet", `https://github.com/${detail.author}`, "Who opened it"),
-      checks && this.tag(t, `inbox-d-checks-${it.id}`, CHECKS_ICON[checksTone], `checks ${checks}`, checksTone, `${it.url}/checks`, "Open its checks"),
+      checks && this.tag(t, `inbox-d-checks-${it.id}`, lib.github.CHECKS_ICON[checksTone], `checks ${checks}`, checksTone, `${it.url}/checks`, "Open its checks"),
       review && this.tag(t, `inbox-d-review-${it.id}`, reviewIcon, review, reviewTone),
       ci && this.tag(t, `inbox-d-branch-${it.id}`, "branch", ci.branch, "quiet", `${web}/tree/${ci.branch}`, "Open the branch"),
       ci && run && this.tag(t, `inbox-d-run-${it.id}`, "workflow", "this run", "quiet", run, "Open this run"),

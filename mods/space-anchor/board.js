@@ -6,6 +6,10 @@ import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { panes, agents, terminals, spaces, run, home, shared, openOverlay } from "herdr";
 
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
+
 // One spelling per folder, as board compares them: lowercase, backslashes, no trailing separator.
 export const norm = (p) => String(p ?? "").replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 export const under = (p, root) => { const a = norm(p), r = norm(root); return r !== "" && (a === r || a.startsWith(r + "\\")); };
@@ -216,12 +220,20 @@ function resumeTask(task, ix, here) {
 }
 
 // A chip does its own thing, never the card's: a page (issue, pull request) opens in the browser.
-function chip(t, id, icon, label, color, url) {
+// Its icon goes first; another may go after the label.
+function chip(t, id, [icon, after], label, url, tip = url) {
   return h_flex().id(id).flex_none().h(18).px(6).gap(4).items_center().rounded(9).bg(t.hover).text_size(10.5).text_color(t.muted)
-    .when(Boolean(url), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).tooltip(url)
+    .when(Boolean(url), (el) => el.cursor_pointer().hover((st) => st.bg(t.border).text_color(t.foreground)).tooltip(tip)
       .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(url); }))
-    .child(svg(icon).size(10).flex_none().text_color(color))
-    .child(label);
+    .child(icon)
+    .child(label)
+    .when(Boolean(after), (el) => el.child(after));
+}
+
+// A pull request's chip: its icon says its state, and another checks that failed or still run.
+function prChip(t, id, task) {
+  const pr = lib.remote.taskPr(task.pr);
+  return chip(t, id, [lib.github.prIcon(pr, 12), lib.github.checksIcon(pr, 11)], `PR #${pr.number}`, pr.url, `${lib.github.prWords(pr)} · open in the browser`);
 }
 
 // A task, as a GitHub card: a header with its stage, its id and where it belongs, its workspace (on the global board),
@@ -252,9 +264,8 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
       .when(Boolean(ws), (el) => el.child(ws)))
     .child(div().min_w(0).text_size(13.5).font_semibold().text_color(t.foreground).child(task.title))
     .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(5).flex_wrap().min_w(0)
-      .when(Boolean(task.issue), (row) => row.child(chip(t, `anchor-task-${task.id}-issue`, "mods/space-anchor/icons/issue.svg", `#${task.issue.number}`, t.ansi10 || t.ansi2, task.issue.url)))
-      .when(Boolean(task.pr), (row) => row.child(chip(t, `anchor-task-${task.id}-pr`, "mods/space-anchor/icons/pull-request.svg",
-        `PR #${task.pr.number}${task.pr.state ? ` · ${task.pr.state.toLowerCase()}` : ""}`, t.muted, task.pr.url)))))
+      .when(Boolean(task.issue), (row) => row.child(chip(t, `anchor-task-${task.id}-issue`, [lib.github.issueIcon(12)], `#${task.issue.number}`, task.issue.url)))
+      .when(Boolean(task.pr), (row) => row.child(prChip(t, `anchor-task-${task.id}-pr`, task)))))
     // The agent's row goes to the agent.
     .when(Boolean(entry), (el) => el.child(h_flex().id(`anchor-task-${task.id}-agent`).gap(6).items_center().min_w(0).text_size(11).text_color(t.muted)
       .when(Boolean(focus), (row) => row.cursor_pointer().hover((st) => st.text_color(t.foreground)).tooltip("Go to the agent")

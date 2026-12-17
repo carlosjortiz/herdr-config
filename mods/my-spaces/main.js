@@ -136,9 +136,6 @@ function activeWorkspace(list = workspaceList()) {
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-// A worktree's branch with no pull request yet is asked about again this soon, so a new one shows up
-// about when it opens; one already known waits for the fetch's pace.
-const NO_PR_EVERY = 30000;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -388,40 +385,27 @@ export default class Spaces extends View {
   }
 
   // Asks gh, one at a time, for the pull request of each published worktree branch that is due, after
-  // a look at git. What it learns is remote.js's prs, which the Changes panel and the graph share. An
-  // answer gh couldn't give keeps the one known.
+  // a look at git. remote.js keeps what it learns, which the Changes panel and the graph share.
   askPrs(cx) {
     if (this.asking) return;
-    const { prs, prKey, branchPr, FETCH_EVERY } = lib.remote;
     const ps = panes();
     const due = [...new Set(spaces().map((s) => where(s, ps)))].filter((k) => {
       const g = this.git[k];
-      if (!g?.linked || !g.upstream || g.isMain) return false;
-      const asked = prs.get(prKey(g.top, g.branch));
-      return Date.now() - (asked?.at ?? 0) >= (asked?.url ? FETCH_EVERY : NO_PR_EVERY);
+      return Boolean(g?.linked && g.upstream && !g.isMain && lib.remote.prDue(g.top, g.branch));
     });
     if (!due.length) return;
     this.asking = true;
     cx.spawn(async (cx) => {
       for (const k of due) {
         const g = this.git[k];
-        if (!g) continue;
-        const pr = prKey(g.top, g.branch), known = prs.get(pr)?.url ?? null;
-        prs.set(pr, { url: known, at: Date.now() });
-        const url = await branchPr(g.top, JSON.parse(k)[0]).catch(() => known);
-        prs.set(pr, { url, at: Date.now() });
-        if (url !== known) cx.notify();
+        if (g && await lib.remote.askPr(g.top, JSON.parse(k)[0], g.branch)) cx.notify();
       }
       this.asking = false;
     });
   }
 
-  // The pull request of a worktree's branch: { number, url }, or null.
-  prOf(g) {
-    const url = g?.linked ? lib.remote.prs.get(lib.remote.prKey(g.top, g.branch))?.url : null;
-    const number = url?.match(/\/pull\/(\d+)/)?.[1];
-    return number ? { number, url } : null;
-  }
+  // The pull request of a worktree's branch, or null.
+  prOf(g) { return g?.linked ? lib.remote.prOf(g.top, g.branch) : null; }
 
   // One place's git: branch, uncommitted files, where it stands against its remote, its repo.
   async check(key, cx) {
@@ -777,12 +761,12 @@ export default class Spaces extends View {
 
   // After the branch, at the row's right edge, a chip for each thing waiting: the uncommitted files (a
   // click opens that space's Changes), the commits to pull and those to push (a click runs it); last, a
-  // worktree's pull request by its number (a click opens it in the browser). The chips keep their
-  // width and the branch is cut first. With no branch to show, the tail takes only the chips' width and
+  // worktree's pull request: its state's icon, its number, and an icon for checks that failed or still
+  // run (a click opens it in the browser). The chips keep their width and the branch is cut first. With no branch to show, the tail takes only the chips' width and
   // the name gets the rest. A chip's hover differs from the row's.
   gitTail(g, where, key, w, t) {
     const hover = w.active ? t.hover : t.selected;
-    const pr = this.prOf(g);
+    const pr = this.prOf(g), checks = pr ? lib.github.checksIcon(pr, 11) : null;
     const chip = (action) => lib.remote.syncChip({ action, sync: g, run: this.syncing[key], size: 11, hover, t,
       onAction: (action, cx) => this.remote(key, g, action, cx) }).px(3).rounded(4);
     return h_flex()
@@ -808,11 +792,12 @@ export default class Spaces extends View {
       .when(g.ahead > 0, (el) => el.child(chip("push")))
       .when(Boolean(pr), (el) => el.child(h_flex().id("pull-request").flex_none().gap(3).items_center().px(3).rounded(4)
         .text_color(t.muted).cursor_pointer().hover((st) => st.bg(hover))
-        .tooltip(`PR #${pr.number} · open in the browser`)
+        .tooltip(`${lib.github.prWords(pr)} · open in the browser`)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); })
-        .child(svg("mods/my-changes/icons/pull-request.svg").size(11).flex_none().text_color(t.muted))
-        .child(div().child(`#${pr.number}`))));
+        .child(lib.github.prIcon(pr, 12))
+        .child(div().child(`#${pr.number}`))
+        .when(Boolean(checks), (e) => e.child(checks))));
   }
 
   row({ w, i, key, g, tree, depth, kind, type }, t) {

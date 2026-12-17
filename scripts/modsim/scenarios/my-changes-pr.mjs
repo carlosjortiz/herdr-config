@@ -26,7 +26,7 @@ export default {
   },
   exec(a) {
     if (a.command === "git") return git(a.args);
-    if (a.command === "gh" && a.args[0] === "pr" && a.args[1] === "view") return process.env.MODSIM_PR === "none" ? fail : ok({ url: URL });
+    if (a.command === "gh" && a.args[0] === "pr" && a.args[1] === "view") return process.env.MODSIM_PR === "none" ? fail : ok({ number: 7, url: URL, state: "OPEN", isDraft: false, statusCheckRollup: [] });
     if (a.command === "node" && a.args[0].endsWith("repos.mjs")) return ok({ current: ROOT, repos: [{ path: ROOT, name: "repo" }] });
     return ok("");
   },

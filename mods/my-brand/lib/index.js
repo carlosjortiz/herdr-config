@@ -10,6 +10,7 @@
 import * as automations from "./automations.js";
 import * as board from "./board-client.js";
 import * as folders from "./folders.js";
+import * as github from "./github.js";
 import * as hunks from "./hunks.js";
 import * as improve from "./improve.js";
 import * as inbox from "./inbox.js";
@@ -17,6 +18,6 @@ import * as remote from "./remote.js";
 import * as spaces from "./spaces.js";
 
 const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
-Object.assign(lib, { automations, board, folders, hunks, improve, inbox, remote, spaces, rev: Date.now() });
+Object.assign(lib, { automations, board, folders, github, hunks, improve, inbox, remote, spaces, rev: Date.now() });
 
 export default lib;

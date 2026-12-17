@@ -340,12 +340,8 @@ export default class Changes extends View {
         cx.notify();
       }
       const repo = this.root, machine = this.on, onBranch = this.branch;
-      const asked = lib.remote.prs.get(lib.remote.prKey(repo, onBranch));
-      if (this.current(context) && repo && this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= lib.remote.FETCH_EVERY) {
-        lib.remote.prs.set(lib.remote.prKey(repo, onBranch), { url: asked?.url ?? null, at: Date.now() });
-        const url = await lib.remote.branchPr(repo, machine).catch(() => null);
-        lib.remote.prs.set(lib.remote.prKey(repo, onBranch), { url, at: Date.now() });
-        if (url !== (asked?.url ?? null) && this.current(context) && this.root === repo) cx.notify();
+      if (this.current(context) && repo && this.sync?.upstream && !this.sync.isMain && lib.remote.prDue(repo, onBranch)) {
+        if (await lib.remote.askPr(repo, machine, onBranch) && this.current(context) && this.root === repo) cx.notify();
       }
       if (!this.current(context) || !repo || !this.sync || Date.now() - (lib.remote.fetchedAt.get(repo) ?? 0) < lib.remote.FETCH_EVERY) return;
       lib.remote.fetchedAt.set(repo, Date.now());
@@ -728,7 +724,7 @@ export default class Changes extends View {
   // Pull, push, publish and PR (remote.js).
   syncButtons(t) {
     return lib.remote.syncButtons({
-      sync: this.sync, pr: lib.remote.prs.get(lib.remote.prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.busy, t,
+      sync: this.sync, pr: lib.remote.prOf(this.root, this.branch), syncing: this.syncing, busy: this.busy, t,
       icon: (name) => `mods/my-changes/icons/${name}.svg`, onAction: (action, cx) => this.remote(action, cx),
     });
   }

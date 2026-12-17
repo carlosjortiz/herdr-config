@@ -5,6 +5,10 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { props, closeOverlay, openOverlay, theme, run, home, exec, notify } from "herdr";
 
+// The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
+// import another mod's files. `rev` is set once it is there.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
+
 const BOARD = "D:/personal/agent-plugins/board/board.mjs";
 const BOARD_SESSION = "herdr-task-detail";
 
@@ -34,6 +38,10 @@ export default class TaskDetail extends View {
     this.handle.focus();
     this.asking = false; // Delete was pressed: the buttons ask whether to go on
     this.problem = "";
+    if (!lib.rev) cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      cx.notify();
+    });
   }
 
   remove(task, close, cx) {
@@ -61,7 +69,7 @@ export default class TaskDetail extends View {
     const t = theme();
     const p = props() ?? {};
     const task = p.task;
-    if (!task) return div().size_full().bg(t.popover);
+    if (!task || !lib.rev) return div().size_full().bg(t.popover);
     const close = () => closeOverlay(p.overlay);
     const [stage, color] = STAGES[task.stage] ?? STAGES.backlog;
     const tint = color === "green" ? t.ansi10 || t.ansi2 : t[color];
@@ -69,12 +77,15 @@ export default class TaskDetail extends View {
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
       .hover((s) => s.opacity(0.88)).on_click(action).child(text);
-    const link = (id, icon, label, url, iconColor) => h_flex().id(id).flex_none().h(22).px(8).gap(5).items_center().rounded(11).bg(t.hover)
+    const link = (id, [icon, after], label, url, tip = url) => h_flex().id(id).flex_none().h(22).px(8).gap(5).items_center().rounded(11).bg(t.hover)
       .text_size(11.5).text_color(t.muted)
-      .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.border).text_color(t.foreground)).tooltip(url)
+      .when(Boolean(url), (el) => el.cursor_pointer().hover((s) => s.bg(t.border).text_color(t.foreground)).tooltip(tip)
         .on_click((_e, cx) => cx.open_url(url)))
-      .child(svg(icon).size(11).flex_none().text_color(iconColor))
-      .child(label);
+      .child(icon)
+      .child(label)
+      .when(Boolean(after), (el) => el.child(after));
+    // Its icon says its state, and another checks that failed or still run.
+    const pr = task.pr ? lib.remote.taskPr(task.pr) : null;
     const fact = (label, value) => h_flex().gap(10).items_start().text_size(12)
       .child(div().w(64).flex_none().text_color(t.dim).child(label))
       .child(div().flex_1().min_w(0).text_color(t.muted).child(value));
@@ -98,9 +109,9 @@ export default class TaskDetail extends View {
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_size(16).font_semibold().child(task.title))
       .when(Boolean(task.issue) || Boolean(task.pr), (el) => el.child(h_flex().gap(6).flex_wrap()
-        .when(Boolean(task.issue), (row) => row.child(link("td-issue", "mods/space-anchor/icons/issue.svg", `Issue #${task.issue.number}`, task.issue.url, t.ansi10 || t.ansi2)))
-        .when(Boolean(task.pr), (row) => row.child(link("td-pr", "mods/space-anchor/icons/pull-request.svg",
-          `PR #${task.pr.number}${task.pr.state ? ` · ${task.pr.state.toLowerCase()}` : ""}`, task.pr.url, t.muted)))))
+        .when(Boolean(task.issue), (row) => row.child(link("td-issue", [lib.github.issueIcon(13)], `Issue #${task.issue.number}`, task.issue.url)))
+        .when(Boolean(task.pr), (row) => row.child(link("td-pr", [lib.github.prIcon(pr, 13), lib.github.checksIcon(pr, 12)],
+          `PR #${pr.number}`, pr.url, `${lib.github.prWords(pr)} · open in the browser`)))))
       .when(Boolean(task.pause), (el) => el.child(h_flex().px(10).py(7).gap(8).items_start().rounded(7).bg(t.working + "17")
         .text_size(12).text_color(t.working)
         .child(svg("mods/space-anchor/icons/pause.svg").size(12).flex_none().mt(2))

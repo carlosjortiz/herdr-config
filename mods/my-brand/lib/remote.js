@@ -6,6 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, readTextFile } from "herdr";
+import { prIcon, checksIcon, prWords } from "./github.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie).
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -40,15 +41,63 @@ export async function branchSync(root, on, branch, dirty = []) {
 export const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??= new Map();
 export const FETCH_EVERY = 5 * 60 * 1000;
 
-// The pull request of each repository's branch, asked of gh at the fetch's pace and at once on a branch
-// not asked yet: { url, at }, url null when the branch has none. branchPr throws when gh can't tell.
+// The pull request of each repository's branch, as { pr, at }: `pr` is { number, url, state, checks }
+// (see github.js), null when the branch has none, and `at` when gh was last asked.
 export const prs = globalThis[Symbol.for("herdr.myChanges.prs")] ??= new Map();
 export const prKey = (root, branch) => `${root}\n${branch}`;
-export async function branchPr(root, on) {
-  const r = await exec("gh", ["pr", "view", "--json", "url"], { cwd: root, on, timeout: 30000 });
-  if (r.code === 0) return JSON.parse(r.stdout).url ?? null;
-  if (/no pull requests found/i.test(r.stderr)) return null;
-  throw new Error(r.stderr.trim() || "gh could not read the pull request");
+export const prOf = (root, branch) => prs.get(prKey(root, branch))?.pr ?? null;
+
+// A branch with no pull request yet, or one whose checks still run, is asked about again this soon, so
+// a new one or their result shows up about when it comes; any other waits for the fetch's pace.
+const PR_SOON = 30 * 1000;
+export function prDue(root, branch) {
+  const asked = prs.get(prKey(root, branch));
+  return Date.now() - (asked?.at ?? 0) >= (asked?.pr && asked.pr.checks !== "pending" ? FETCH_EVERY : PR_SOON);
+}
+
+// Asks gh for the branch's pull request and keeps it in `prs`; whether it changed. When gh can't tell,
+// the one known stays.
+export async function askPr(root, on, branch) {
+  const key = prKey(root, branch), known = prOf(root, branch);
+  prs.set(key, { pr: known, at: Date.now() });
+  const pr = await branchPr(root, on).catch(() => known);
+  prs.set(key, { pr, at: Date.now() });
+  return JSON.stringify(pr) !== JSON.stringify(known);
+}
+
+async function branchPr(root, on) {
+  const r = await exec("gh", ["pr", "view", "--json", "number,url,state,isDraft,statusCheckRollup"], { cwd: root, on, timeout: 30000 });
+  if (r.code !== 0) {
+    if (/no pull requests found/i.test(r.stderr)) return null;
+    throw new Error(r.stderr.trim() || "gh could not read the pull request");
+  }
+  const { number, url, state, isDraft, statusCheckRollup } = JSON.parse(r.stdout);
+  return { number, url, state: state === "OPEN" && isDraft ? "draft" : state.toLowerCase(), checks: rollup(statusCheckRollup) };
+}
+
+// One word for a pull request's checks, from gh's list: a check that ran again counts by its last run,
+// and one failure is enough. Null with no checks.
+const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const RUNNING = new Set(["PENDING", "EXPECTED"]);
+export function rollup(list) {
+  const last = new Map();
+  for (const c of list ?? []) {
+    const name = `${c.workflowName ?? ""}/${c.name ?? c.context}`, seen = last.get(name);
+    if (!seen || Date.parse(c.startedAt) >= Date.parse(seen.startedAt)) last.set(name, c);
+  }
+  // A check run says whether it ended and how; a commit status only has its state.
+  const ends = [...last.values()].map((c) => (c.status && c.status !== "COMPLETED" ? "PENDING" : c.conclusion || c.state));
+  if (!ends.length) return null;
+  if (ends.some((e) => !PASSED.has(e) && !RUNNING.has(e))) return "failure";
+  return ends.some((e) => RUNNING.has(e)) ? "pending" : "success";
+}
+
+// A board task's pull request ({ number, url, state } with GitHub's own state) as the others here. The
+// board knows no draft nor checks: those come from `prs` when a panel or the sidebar asked about it.
+export function taskPr(pr) {
+  const state = pr.state?.toLowerCase() ?? null;
+  const known = state === "open" || !state ? [...prs.values()].find((e) => e.pr?.url === pr.url)?.pr : null;
+  return known ?? { number: pr.number, url: pr.url, state, checks: null };
 }
 
 // The remote actions: how the icon moves while one runs (the arrow goes the way the commits travel;
@@ -106,24 +155,28 @@ export function syncChip({ action, sync, run, size, hover, t, onAction }) {
 
 // The buttons, shown only when there is something to do: pull when the remote has commits you lack,
 // push when you have commits it lacks (publish when the branch has no upstream yet), and its PR once
-// it has one. The arrows take the colors of the chips in the tab bar and the Spaces sidebar.
-// `icon(name)` is the path of an icon in the calling mod's folder: pull, push, pull-request.
+// it has one, by the icon of its state and of checks that failed or still run. The arrows take the
+// colors of the chips in the tab bar and the Spaces sidebar. `icon(name)` is the path of an icon in the
+// calling mod's folder: pull, push.
 export function syncButtons({ sync, pr, syncing, busy, icon, t, onAction }) {
   const idle = !syncing && !busy;
-  const button = (action, iconName, label, color) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
+  const button = (action, mark, label) => h_flex().id("remote-" + action).h(24).px(6).gap(3).flex_none().items_center().rounded(6)
     .text_size(11.5).text_color(syncing === action ? t.foreground : t.muted)
     .when(idle, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => onAction(action, cx))
     .child(div().relative().flex_none()
       .when(syncing === action, (e) => e.loop(...REMOTE[action].motion))
-      .child(svg(icon(iconName)).size(13).when(Boolean(color), (e) => e.text_color(color))))
+      .child(mark))
     .child(div().child(label));
+  const arrow = (name, color) => svg(icon(name)).size(13).when(Boolean(color), (e) => e.text_color(color));
+  const checks = pr ? checksIcon(pr, 12) : null;
   return h_flex().flex_none().gap(2).items_center()
-    .when(Boolean(sync?.behind), (e) => e.child(button("pull", "pull", String(sync.behind), blocked("pull", sync) ? t.ansi1 : t.ansi2)))
-    .when(Boolean(sync?.ahead), (e) => e.child(button("push", "push", String(sync.ahead), blocked("push", sync) ? t.ansi1 : t.ansi2)))
-    .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", "push", "Publish")))
-    .when(Boolean(sync?.upstream && !sync.isMain && pr), (e) => e.child(button("pr", "pull-request", "PR")));
+    .when(Boolean(sync?.behind), (e) => e.child(button("pull", arrow("pull", blocked("pull", sync) ? t.ansi1 : t.ansi2), String(sync.behind))))
+    .when(Boolean(sync?.ahead), (e) => e.child(button("push", arrow("push", blocked("push", sync) ? t.ansi1 : t.ansi2), String(sync.ahead))))
+    .when(Boolean(sync && !sync.upstream && !sync.isMain), (e) => e.child(button("publish", arrow("push"), "Publish")))
+    .when(Boolean(sync?.upstream && !sync.isMain && pr), (e) => e.child(button("pr", prIcon(pr, 13), "PR")
+      .tooltip(`${prWords(pr)} · open in the browser`).when(Boolean(checks), (b) => b.child(checks))));
 }
 
 // What a stopped operation is called, the file git keeps while it lasts, and how to go on or back.

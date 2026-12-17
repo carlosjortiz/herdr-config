@@ -314,14 +314,9 @@ export default class Graph extends View {
         }
       } catch (e) { this.error = String(e?.message ?? e); }
       finally { this.loading = false; cx.notify(); }
-      // The branch's pull request: the one known (the Changes panel asks too), else asked of gh at the
-      // fetch's pace.
-      const key = lib.remote.prKey(this.root, this.branch), asked = lib.remote.prs.get(key);
-      if (this.sync?.upstream && !this.sync.isMain && Date.now() - (asked?.at ?? 0) >= lib.remote.FETCH_EVERY) {
-        lib.remote.prs.set(key, { url: asked?.url ?? null, at: Date.now() });
-        const url = await lib.remote.branchPr(this.root, this.on).catch(() => null);
-        lib.remote.prs.set(key, { url, at: Date.now() });
-        if (url !== (asked?.url ?? null)) cx.notify();
+      // The branch's pull request: the one known (the Changes panel asks too), else asked of gh when due.
+      if (this.sync?.upstream && !this.sync.isMain && lib.remote.prDue(this.root, this.branch)) {
+        if (await lib.remote.askPr(this.root, this.on, this.branch)) cx.notify();
       }
       // The pictures of the authors of the latest commits.
       if (!this.origin) return;
@@ -593,7 +588,7 @@ export default class Graph extends View {
       })))
       // Pull, push and PR, as in the Changes panel: shown only when there is something to do.
       .child(lib.remote.syncButtons({
-        sync: this.sync, pr: lib.remote.prs.get(lib.remote.prKey(this.root, this.branch))?.url, syncing: this.syncing, busy: this.loading, t,
+        sync: this.sync, pr: lib.remote.prOf(this.root, this.branch), syncing: this.syncing, busy: this.loading, t,
         icon, onAction: (action, cx) => this.remote(action, cx),
       }));
   }
