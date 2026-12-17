@@ -2,7 +2,8 @@
 // why it is paused, what was written about it, where it came from, and a way to the agent working on
 // it; a backlog task can start from here (the create-task dialog). Discard ends a task that
 // won't be done, with a reason, and a discarded one can be restored; Delete takes it off the board for good.
-// Both ask once. Opened by space-anchor with props { task (as `board agents` gives it), agent: { name,
+// Both ask once. Discard offers the usual reasons and the last comment of its pull request or issue, which
+// often says why it was closed. Opened by space-anchor with props { task (as `board agents` gives it), agent: { name,
 // terminal } | null, discard: true to open asking why it is discarded }.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -14,6 +15,12 @@ const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 // Why a task is usually discarded; any other reason is typed.
 const REASONS = ["No longer needed", "Done another way", "Decided not to merge"];
+// A comment as a reason: on one line, cut where a card would no longer show it.
+const REASON_MAX = 200;
+const asReason = (text) => {
+  const line = text.replace(/\s+/g, " ");
+  return line.length > REASON_MAX ? `${line.slice(0, REASON_MAX - 1).trimEnd()}…` : line;
+};
 
 // Each stage's title and the theme color of its icon, as the anchor draws them.
 const STAGES = {
@@ -42,6 +49,7 @@ export default class TaskDetail extends View {
     this.handle.focus();
     this.asking = null; // "delete" or "discard" was pressed: the buttons ask whether to go on
     this.problem = "";
+    this.comment = undefined; // what lib.remote.lastComment gave: undefined until asked, null for none
     this.reason = InputState.new({ placeholder: "Why? (optional)" });
     this.reason.on("change", (_e, cx) => cx.notify());
     this.reason.on("submit", (_e, cx) => this.discard(cx));
@@ -55,8 +63,40 @@ export default class TaskDetail extends View {
   ask(what, cx) {
     this.asking = what;
     this.problem = "";
-    if (what === "discard") this.reason.focus(); else this.handle.focus();
+    if (what === "discard") {
+      this.reason.focus();
+      this.readComment(cx);
+    } else this.handle.focus();
     cx.notify();
+  }
+
+  // Once per dialog: where there is a pull request or an issue to read.
+  readComment(cx) {
+    const task = props()?.task;
+    if (this.comment !== undefined || !(task?.pr || task?.issue)) return;
+    this.comment = { reading: true };
+    cx.spawn(async (cx) => {
+      while (!lib.rev) await cx.sleep(50);
+      this.comment = await lib.remote.lastComment(task).catch(() => ({ failed: true }));
+      cx.notify();
+    });
+  }
+
+  // The last comment, as one more reason to pick: who wrote it, where and when, and its text, scrolling when long.
+  commentReason(t, now) {
+    const c = this.comment;
+    if (c === undefined) return null;
+    if (!c?.text) return div().text_color(t.dim).child(c === null ? "Nobody commented on it." : c.failed ? "GitHub did not give its last comment." : "Reading its last comment…");
+    const reason = asReason(c.text), on = this.reason.value() === reason;
+    return v_flex().id("td-comment").px(10).py(8).gap(5).rounded(8).border(1).cursor_pointer()
+      .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background).hover((s) => s.border_color(t.accent))
+      .tooltip("Use it as the reason")
+      .on_click((_e, cx) => { this.reason.set_value(on ? "" : reason); cx.notify(); })
+      .child(h_flex().gap(6).text_size(11).text_color(t.dim)
+        .child(div().flex_1().min_w(0).truncate().child(`Last comment on ${c.from} · @${c.who} · ${age(now - c.at)}`))
+        .child(div().flex_none().text_color(on ? t.accent : t.muted).child(on ? "Used" : "Use")))
+      .child(v_flex().id("td-comment-text").max_h(72).overflow_y_scroll().children(
+        c.text.split(/\r?\n/).filter((line) => line.trim()).map((line) => div().flex_none().w_full().text_color(t.foreground).child(line))));
   }
 
   // Changes the task on the board, says so and closes; a refusal stays in the dialog.
@@ -110,6 +150,7 @@ export default class TaskDetail extends View {
       .child(div().flex_1().min_w(0).text_color(t.muted).child(value));
     const now = Date.now();
     const ended = task.stage === "done" || task.stage === "discarded";
+    const comment = this.asking === "discard" ? this.commentReason(t, now) : null;
     const lines = (task.detail ?? "").split(/\r?\n/);
     return v_flex().id("task-detail").track_focus(this.handle)
       .on_key_down((e, cx) => {
@@ -139,20 +180,22 @@ export default class TaskDetail extends View {
         .child(svg("mods/space-anchor/icons/stage-discarded.svg").size(12).flex_none().mt(2))
         .child(div().flex_1().min_w(0).child(`Discarded ${age(now - (task.doneAt ?? now))}${task.discard ? ` · ${task.discard.reason}` : ""}`))))
       // What was written about it, scrolling when long. Its lines keep their height (flex_none): a line of
-      // several rows would shrink to fit instead, its text cut off and nothing left to scroll.
-      .child(div().flex_1().min_h(0).relative().rounded(8).border(1).border_color(t.border).bg(t.background)
+      // several rows would shrink to fit instead, its text cut off and nothing left to scroll. While it asks
+      // about discarding, the reasons take its room and the facts'.
+      .when(this.asking !== "discard", (el) => el.child(div().flex_1().min_h(0).relative().rounded(8).border(1).border_color(t.border).bg(t.background)
         .child(v_flex().id("td-detail").absolute().inset_0().p(12).gap(6).overflow_y_scroll().text_size(12.8)
           .children(task.detail
             ? lines.map((line) => div().flex_none().w_full().min_h(16).text_color(t.foreground).child(line))
             : [div().text_color(t.dim).child("Nothing written about this task.")]))
-        .child(Scrollbar.vertical("td-detail").absolute().inset_0()))
-      .child(v_flex().gap(5)
+        .child(Scrollbar.vertical("td-detail").absolute().inset_0())))
+      .when(!this.asking, (el) => el.child(v_flex().gap(5)
         .when(Boolean(task.from), (el) => el.child(fact("From", `${task.from.name ?? "a session"}${task.from.at ? ` · ${age(now - task.from.at)}` : ""}`)))
         .when(Boolean(task.from?.cwd), (el) => el.child(fact("Folder", shortFolder(task.from.cwd))))
-        .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch))))
+        .when(Boolean(task.branch), (el) => el.child(fact("Branch", task.branch)))))
       .when(this.asking === "discard", (el) => el.child(v_flex().gap(8).text_size(12)
         .child(div().text_color(t.foreground).child(`Discard #${task.id}? It leaves the board, and you can restore it.`))
         .child(div().text_color(t.muted).child("Its issue, pull request and worktree stay as they are."))
+        .when(Boolean(comment), (e2) => e2.child(comment))
         .child(h_flex().gap(6).flex_wrap().children(REASONS.map((text, i) => {
           const on = this.reason.value() === text;
           return h_flex().id(`td-reason-${i}`).h(26).px(10).items_center().rounded(13).border(1).cursor_pointer()
@@ -161,7 +204,7 @@ export default class TaskDetail extends View {
         })))
         .child(Input.new(this.reason).h(32).px(10).items_center().rounded(8).border(1).border_color(t.input).bg(t.background).text_color(t.foreground))
         .when(Boolean(this.problem), (e2) => e2.child(div().text_color(t.blocked).child(this.problem)))))
-      .when(this.asking === "discard", (el) => el.child(h_flex().gap(8).justify_end()
+      .when(this.asking === "discard", (el) => el.child(div().flex_1()).child(h_flex().flex_none().gap(8).justify_end()
         .child(button("td-keep", "Keep it", false, (_e, cx) => this.ask(null, cx)))
         .child(button("td-discard-now", this.busy ? "Discarding…" : "Discard", true, (_e, cx) => this.discard(cx)))))
       .when(this.asking === "delete", (el) => el.child(v_flex().gap(4).text_size(12)

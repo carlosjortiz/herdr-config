@@ -96,7 +96,7 @@ function agentMark(t, status) {
 // a way to the agent working on it; a backlog task starts from there.
 // `discard`: it opens asking why the task is discarded.
 function openTask(task, entry, discard = false) {
-  openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 460, props: { task, discard, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
+  openOverlay({ mod: "task-detail", kind: "dialog", width: 540, height: 480, props: { task, discard, agent: entry?.terminal ? { name: entry.name, terminal: entry.terminal } : null } });
 }
 
 // Start a backlog task: the create-task dialog on it, as the task's own dialog does.

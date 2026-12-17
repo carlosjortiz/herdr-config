@@ -10,9 +10,13 @@ const task = {
   session: { id: "S1", cwd: FOLDER, open: true, terminal: "t1" },
 };
 
+// What GitHub gives for its pull request and its issue: a person's comment, then a bot's review.
+const said = (bodyText, createdAt, login, __typename = "User") => ({ bodyText, createdAt, author: { __typename, login } });
+let github = { p0: { comments: { nodes: [said("The business\nchanged its mind", "2023-11-14T10:00:00Z", "ana")] }, reviews: { nodes: [said("Needs a closer look", "2023-11-14T11:00:00Z", "copilot", "Bot")] } }, p1: { comments: { nodes: [said("On the issue", "2023-11-14T12:00:00Z", "eva")] } } };
+
 export default {
   state: { props: { task, agent: { name: "Board tasks", terminal: "t1" }, overlay: "ov1" } },
-  exec: () => ({ code: 0, stdout: "", stderr: "" }),
+  exec: (a) => (a.command !== "gh" ? { code: 0, stdout: "", stderr: "" } : github ? { code: 0, stdout: JSON.stringify({ data: github }), stderr: "" } : { code: 1, stdout: "", stderr: "offline" }),
   async play(sim, View) {
     await sim.mount(View, { task, agent: { name: "Board tasks", terminal: "t1" }, overlay: "ov1" });
     sim.snapshot("open");
@@ -54,6 +58,28 @@ export default {
     await sim.click("td-discard-now");
     await sim.advance(100);
     if (ran("discard") !== 2 || ran("discard", "--reason") !== 1) sim.errors.push("check failed: the reason is optional");
+    // The last comment a person left on the pull request is a reason too; with none there, the issue's. The
+    // facts and the detail make room while it asks.
+    const asks = async (overlay, of = task) => {
+      await sim.mount(View, { task: of, agent: null, overlay, discard: true });
+      await sim.advance(200);
+      return sim.text();
+    };
+    const text = await asks("ov9");
+    sim.snapshot("with the last comment");
+    if (!text.includes("Last comment on PR #57 · @ana") || text.includes("closer look")) sim.errors.push("check failed: the person's comment shows");
+    if (text.includes("Folder") || text.includes("First line")) sim.errors.push("check failed: the facts and the detail make room");
+    await sim.click("td-comment");
+    await sim.click("td-discard-now");
+    await sim.advance(100);
+    if (ran("discard", "--reason", "The business changed its mind") !== 1) sim.errors.push("check failed: the comment is the reason");
+    github = { ...github, p0: { comments: { nodes: [] }, reviews: { nodes: [] } } };
+    if (!(await asks("ov10")).includes("Last comment on issue #17 · @eva")) sim.errors.push("check failed: else the issue's");
+    github = { p0: github.p1 };
+    if (!(await asks("ov11", { ...task, pr: null })).includes("Last comment on issue #17 · @eva")) sim.errors.push("check failed: a task with only an issue");
+    github = null;
+    if (!(await asks("ov12")).includes("did not give")) sim.errors.push("check failed: gh failing says so");
+    if ((await asks("ov13", { ...task, pr: null, issue: null })).includes("comment")) sim.errors.push("check failed: nothing to read, nothing said");
     // A discarded task says why and can be restored, to the session it had.
     const gone = { ...task, stage: "discarded", pause: null, doneAt: 1_699_999_000_000, discard: { reason: "No longer needed" } };
     await sim.mount(View, { task: gone, agent: null, overlay: "ov8" });

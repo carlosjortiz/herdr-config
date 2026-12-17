@@ -100,6 +100,26 @@ export function taskPr(pr) {
   return known ?? { number: pr.number, url: pr.url, state, checks: null };
 }
 
+// The last thing a person wrote on a board task's pull request (a comment or a review), else on its issue:
+// { from: "PR #252", who, at, text }, or null when nobody did. Bots don't count: their reviews say nothing
+// of why it was closed. Throws when gh can't tell.
+export async function lastComment(task) {
+  const places = [task.pr && [`PR #${task.pr.number}`, task.pr.url], task.issue && [`issue #${task.issue.number}`, task.issue.url]].filter((p) => p?.[1]);
+  if (!places.length) return null;
+  const nodes = "(last: 20) { nodes { bodyText createdAt author { __typename login } } }";
+  const query = `query { ${places.map(([, url], i) => `p${i}: resource(url: ${JSON.stringify(url)}) { ... on PullRequest { comments${nodes} reviews${nodes} } ... on Issue { comments${nodes} } }`).join(" ")} }`;
+  const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`], { timeout: 30000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "gh could not read the comments");
+  const data = JSON.parse(r.stdout).data;
+  for (const [i, [from]] of places.entries()) {
+    const said = [...(data[`p${i}`]?.comments?.nodes ?? []), ...(data[`p${i}`]?.reviews?.nodes ?? [])]
+      .filter((c) => c.bodyText.trim() && c.author?.__typename !== "Bot")
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+    if (said) return { from, who: said.author?.login ?? "ghost", at: Date.parse(said.createdAt), text: said.bodyText.trim() };
+  }
+  return null;
+}
+
 // The remote actions: how the icon moves while one runs (the arrow goes the way the commits travel;
 // the PR icon, with no way to go, pulses), and the name in an error.
 export const REMOTE = {
