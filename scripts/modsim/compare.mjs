@@ -25,9 +25,10 @@ function git(...a) {
 
 function exportRef() {
   const dir = mkdtempSync(join(tmpdir(), "modsim-"));
-  const files = git("ls-tree", "-r", "--name-only", ref, `mods/${mod}`).toString().split("\n").filter(Boolean);
+  // With the code the mods share, which run.mjs loads from the folder next to the mod's.
+  const files = git("ls-tree", "-r", "--name-only", ref, `mods/${mod}`, "mods/my-brand/lib").toString().split("\n").filter(Boolean);
   for (const f of files) {
-    const out = join(dir, f.slice(`mods/${mod}/`.length));
+    const out = join(dir, f.slice("mods/".length));
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, git("show", `${ref}:${f}`));
   }
@@ -63,7 +64,7 @@ function firstDiff(a, b, path = "") {
 const refDir = exportRef();
 let before, after;
 try {
-  before = play(refDir);
+  before = play(join(refDir, mod));
   after = play(join(root, "mods", mod));
 } finally {
   rmSync(refDir, { recursive: true, force: true });
