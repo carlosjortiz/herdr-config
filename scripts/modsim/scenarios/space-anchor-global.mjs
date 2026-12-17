@@ -53,7 +53,7 @@ export default {
     await sim.advance(1500);
     sim.snapshot("shown");
     await sim.click("anchor-task-1291-space-spC");
-    await sim.click("anchor-task-1291-id");
+    await sim.click("anchor-task-1291");
     sim.set({ ...sim.state, focused: { ...sim.state.focused, pane: "p2", space: "spR" } });
     await sim.advance(700);
   },

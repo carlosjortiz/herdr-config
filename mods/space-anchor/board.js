@@ -276,15 +276,10 @@ function taskCard(t, { task, entry, agent }, { now, ix, global, here }) {
   // Closed without merging, with its issue still open: the person says whether the task goes on.
   const undecided = task.stage === "review" && Boolean(task.pr) && lib.remote.taskPr(task.pr).state === "closed";
   const ws = global ? workspaceCorner(t, `anchor-task-${task.id}`, task.cwd, ix) : null;
-  const id = div().id(`anchor-task-${task.id}-id`).flex_none().text_size(10.5).text_color(t.dim).cursor_pointer()
-    .hover((st) => st.text_color(t.foreground)).tooltip("Open the task")
-    .on_click((_e, cx) => { cx.stop_propagation(); openTask(task, entry); })
-    .child("#" + task.id);
-  // The card opens the task: its issue when it has one, else the task itself; the id always the task.
-  // A backlog or discarded card always opens the task, which starts or comes back from its dialog (its
-  // issue chip goes to the issue).
+  const id = div().flex_none().text_size(10.5).text_color(t.dim).child("#" + task.id);
+  // The card always opens the task's dialog; only its chips go to the issue and the pull request.
   return v_flex().id(`anchor-task-${task.id}`).p(10).gap(7).rounded(8).border(1).border_color(t.border).bg(t.raised)
-    .cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => (task.issue?.url && task.stage !== "backlog" && !gone ? cx.open_url(task.issue.url) : openTask(task, entry)))
+    .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => openTask(task, entry))
     .child(h_flex().gap(7).items_center().min_w(0)
       .child(stageIcon(t, task.stage, 14))
       .child(div().flex_1().min_w(0).child(lineageRow(t, `anchor-task-${task.id}`, task.cwd, ix, id)))
