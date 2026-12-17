@@ -1,11 +1,17 @@
 // my-spaces: two spaces in one repo (its main checkout and a linked worktree). Git writes its index
 // (an agent's git status), then a commit moves the branch ahead of its upstream. The sidebar must show
 // the new ahead count; the metric is how many git reads each event cost. Watch paths come as Windows
-// gives them, in the long \\?\ form (seen in a dump of real watch results).
+// gives them, in the long \\?\ form (seen in a dump of real watch results). Last, the worktree's branch
+// gets a pull request: its number must show on that row only, and stay when gh then fails.
 import { ok, pane, program, space, tab } from "./lib.mjs";
 
 const MAIN = "D:/repo", TREE = "D:/repo/.worktrees/feat", GIT = "D:/repo/.git";
-let ahead = 0;
+let ahead = 0, pr = "none";
+const PR = {
+  none: { code: 1, stdout: "", stderr: "no pull requests found for branch \"feat\"" },
+  open: ok({ url: "https://github.com/owner/repo/pull/57" }),
+  down: { code: 1, stdout: "", stderr: "error connecting to api.github.com" },
+};
 
 function git(args, cwd) {
   const has = (...w) => w.every((x) => args.includes(x));
@@ -31,7 +37,7 @@ export default {
   },
   latency: (kind) => (kind === "exec" ? 120 : 20),
   hc: () => ok({ machines: [] }),
-  exec(a) { return a.command === "git" ? git(a.args, a.cwd) : ok(""); },
+  exec(a) { return a.command === "git" ? git(a.args, a.cwd) : a.command === "gh" ? PR[pr] : ok(""); },
   async play(sim, View) {
     await sim.mount(View, {});
     await sim.advance(5000);
@@ -48,5 +54,18 @@ export default {
     await sim.advance(3000);
     sim.metric("git reads after a commit", reads() - before);
     sim.snapshot("after a commit");
+    // The last answer is made old instead of waiting: here the view redraws every 16 ms, so minutes are slow.
+    const lookAgain = async () => {
+      for (const asked of globalThis[Symbol.for("herdr.myChanges.prs")].values()) asked.at = 0;
+      sim.fire(GIT, ["\\\\?\\D:\\repo\\.git\\refs\\heads\\feat"]);
+      await sim.advance(3000);
+    };
+    pr = "open";
+    await lookAgain();
+    sim.snapshot("pull request opened");
+    pr = "down";
+    await lookAgain();
+    sim.metric("gh reads", sim.trace.filter((e) => e.kind === "exec" && e.command === "gh").length);
+    sim.snapshot("gh can't answer");
   },
 };

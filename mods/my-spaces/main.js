@@ -3,7 +3,8 @@
 // shared "subspaces") under their parent,
 // grouped by machine when more than one is known. After a space's name, the repo
 // its first terminal is in now: its branch where unusual, then its uncommitted files (a click opens
-// Changes) and its commits to pull and to push (a click runs them). Agent state lives in the agents list, not here. Click to
+// Changes), its commits to pull and to push (a click runs them) and, on a worktree, its pull
+// request's number (a click opens it). Agent state lives in the agents list, not here. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg } from "gpui-kit";
@@ -135,6 +136,9 @@ function activeWorkspace(list = workspaceList()) {
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+// A worktree's branch with no pull request yet is asked about again this soon, so a new one shows up
+// about when it opens; one already known waits for the fetch's pace.
+const NO_PR_EVERY = 30000;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -180,7 +184,7 @@ export default class Spaces extends View {
   setup(_props, cx) {
     this.scroll = ScrollHandle.new();
     this.revealed = null; // the active space last scrolled into view
-    this.git = {}; // where() -> { name, branch, files, upstream, ahead, behind, conflict, repo, top, linked }, null: not a repo
+    this.git = {}; // where() -> { name, branch, files, upstream, ahead, behind, conflict, isMain, repo, top, linked }, null: not a repo
     this.syncing = {}; // where() -> its pull or push from a chip: { action } while it runs, { action, error } after it failed
     this.trees = {}; // repo -> its linked worktrees [{ path, branch }], open in a space or not
     this.checked = {}; // where() -> when it was last looked at
@@ -378,8 +382,45 @@ export default class Spaces extends View {
       const used = new Set(Object.values(this.git).filter(Boolean).map((g) => JSON.parse(g.repo)).filter(([on]) => !on).map(([, repo]) => repo));
       for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
       this.refreshing = false;
+      this.askPrs(cx);
       cx.notify();
     });
+  }
+
+  // Asks gh, one at a time, for the pull request of each published worktree branch that is due, after
+  // a look at git. What it learns is remote.js's prs, which the Changes panel and the graph share. An
+  // answer gh couldn't give keeps the one known.
+  askPrs(cx) {
+    if (this.asking) return;
+    const { prs, prKey, branchPr, FETCH_EVERY } = lib.remote;
+    const ps = panes();
+    const due = [...new Set(spaces().map((s) => where(s, ps)))].filter((k) => {
+      const g = this.git[k];
+      if (!g?.linked || !g.upstream || g.isMain) return false;
+      const asked = prs.get(prKey(g.top, g.branch));
+      return Date.now() - (asked?.at ?? 0) >= (asked?.url ? FETCH_EVERY : NO_PR_EVERY);
+    });
+    if (!due.length) return;
+    this.asking = true;
+    cx.spawn(async (cx) => {
+      for (const k of due) {
+        const g = this.git[k];
+        if (!g) continue;
+        const pr = prKey(g.top, g.branch), known = prs.get(pr)?.url ?? null;
+        prs.set(pr, { url: known, at: Date.now() });
+        const url = await branchPr(g.top, JSON.parse(k)[0]).catch(() => known);
+        prs.set(pr, { url, at: Date.now() });
+        if (url !== known) cx.notify();
+      }
+      this.asking = false;
+    });
+  }
+
+  // The pull request of a worktree's branch: { number, url }, or null.
+  prOf(g) {
+    const url = g?.linked ? lib.remote.prs.get(lib.remote.prKey(g.top, g.branch))?.url : null;
+    const number = url?.match(/\/pull\/(\d+)/)?.[1];
+    return number ? { number, url } : null;
   }
 
   // One place's git: branch, uncommitted files, where it stands against its remote, its repo.
@@ -412,10 +453,10 @@ export default class Spaces extends View {
       const branch = head.code === 0 ? head.stdout.trim().replace(/^refs\/heads\//, "") : null;
       const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)) : [];
       // A detached HEAD has nothing to pull or push.
-      const { upstream, ahead, behind, conflict } = branch ? await lib.remote.branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false };
+      const { upstream, ahead, behind, conflict, isMain } = branch ? await lib.remote.branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false, isMain: false };
       // A devspace is marked by the config the create-devspace skill seeds at its top.
       const devspace = (await readTextFile(`${top}/.wade/devspace.config.json`, { on }).catch(() => null)) !== null;
-      const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
+      const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, isMain, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       // A failed pull or push shows until the place is looked at again.
       if (this.syncing[key]?.error) delete this.syncing[key];
@@ -735,11 +776,13 @@ export default class Spaces extends View {
   }
 
   // After the branch, at the row's right edge, a chip for each thing waiting: the uncommitted files (a
-  // click opens that space's Changes), the commits to pull and those to push (a click runs it). The
-  // chips keep their width and the branch is cut first. With no branch to show, the tail takes only the
-  // chips' width and the name gets the rest. A chip's hover differs from the row's.
+  // click opens that space's Changes), the commits to pull and those to push (a click runs it); last, a
+  // worktree's pull request by its number (a click opens it in the browser). The chips keep their
+  // width and the branch is cut first. With no branch to show, the tail takes only the chips' width and
+  // the name gets the rest. A chip's hover differs from the row's.
   gitTail(g, where, key, w, t) {
     const hover = w.active ? t.hover : t.selected;
+    const pr = this.prOf(g);
     const chip = (action) => lib.remote.syncChip({ action, sync: g, run: this.syncing[key], size: 11, hover, t,
       onAction: (action, cx) => this.remote(key, g, action, cx) }).px(3).rounded(4);
     return h_flex()
@@ -762,7 +805,14 @@ export default class Spaces extends View {
           .child(svg("mods/my-tabs/minus.svg").absolute().size(11).text_color(t.ansi1)))
         .child(div().child(String(g.files)))))
       .when(g.behind > 0, (el) => el.child(chip("pull")))
-      .when(g.ahead > 0, (el) => el.child(chip("push")));
+      .when(g.ahead > 0, (el) => el.child(chip("push")))
+      .when(Boolean(pr), (el) => el.child(h_flex().id("pull-request").flex_none().gap(3).items_center().px(3).rounded(4)
+        .text_color(t.muted).cursor_pointer().hover((st) => st.bg(hover))
+        .tooltip(`PR #${pr.number} · open in the browser`)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.open_url(pr.url); })
+        .child(svg("mods/my-changes/icons/pull-request.svg").size(11).flex_none().text_color(t.muted))
+        .child(div().child(`#${pr.number}`))));
   }
 
   row({ w, i, key, g, tree, depth, kind, type }, t) {
@@ -774,8 +824,9 @@ export default class Spaces extends View {
     // A worktree goes by its branch: its folder can be named anything.
     const name = kind === "worktree" && g?.branch && g.branch !== "(detached)" ? g.branch : w.name;
     const where = g ? this.shownBranch(g, kind === "worktree", name) : "";
-    // Each chip in the tail takes about 26 px from the name, so the branch keeps some room.
-    const chips = g ? (g.files > 0) + (g.behind > 0) + (g.ahead > 0) : 0;
+    // Each chip in the tail takes about 26 px from the name (the pull request's, twice that), so the
+    // branch keeps some room.
+    const chips = g ? (g.files > 0) + (g.behind > 0) + (g.ahead > 0) + (this.prOf(g) ? 2 : 0) : 0;
     return v_flex()
       .relative()
       .id(`space-${w.id}`)

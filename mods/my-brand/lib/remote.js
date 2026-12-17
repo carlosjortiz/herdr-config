@@ -41,12 +41,14 @@ export const fetchedAt = globalThis[Symbol.for("herdr.myChanges.fetchedAt")] ??=
 export const FETCH_EVERY = 5 * 60 * 1000;
 
 // The pull request of each repository's branch, asked of gh at the fetch's pace and at once on a branch
-// not asked yet: { url, at }, url null when the branch has none (or gh can't tell).
+// not asked yet: { url, at }, url null when the branch has none. branchPr throws when gh can't tell.
 export const prs = globalThis[Symbol.for("herdr.myChanges.prs")] ??= new Map();
 export const prKey = (root, branch) => `${root}\n${branch}`;
 export async function branchPr(root, on) {
   const r = await exec("gh", ["pr", "view", "--json", "url"], { cwd: root, on, timeout: 30000 });
-  return r.code === 0 ? JSON.parse(r.stdout).url ?? null : null;
+  if (r.code === 0) return JSON.parse(r.stdout).url ?? null;
+  if (/no pull requests found/i.test(r.stderr)) return null;
+  throw new Error(r.stderr.trim() || "gh could not read the pull request");
 }
 
 // The remote actions: how the icon moves while one runs (the arrow goes the way the commits travel;
