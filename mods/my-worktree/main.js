@@ -4,6 +4,7 @@
 // repo's .worktrees/, Global is Herdr's worktrees.directory, Custom shows the
 // folder browser (lib.folders, the subspace dialog's too) under the choices.
 // That dialog is opened without a height, so it grows to fit the browser.
+// Remove asks first: its buttons, or Enter and Esc.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
@@ -279,7 +280,7 @@ export default class Worktree extends View {
     const changed = (status.out && !this.dirty) || unpushed.some((name) => !this.unpushed.includes(name));
     this.dirty ||= status.out !== "";
     this.unpushed = [...new Set([...this.unpushed, ...unpushed])];
-    if (changed) return "It changed since this opened. Enter again removes it anyway.";
+    if (changed) return "It changed since this opened. Remove again deletes it anyway.";
     const list = await git(this.repo.main, ["-c", "core.quotePath=false", "worktree", "list", "--porcelain"], this.on);
     if (!list.ok) return list.err || "git worktree list failed.";
     const checkout = list.out.split(/\n\n+/).map((record) => record.split("\n"))
@@ -295,7 +296,7 @@ export default class Worktree extends View {
     // Closing the space queues the kills. Wait for its programs to stop writing.
     const deadline = Date.now() + 10_000;
     while (this.closingTerminals?.size && terminals().some((t) => t.state === "live" && this.closingTerminals.has(t.address))) {
-      if (Date.now() >= deadline) return "The space's terminals haven't stopped yet. Press Enter to check again.";
+      if (Date.now() >= deadline) return "The space's terminals haven't stopped yet. Remove again to go on.";
       await cx.sleep(50);
     }
     const force = this.dirty || mods.length > 0;
@@ -420,6 +421,24 @@ export default class Worktree extends View {
         .child(".worktrees/ isn't in this repo's .gitignore: its checkout will show it as untracked.")));
   }
 
+  // Remove's foot: the keys, then Cancel and Remove, which waits until the repo and what would be lost are
+  // known. A folder that can't be removed only closes.
+  removeButtons(t, blocked) {
+    const button = (id, label, color, edge, action) => h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(8)
+      .border_1().border_color(edge).bg(t.raised).text_color(color).text_size(12.5).font_medium()
+      .when(Boolean(action), (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(action))
+      .when(!action, (el) => el.opacity(0.5))
+      .child(label);
+    const loading = this.repo === undefined;
+    return h_flex().flex_none().gap(8).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(6).text_size(11).text_color(t.dim)
+        .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
+        .child(this.busy ? "working…" : loading ? "esc cancel" : blocked ? "esc close" : "↵ remove · esc cancel"))
+      .when(!this.busy, (el) => el.child(button("wt-cancel", blocked && !loading ? "Close" : "Cancel", t.foreground, t.input, () => this.close())))
+      .when(loading || !blocked, (el) => el.child(button("wt-remove", this.busy ? "Removing…" : "Remove", t.blocked, t.blocked,
+        loading || this.busy ? null : (_e, cx) => this.go(cx))));
+  }
+
   render(cx) {
     if (this.waiting) return div();
     const t = theme();
@@ -467,16 +486,16 @@ export default class Worktree extends View {
         ).child(this.places(t)),
       )
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
-      .when(remove, (el) => el.child(div().flex_1()))
-      .child(
+      .when(remove, (el) => el.child(div().flex_1()).child(this.removeButtons(t, blocked)))
+      .when(!remove, (el) => el.child(
         h_flex()
           .justify_end()
           .text_size(11)
           .text_color(t.dim)
           .gap(6)
           .when(this.busy, (el) => el.child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90)))
-          .child(this.busy ? "working…" : blocked ? "esc close" : remove ? "↵ remove · esc cancel"
+          .child(this.busy ? "working…" : blocked ? "esc close"
             : this.browser?.focused && this.place === "custom" ? "↑↓ choose · tab/↵ open folder · ctrl+↵ create · esc cancel" : "↵ create · esc cancel"),
-      );
+      ));
   }
 }
