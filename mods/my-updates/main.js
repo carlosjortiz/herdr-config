@@ -3,11 +3,11 @@
 // version to get, and beside it what is used of its plan when the agent tells: Claude Code's and Codex's 5-hour and weekly limits,
 // HyperFrames' credits. Pi has no plan of its own (it runs on another provider's), and Antigravity's
 // `agy usage --json` is refused for this account's location; its card says why when a read fails.
-// Nothing updates by itself. Resting the pointer on an icon floats a card over the work area, its
-// foot on the status bar: the version installed, the one to get and the download as it goes, and
-// each limit with what is used and when it resets.
+// Nothing updates by itself. A click on an icon floats a card over the work area, its foot on the
+// status bar: the version installed, the one to get and the download as it goes, and each limit with
+// what is used and when it resets. Another click on the icon, one beside the card or Esc closes it.
 // The card's buttons stand right of the versions, icons only, each named by its tooltip. Update
-// starts that agent's update, each on its own; a click on an icon in the bar does nothing. While it
+// starts that agent's update, each on its own. While it
 // downloads the card has Cancel, which drops what was downloaded, and for the two big binaries
 // Pause, which keeps it for Resume. One started here that fails turns its icon's dot red and says why in the card, until its
 // "Got it" is pressed or "Try again" is, which goes on from what it had downloaded. An update that
@@ -37,10 +37,9 @@ const LIMIT_H = 27, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9, WHY_H = 18, LIMIT
 
 // One loop and one card per VM: the last copy started owns the loop (a reloaded build's older loop
 // stops at its next step), and the card open is known here, so a reload can close it.
-// `over`: the pointer is on the card, which then stays though it left the icon.
-const memo = globalThis[Symbol.for("herdr.my-updates.v1")] ??= { owner: null, card: null, checking: false, was: {}, over: false };
-// The card closes this long after the pointer leaves its icon, time enough to reach the card.
-const LINGER = 280;
+// `closed`: the card that closed last and when. A press on its icon closes the popup before the icon
+// sees the click, which must not open it again.
+const memo = globalThis[Symbol.for("herdr.my-updates.v1")] ??= { owner: null, card: null, checking: false, was: {}, closed: null };
 
 const data = () => `${appHome()}/data/my-updates`;
 const updater = () => `${appHome()}/mods/my-updates/updater.mjs`;
@@ -156,21 +155,19 @@ function stop(card, discard) {
 function closeCard() {
   if (memo.card) closeOverlay(memo.card.overlay);
   memo.card = null;
-  memo.over = false;
 }
 
-// The pointer left the icon or the card: close unless it is on the other by then.
-function leave(id, cx) {
-  cx.timer.after(LINGER, () => {
-    if (memo.card?.id === id && !memo.over && memo.hovered !== id) closeCard();
-  });
+// A click on an agent's icon, pressed at `press.when`: closes its card when it was open until that
+// press (still open, or closed by the press itself), else opens it.
+function toggleCard(card, press) {
+  if (memo.card?.id === card.id) closeCard();
+  else if (!(memo.closed?.id === card.id && memo.closed.at >= press.when - 50)) openCard(card, press.at);
 }
 
 // Float an agent's card over the work area, centered on `at` (the middle of its place in the bar, in
-// window px, from the pointer's move over it) as far as the window lets it, its foot on the status bar.
+// window px, from the press on it) as far as the window lets it, its foot on the status bar.
 // Window sizes are window px, the layout's and a mod's are script px.
 function openCard(card, at) {
-  if (memo.card?.id === card.id && memo.card.shape === shape(card)) return;
   closeCard();
   let view;
   try { view = globalThis.window.viewport_size(); } catch { return; }
@@ -178,7 +175,7 @@ function openCard(card, at) {
   const wide = view.width / zoom, bar = find(layout(), STATUS)?.size?.px ?? 28;
   const x = Math.max(8, Math.min(wide - CARD_W - 8, at / zoom - CARD_W / 2));
   const y = view.height / zoom - bar - height - 6;
-  memo.card = { id: card.id, shape: shape(card), at, overlay: openOverlay({ mod: "my-updates", kind: "window", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
+  memo.card = { id: card.id, shape: shape(card), at, overlay: openOverlay({ mod: "my-updates", kind: "popup", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
 }
 
 // An agent's mark: in its own colors, or a one-color glyph in `color`.
@@ -197,9 +194,15 @@ const SAYS = {
 export default class Updates extends View {
   init(_props, cx) {
     if (props()?.card) return;
-    memo.hovered = null;
     closeCard();
     start(cx);
+  }
+
+  // The card's copy closes with its popup, also by Esc or a click beside it, which the bar must know.
+  close() {
+    if (!props()?.card || memo.card?.overlay !== props().overlay) return;
+    memo.closed = { id: memo.card.id, at: Date.now() };
+    memo.card = null;
   }
 
   card(t) {
@@ -230,12 +233,12 @@ export default class Updates extends View {
       .child(div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
         .child(div().h_full().rounded(2).bg(limitTone(t, w.used, t.accent)).w(Math.round((track * w.used) / 100))));
     const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
-    // An icon button, named by its tooltip. The card is a window: a press on one must not drag it.
+    // An icon button, named by its tooltip.
     const button = (id, icon, tip, primary, action) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).border(1)
       .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
       .text_color(primary ? t.accent_foreground : t.muted).cursor_pointer().tooltip(tip)
       .hover((s) => (primary ? s.opacity(0.88) : s.bg(t.hover).text_color(t.foreground)))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
+      .on_click(action)
       .child(svg(`mods/my-updates/${icon}.svg`).size(13).flex_none());
     const cancel = () => button("updates-cancel", "close", "Cancel and drop what was downloaded", false, () => stop(c, true));
     // What can be done now: get it; stop a download, dropping it or keeping it where its agent's
@@ -247,13 +250,8 @@ export default class Updates extends View {
       : failed ? [button("updates-seen", "check", "Got it", false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job })),
         button("updates-go", "retry", "Try again", true, () => update(c))]
       : [button("updates-go", "download", "Update", true, () => update(c))];
-    // A press here must not drag the card, which is a window.
-    return v_flex().id("updates-card").size_full().p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_hover((on, cx) => {
-        memo.over = on;
-        if (!on) leave(c.id, cx);
-      })
+    // Its own height: a popup takes its content's, and the card was placed by this one.
+    return v_flex().id("updates-card").w(CARD_W).h(cardHeight(c)).p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
       .child(h_flex().gap(10).items_center()
         .child(h_flex().size(28).flex_none().items_center().justify_center().rounded(7).bg(t.background).border(1).border_color(t.border)
           .child(mark(c, 16, t.foreground)))
@@ -295,13 +293,12 @@ export default class Updates extends View {
       const fill = (running || paused) && c.percent !== null ? Math.round(((ICON - 6) * c.percent) / 100) : 0;
       const dot = failed ? t.blocked : c.kind === "available" ? t.accent : null;
       return h_flex().id(`update-${c.id}`).w(itemWidth(c)).h(ICON).flex_none().items_center().rounded(6)
-        .when(running, (el) => el.bg(t.accent + "1f")).hover((s) => s.bg(t.hover))
-        .on_hover((on, cx) => {
-          memo.hovered = on ? c.id : memo.hovered === c.id ? null : memo.hovered;
-          if (!on) leave(c.id, cx);
+        .when(running, (el) => el.bg(t.accent + "1f")).cursor_pointer().hover((s) => s.bg(t.hover))
+        // The press says where the icon is in the window, which the card is placed by; the click doesn't.
+        .on_mouse_down("left", (e) => {
+          this.press = { when: Date.now(), at: e.bounds && e.local_position ? e.position.x - e.local_position.x + e.bounds.width / 2 : e.position.x };
         })
-        // The move says where the icon is in the window, which the card is placed by.
-        .on_mouse_move((e) => openCard(c, e.position.x - e.local_position.x + e.bounds.width / 2))
+        .on_click(() => { if (this.press) toggleCard(c, this.press); })
         .child(div().relative().size(ICON).flex_none().flex().items_center().justify_center()
           .child(mark(c, 14, t.foreground))
           // A dot says there is an update to get; red, that the one started here failed.

@@ -29,6 +29,24 @@ export default {
     check(bar.includes("4,867 cr left"), "HyperFrames' credits in the bar");
     check(bar.includes("5h 63%") && bar.includes("7d 91%") && !bar.includes("Fable"), "the bar: Claude Code's 5-hour limit, its weekly one once over half is used, never one model's");
     sim.snapshot("bar");
+    const opened = () => sim.trace.filter((e) => JSON.stringify(e).includes("openOverlay"));
+    globalThis.window = { ...globalThis.window, viewport_size: () => ({ width: 1400, height: 900 }) };
+    const at = { position: { x: 300, y: 5 }, local_position: { x: 10, y: 5 }, bounds: { x: 290, y: 0, width: 60, height: 22 } };
+    const press = async (id) => { await sim.click(id, "on_mouse_down", at); await sim.click(id); };
+    check(!sim.findById("update-claude").handlers.on_hover && !sim.findById("update-claude").handlers.on_mouse_move, "the pointer over an icon opens nothing");
+    await press("update-claude");
+    check(opened().length === 1 && JSON.stringify(opened()[0]).includes('"popup"') && JSON.stringify(opened()[0]).includes('"card":"claude"'), "a click on an icon opens its card");
+    await press("update-claude");
+    check(opened().length === 1 && JSON.stringify(sim.trace).includes("closeOverlay"), "a second click closes it");
+    await press("update-agy");
+    check(opened().length === 2, "a click on another icon opens that one's card");
+    // A press on the icon of the open card closes the popup (its copy's close) before the click lands.
+    const barProps = sim.state.props;
+    sim.state.props = { card: "agy", overlay: `ov${sim.overlay}` };
+    View.prototype.close();
+    sim.state.props = barProps;
+    await press("update-agy");
+    check(opened().length === 2, "the click whose press closed the card doesn't open it again");
     await sim.mount(View, { card: "claude" });
     let card = text();
     check(card.includes("Up to date") && card.includes("2.1.348") && !card.includes("updates-go"), "a current agent's card: its version, nothing to get");
