@@ -2,8 +2,8 @@
 // would: from the global board, Workspace → Space → Issue by typing and ↵, Alt+← going
 // back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
-// the issues that share its words; Tab for Backlog; Alt+A and the agent search; the progress line;
-// the branch that exists (ask, ↵ reruns with --existing), the worktree that exists, a failed step;
+// the issues that share its words; Tab for Backlog; Alt+A and the agent search; ↵ hands the run to
+// task-launch (its scenario plays the run) and closes the dialog;
 // from the command palette, the focused space prefilled and unlocked; a backlog task started from its dialog ({ task }):
 // the task shown, ↵ runs --task with the agent picked, and a folder with two repos asks for the repo first;
 // Alt+→ to go on, and a workspace's root space, which has no repo and takes a description.
@@ -32,9 +32,6 @@ const AGENTS = [
   { key: "codex", name: "Codex", run: ["codex"], installed: false, agent: true, icon: "icons/codex.svg" },
 ];
 const line = (o) => JSON.stringify(o) + "\n";
-const DONE = { done: { task: "880", title: "T", branch: "b", path: "p", space: "sp9", warnings: [] } };
-let answer = DONE;
-const LOG = [line({ step: "config", label: "Reading settings…" }), line({ step: "read", label: "Reading the issue…" })].join("");
 
 export default {
   state: {
@@ -66,24 +63,22 @@ export default {
     if (a.args.includes("--checkouts")) return ok(line({ checkouts: Object.fromEntries(JSON.parse(a.args.at(-1)).map((f) => [f, f === SANDBOX || f.endsWith("\\repos\\space-dev") ? "main" : null])) }));
     if (a.args.includes("--repos")) return ok(line({ repos: REPOS[a.args[a.args.indexOf("--folder") + 1]] ?? [] }));
     if (a.args.includes("--issues")) return ok(line({ issues: ISSUES }));
-    return ok(line({ step: "config", label: "Reading settings…" }) + line(answer));
+    return ok("");
   },
-  readTextFile() {
-    return LOG;
-  },
-  // A run takes a while, as the real script does, so the dialog polls its log meanwhile.
+  // Claude takes a while to improve a text, so the dialog shows it at work meanwhile.
   latency(kind, args) {
-    return kind === "exec" && !args.args.includes("--repos") && !args.args.includes("--checkouts") && !args.args.includes("--issues") ? 300 : 50;
+    return kind === "exec" && args.args[0].endsWith("improve-prompt.mjs") ? 300 : 50;
   },
   async play(sim, View) {
     const text = () => { sim.frame(true); return JSON.stringify(serialize(sim.tree)); };
     const check = (cond, msg) => { if (!cond) sim.errors.push(`check failed: ${msg}`); };
-    const runs = () => sim.trace.filter((e) => e.kind === "exec" && !e.args[0].endsWith("improve-prompt.mjs") && !e.args.includes("--repos") && !e.args.includes("--checkouts") && !e.args.includes("--issues"));
+    // A run is the task-launch window the dialog opens, with the script's arguments.
+    const runs = () => sim.trace.filter((e) => e.kind === "openOverlay" && e.spec.mod === "task-launch").map((e) => e.spec.props);
     const arg = (name) => { const a = runs().at(-1)?.args ?? []; return a.includes(name) ? a[a.indexOf(name) + 1] : undefined; };
     const type = async (value, input = "input") => { sim.view[input].set_value(value); sim.view[input].emit("change", {}, sim.cx()); await sim.advance(10); };
     const key = async (k, modifiers = {}) => { await sim.click("create-task", "on_key_down", { key: k, modifiers }); await sim.advance(200); };
     const closes = () => sim.trace.filter((e) => e.kind === "closeOverlay").length;
-    const mount = async (props) => { answer = DONE; await sim.mount(View, props); await sim.advance(200); };
+    const mount = async (props) => { await sim.mount(View, props); await sim.advance(200); };
 
     // 1. The global board: Workspace → Space by typing and ↵; Alt+← goes back; an issue
     // number lists the open issues it starts; ↓ then ↵ creates with the second one.
@@ -112,13 +107,14 @@ export default {
     await key("down");
     let before = closes();
     await key("enter");
-    await sim.advance(160);
-    sim.snapshot("running");
-    check(text().includes("Reading the issue…"), "the running line shows the log's last step");
-    await sim.advance(400);
     check(arg("--issue") === "1070" && arg("--stage") === "todo" && arg("--folder") === SANDBOX, "↓↵ runs the second issue, todo, from the space's folder");
     check(arg("--agent") === "claude" && arg("--repo") === "D:/personal/create-task-sandbox", "Claude Code by default, on the space's repo");
-    check(closes() === before + 1, "done closes the dialog");
+    const launch = sim.trace.filter((e) => e.kind === "openOverlay").at(-1).spec;
+    check(launch.kind === "window" && launch.frame === "none" && launch.props.fly && launch.props.dialog.w === 680, "task-launch flies from the dialog's place");
+    check(launch.props.title === "#1070 feat(zendesk): migrate outbound auth to OAuth" && launch.props.log.endsWith(".jsonl") && arg("--log") === launch.props.log, "with the issue as its title, and the run's log");
+    check(closes() === before + 1, "and the dialog closes at once");
+    await key("enter");
+    check(runs().length === 1, "a second ↵ starts nothing more");
 
     // 2. A space's anchor: locked chips, straight to Issue. Tab for Backlog; a description offers a new
     // task first, then the issues that share its words.
@@ -131,9 +127,8 @@ export default {
     check(text().includes("new-text") && text().includes("issue-3") && text().includes("issue-2") && !text().includes("issue-1072"), "new-task row, then issues with the same words");
     before = closes();
     await key("enter");
-    await sim.advance(400);
-    check(arg("--text") === "Avisar cuando la exportación tarda" && arg("--stage") === "backlog", "↵ creates from the text in the backlog");
-    check(sim.trace.some((e) => e.kind === "notify" && e.n.title === "Task in the backlog") && closes() === before + 1, "a notice, closed");
+    check(arg("--text") === "Avisar cuando la exportación tarda" && arg("--stage") === "backlog" && runs().at(-1).stage === "backlog", "↵ creates from the text in the backlog");
+    check(runs().at(-1).title === "Avisar cuando la exportación tarda" && closes() === before + 1, "the text is the card's title; the dialog closes");
 
     // 3. Alt+A (keys.json binds it for this mod): the agent search lists installed agents only; picking Pi runs with Pi's argv.
     await mount({ space: "spS", overlay: "ov3" });
@@ -174,33 +169,7 @@ export default {
     await key("left", { alt: true });
     check(text().includes("repo-caos-api") && !text().includes("chip-repo"), "Alt+← goes back to Repo");
 
-    // 5. The branch exists: ask, ↵ reruns with --existing.
-    await mount({ space: "spS", overlay: "ov5" });
-    answer = { ask: { branch: "feat/2-x" } };
-    await type("2");
-    await key("enter");
-    await sim.advance(400);
-    check(text().includes("The branch feat/2-x exists."), "ask shows the branch");
-    answer = DONE;
-    await key("enter");
-    await sim.advance(400);
-    check(runs().at(-1).args.includes("--existing") && arg("--issue") === "2", "↵ on ask reruns with --existing");
-
-    // 6. A worktree has it; a failed step; a number with no open issue.
-    await mount({ space: "spS", overlay: "ov6" });
-    answer = { exists: { branch: "story/1", path: "D:/x" } };
-    await type("3");
-    await key("enter");
-    await sim.advance(400);
-    check(text().includes("A worktree already has story/1"), "exists is told");
-    await mount({ space: "spS", overlay: "ov7" });
-    answer = { error: { step: "read", label: "Reading the issue…", output: "gh: TLS handshake timeout" } };
-    await type("3");
-    await key("enter");
-    await sim.advance(400);
-    check(text().includes("Failed: Reading the issue…") && text().includes("TLS handshake timeout"), "a failed step shows its label and output");
-    await key("enter");
-    check(text().includes("stage-todo"), "↵ on an error goes back to the form");
+    // 5. A number with no open issue.
     await mount({ space: "spS", overlay: "ov8" });
     const n = runs().length;
     await type("999");
@@ -231,7 +200,7 @@ export default {
     await sim.advance(400);
     check(arg("--task") === "1504" && arg("--issue") === undefined && arg("--text") === undefined, "↵ runs --task, no issue, no text");
     check(arg("--stage") === "todo" && arg("--folder") === SANDBOX && arg("--agent") === "pi" && arg("--repo") === "D:/personal/create-task-sandbox", "todo, from the task's folder, on its repo, with Pi");
-    check(closes() === before + 1, "done closes the dialog");
+    check(runs().at(-1).title === "#1504 Verify the shared lib" && closes() === before + 1, "the task is the card's title; the dialog closes");
     // The Start button does what ↵ does.
     await mount({ task: TASK, overlay: "ov11" });
     const ran = runs().length;

@@ -17,17 +17,20 @@
 // With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
-// scripts/create-task.mjs does the work and appends one JSON line per step to a log this dialog
-// reads, so one line shows the step under way; the dialog closes once the new session is up.
+// ↵ on the last step closes the dialog and hands the work to mods/task-launch: its card flies from here
+// to under the bell and shows the step under way of scripts/create-task.mjs, which appends one JSON
+// line per step to a log the card reads, until the new session is up.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, Scrollbar } from "gpui-base";
-import { props, closeOverlay, theme, spaces, shared, exec, appHome, readTextFile, notify, knownAgents, nextCommand, focused } from "herdr";
+import { props, closeOverlay, openOverlay, theme, spaces, shared, exec, appHome, knownAgents, nextCommand, focused } from "herdr";
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const POLL_MS = 150;
 const ROWS = 7;
+// The dialog's width (mod.json), and its height around the Issue step's rows or the Start screen, for
+// where task-launch's card takes off from.
+const DIALOG_W = 680, DIALOG_H = { base: 250, row: 42, confirm: 280 };
 // The tree of spaces scrolls past this height: ten rows and half of the next.
 const TREE_HEIGHT = 440;
 const DEFAULT_AGENT = "claude";
@@ -74,7 +77,6 @@ export default class CreateTask extends View {
 
   setup(cx) {
     lib.spaces.look();
-    this.phase = "form"; // form | running | ask | exists | error
     this.top = null; // the space whose part of the tree shows: an anchor's own, with its subspaces
     this.checkouts = {}; // space folder -> "main" | "linked" | null: whether the folder is a repo
     this.treeScroll = ScrollHandle.new();
@@ -117,10 +119,10 @@ export default class CreateTask extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "agent" && this.phase === "form") this.setAgentOpen(!this.agentOpen, cx);
+        if (c === "agent") this.setAgentOpen(!this.agentOpen, cx);
         else if (c === "improve") this.improve(cx);
         else if (c === "escape") this.escapeOnce(cx, "command");
-        else if ((c === "back" || c === "forward") && this.phase === "form" && !this.agentOpen) this.moveOnce(cx, c, "command");
+        else if ((c === "back" || c === "forward") && !this.agentOpen) this.moveOnce(cx, c, "command");
       }
     });
     cx.spawn(async (cx) => {
@@ -377,7 +379,7 @@ export default class CreateTask extends View {
 
   // The one-line field's text goes on in the field of several lines, broken at the cursor.
   breakLine(cx) {
-    if (this.phase !== "form" || this.step !== "issue" || this.agentOpen || this.lined) return;
+    if (this.step !== "issue" || this.agentOpen || this.lined) return;
     const text = this.input.value();
     const { start, end } = this.input.selected_range() ?? { start: text.length, end: text.length };
     this.setText(text.slice(0, start) + "\n" + text.slice(end), start + 1);
@@ -400,7 +402,7 @@ export default class CreateTask extends View {
   // A description can be improved; an issue's number can't.
   canImprove() {
     const text = this.text.trim();
-    return this.phase === "form" && this.step === "issue" && !this.agentOpen && Boolean(text) && !(isNumber(text) && this.repo);
+    return this.step === "issue" && !this.agentOpen && Boolean(text) && !(isNumber(text) && this.repo);
   }
 
   improve(cx) {
@@ -435,9 +437,7 @@ export default class CreateTask extends View {
 
   // ↵ (and Ctrl+↵) pick the highlighted row; in the Issue step that creates the task.
   enter(cx) {
-    if (this.phase === "ask") return this.start(cx, this.last, true);
-    if (this.phase === "error") { this.phase = "form"; cx.notify(); cx.timer.after(30, () => this.focusMain()); return; }
-    if (this.phase !== "form" || this.improver.busy) return;
+    if (this.started || this.improver.busy) return;
     if (this.agentOpen) return this.pickAgent(this.agentRows()[this.agentAt ?? 0], cx);
     const rows = this.rows();
     const row = rows[Math.min(this.at, rows.length - 1)];
@@ -445,57 +445,23 @@ export default class CreateTask extends View {
     else if (this.step === "issue" && isNumber(this.text) && this.repo) { this.problem = `No open issue ${this.text.trim().replace(/^#?/, "#")} in ${this.repo.name}.`; cx.notify(); }
   }
 
-  start(cx, what, existing = false) {
-    if (this.phase === "running") return;
-    this.last = what;
+  // Hand the task to task-launch, whose card flies from here to under the bell and follows the run.
+  start(cx, what) {
+    if (this.started) return;
+    this.started = true;
     const log = `${appHome()}/data/create-task/run-${Date.now()}.jsonl`;
     const repoSpace = this.repo && spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
     // With no repository the task belongs to the folder, and starts there.
     const args = [SCRIPT(), ...(this.repo ? ["--repo", this.repo.path] : ["--where", "space"]), "--folder", this.space.folder, "--stage", this.stage, "--log", log,
       ...(what.task ? ["--task", String(what.task)] : what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
       "--agent", this.agent.key, ...(this.agent.run ? ["--agent-run", JSON.stringify(this.agent.run)] : []),
-      ...(repoSpace ? ["--space", repoSpace.id] : []),
-      ...(existing ? ["--existing"] : [])];
-    this.phase = "running";
-    this.label = "Starting…";
-    this.what = what;
-    this.result = null;
-    cx.notify();
-    let running = true;
-    // The step under way, from the run's log, until the run ends.
-    cx.spawn(async (cx) => {
-      while (running) {
-        await cx.sleep(POLL_MS);
-        const steps = lines(await readTextFile(log)).filter((e) => e.label && e.step);
-        if (running && steps.length && steps.at(-1).label !== this.label) { this.label = steps.at(-1).label; cx.notify(); }
-      }
-    });
-    cx.spawn(async (cx) => {
-      let events = [];
-      try {
-        const r = await exec("node", args, { timeout: 600000 });
-        events = lines(r.stdout);
-        if (!events.some((e) => e.done || e.error || e.ask || e.exists)) events.push({ error: { label: this.label, output: r.stderr || r.stdout || `exit ${r.code}` } });
-      } catch (error) {
-        events = [{ error: { label: this.label, output: String(error) } }];
-      }
-      running = false;
-      this.finish(events.at(-1), cx);
-    });
-  }
-
-  finish(last, cx) {
-    if (last.done) {
-      const d = last.done;
-      if (this.stage === "backlog") notify({ title: "Task in the backlog", body: d.title, level: "success" });
-      else if (d.warnings?.length) notify({ title: "Task started, with warnings", body: d.warnings.join("\n"), level: "warning", timeout: 12000 });
-      this.close();
-      return;
-    }
-    this.result = last;
-    this.phase = last.ask ? "ask" : last.exists ? "exists" : "error";
-    cx.notify();
-    this.handle.focus();
+      ...(repoSpace ? ["--space", repoSpace.id] : [])];
+    const issue = what.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === what.issue);
+    const title = what.task ? `#${this.task.id} ${this.task.title}` : issue ? `#${issue.number} ${issue.title}` : what.issue ? `#${what.issue}` : what.text.split(/\r?\n/)[0];
+    const shown = Math.min(this.rows().length, ROWS);
+    const dialog = { w: DIALOG_W, h: this.step === "confirm" ? DIALOG_H.confirm : DIALOG_H.base + DIALOG_H.row * shown };
+    openOverlay({ mod: "task-launch", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { fly: true, args, log, title, stage: this.stage, dialog } });
+    this.close();
   }
 
   key(e, cx) {
@@ -504,7 +470,6 @@ export default class CreateTask extends View {
     let done = true;
     if (k === "enter") this.enterOnce(cx, "key", shift);
     else if (k === "escape") this.escapeOnce(cx, "key");
-    else if (this.phase !== "form") done = false;
     // Alt+A comes as the "agent" command (keys.json); the key itself only where no binding takes it.
     else if (alt && k === "a") this.setAgentOpen(!this.agentOpen, cx);
     else if (this.agentOpen && (k === "down" || k === "up")) {
@@ -552,7 +517,6 @@ export default class CreateTask extends View {
       list.push(chip("space", "Space", [...above, this.space].map((s) => s.name).join(" › "), this.space.branch ? `· ${this.space.branch}` : "", spaceMark(this.space, above.length, t)));
     }
     if (this.repo && (this.repos.get(norm(this.space?.folder)) ?? []).length > 1) list.push(chip("repo", "Repo", this.repo.name));
-    if (this.phase === "running" && this.what?.issue) list.push(chip("issue", "Issue", `#${this.what.issue}`, this.stage === "todo" ? "To do" : "Backlog"));
     return list.length ? h_flex().flex_wrap().gap(8).children(list) : null;
   }
 
@@ -563,15 +527,15 @@ export default class CreateTask extends View {
       .child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(this.task ? "Start task" : "New task"))
       .child(h_flex().id("agent-button").h(28).px(9).gap(7).items_center().rounded(7).border(1).flex_none()
         .border_color(this.agentOpen ? t.accent : t.border).bg(this.agentOpen ? t.selected : t.background)
-        .when(this.phase === "form", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.setAgentOpen(!this.agentOpen, cx)))
+        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.setAgentOpen(!this.agentOpen, cx))
         .child(this.agentIcon(t, shown, 15))
         .child(div().text_size(12.5).text_color(t.foreground).child(shown.name ?? "Claude Code"))
-        .when(shown.key === DEFAULT_AGENT && this.phase === "form", (el) => el.child(div().text_size(12).text_color(t.muted).child("· default")))
-        .when(this.phase === "form", (el) => el.child(svg("mods/workspace-chrome/chevron-down.svg").size(10).flex_none().text_color(t.muted))))
-      .when(this.phase === "form", (el) => el.child(this.kbd(t, "Alt+A")))
+        .when(shown.key === DEFAULT_AGENT, (el) => el.child(div().text_size(12).text_color(t.muted).child("· default")))
+        .child(svg("mods/workspace-chrome/chevron-down.svg").size(10).flex_none().text_color(t.muted)))
+      .child(this.kbd(t, "Alt+A"))
       .child(div().flex_1())
-      .when(this.phase === "form", (el) => el.child(h_flex().gap(6).text_size(11).text_color(t.muted).children(
-        steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s === "issue" ? "Task" : s[0].toUpperCase() + s.slice(1))]))));
+      .child(h_flex().gap(6).text_size(11).text_color(t.muted).children(
+        steps.flatMap((s, i) => [...(i ? [div().child("›")] : []), div().text_color(s === this.step ? t.foreground : t.muted).when(s === this.step, (d) => d.font_medium()).child(s === "issue" ? "Task" : s[0].toUpperCase() + s.slice(1))])));
   }
 
   agentMenu(t) {
@@ -688,38 +652,14 @@ export default class CreateTask extends View {
       .child(label);
   }
 
-  outcome(t) {
-    const r = this.result ?? {};
-    if (this.phase === "ask")
-      return v_flex().gap(6).child(div().text_color(t.foreground).child(`The branch ${r.ask.branch} exists.`))
-        .child(div().text_color(t.muted).child("Open a worktree on it? No new branch, nothing reset."));
-    if (this.phase === "exists")
-      return v_flex().gap(6).child(div().text_color(t.foreground).child(`A worktree already has ${r.exists.branch}:`))
-        .child(div().text_size(12).text_color(t.muted).child(r.exists.path))
-        .child(div().text_color(t.muted).child("Nothing was changed."));
-    const out = String(r.error?.output ?? "").split(/\r?\n/).slice(-14);
-    return v_flex().gap(6).child(div().text_color(t.blocked).child(`Failed: ${r.error?.label ?? "?"}`))
-      .child(v_flex().p(8).rounded(6).bg(t.background).text_size(11.5).text_color(t.muted).children(out.map((l) => div().child(l))));
-  }
-
   render(cx) {
     const t = theme();
     if (this.waiting) return div().w_full().h(120).bg(t.popover);
-    const footer = { running: "Esc hides it; the work goes on", ask: "↵ open the worktree · esc cancel", exists: "esc close", error: "↵ back · esc close" }[this.phase];
-    const issue = this.what?.issue && (this.issues.get(norm(this.repo?.path)) ?? []).find((it) => it.number === this.what.issue);
-    const about = issue ? issue.title : this.what?.text ?? (this.what?.task ? this.task.title : null);
     return v_flex().id("create-task").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .relative().w_full().p(20).gap(13).bg(t.popover).text_size(13)
       .child(this.header(t))
       .when(Boolean(this.chips(t)), (el) => el.child(this.chips(t)))
-      .when(this.phase === "form", (el) => el.child(this.step === "confirm" ? this.confirm(t) : this.form(t)))
-      .when(this.phase === "running", (el) => el
-        .when(Boolean(about), (e2) => e2.child(div().text_size(13).text_color(t.muted).child(about)))
-        .child(h_flex().gap(12).items_center().p(14).rounded(9).border(1).border_color(t.border).bg(t.background)
-          .child(div().text_color(t.accent).child(div().frames(SPINNER, 90)))
-          .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(t.foreground).child(this.label))))
-      .when(["ask", "exists", "error"].includes(this.phase), (el) => el.child(this.outcome(t)))
-      .when(Boolean(footer), (el) => el.child(h_flex().justify_end().pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted).child(footer)))
-      .when(Boolean(this.agentOpen) && this.phase === "form", (el) => el.child(this.agentMenu(t)));
+      .child(this.step === "confirm" ? this.confirm(t) : this.form(t))
+      .when(Boolean(this.agentOpen), (el) => el.child(this.agentMenu(t)));
   }
 }

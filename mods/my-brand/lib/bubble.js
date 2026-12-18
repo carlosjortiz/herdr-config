@@ -38,6 +38,15 @@ export function bubble(ask) {
   next();
 }
 
+// Where a card that hangs from a button of the bar goes, in script px: { x, y } of its top left, `width`
+// wide, centered under the button as far as the window lets it. Null with the sidebar folded to its rail.
+export function under(button, width) {
+  const side = find(layout(), "sidebar")?.size?.px, head = find(layout(), "brand")?.size?.px;
+  if (!(side >= 160) || !head) return null;
+  const x = side - (PAD + PLACE[button] * (BUTTON + GAP) + BUTTON / 2);
+  return { x: Math.max(8, x - width / 2), y: head + 6 };
+}
+
 // Open the first bubble that waits, once none is out. my-brand calls it a few times a second.
 export function next() {
   if (!state.queue.length) return;
