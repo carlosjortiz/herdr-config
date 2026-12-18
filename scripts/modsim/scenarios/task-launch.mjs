@@ -46,8 +46,8 @@ export default {
     const id = L.start(SPEC);
     await sim.mount(View, { fly: true, run: id, dialog: { w: 680, h: 400 }, overlay: "fly1" });
     sim.snapshot("taking off");
-    check(sim.text().includes("#7 Fix the total") && sim.text().includes("Workspace / personal") && sim.text().includes("Space / S / sandbox / · main") && sim.text().includes("Starting…"),
-      `the card: title, the dialog's chips for workspace and space, step (${sim.text()})`);
+    check(sim.text().includes("#7 Fix the total") && sim.text().includes("personal / › / S / sandbox / · main") && !sim.text().includes("Workspace") && sim.text().includes("Starting…"),
+      `the card: title, the dialog's chips with no label, workspace › space, step (${sim.text()})`);
     const bar = L.barItem();
     check(bar.x === W - 110 + 4 && bar.y === H - 28 + 4, `the bar's item is left of the hint (${JSON.stringify(bar)})`);
     await sim.advance(700);
