@@ -460,9 +460,11 @@ export default class CreateTask extends View {
     const title = what.task ? `#${this.task.id} ${this.task.title}` : issue ? `#${issue.number} ${issue.title}` : what.issue ? `#${what.issue}` : what.text.split(/\r?\n/)[0];
     const shown = Math.min(this.rows().length, ROWS);
     const dialog = { w: DIALOG_W, h: this.step === "confirm" ? DIALOG_H.confirm : DIALOG_H.base + DIALOG_H.row * shown };
-    // The space it starts in, drawn as the sidebar draws it: a subspace by its type's icon.
-    const depth = this.space.id ? ancestorsOf(this.space, lib.spaces.allSpaces()).length : 0;
-    const run = lib.launches.start({ args, log, title, stage: this.stage, space: { id: this.space.id, name: this.space.name, depth } });
+    // Where it starts, for its card's chips as this dialog's: the workspace, and the space after the ones it is under.
+    const above = this.space.id ? ancestorsOf(this.space, lib.spaces.allSpaces()) : [];
+    const ws = this.ws && { id: this.ws.id, name: this.ws.name, icon: this.ws.icon, style: this.ws.style, color: this.ws.color };
+    const space = { id: this.space.id, name: this.space.name, depth: above.length, path: [...above, this.space].map((s) => s.name).join(" › "), branch: this.space.branch ?? null };
+    const run = lib.launches.start({ args, log, title, stage: this.stage, ws, space });
     openOverlay({ mod: "task-launch", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { fly: true, run, dialog } });
     this.close();
   }
@@ -505,13 +507,7 @@ export default class CreateTask extends View {
   }
 
   chips(t) {
-    const chip = (step, label, value, extra, mark) => h_flex().id(`chip-${step}`).h(28).px(10).gap(8).items_center().rounded(7).border(1)
-      .border_color(t.border).bg(t.background).text_size(12.5).flex_none()
-      .when(this.locked.has(step), (el) => el.child(this.lock(t)))
-      .child(div().text_color(t.muted).child(label))
-      .when(Boolean(mark), (el) => el.child(mark))
-      .child(div().text_color(t.foreground).child(value))
-      .when(Boolean(extra), (el) => el.child(div().text_color(t.muted).child(extra)));
+    const chip = (step, label, value, extra, mark) => lib.spaces.chip(t, { id: `chip-${step}`, label, value, extra, mark, lead: this.locked.has(step) ? this.lock(t) : null });
     const list = [];
     if (this.ws) list.push(chip("workspace", "Workspace", this.ws.name, "", workspaceBadge(this.ws, 18, t)));
     // The space picked, after the spaces it is under.

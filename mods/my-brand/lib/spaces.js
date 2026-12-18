@@ -40,6 +40,20 @@ export function spaceMark(s, depth, t) {
   return svg(type ? `mods/my-spaces/icons/${type}.svg` : "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
 }
 
+// A pick of the New task dialog as its row of chips draws it (create-task), and the same in a task's card
+// in the status bar's list (task-launch): `lead` before the label (a lock), the mark before the value.
+// `fit`: it may narrow, its value cut, instead of keeping its width.
+export function chip(t, { id, label, value, extra, mark, lead, fit = false }) {
+  return h_flex().id(id).h(28).px(10).gap(8).items_center().rounded(7).border(1)
+    .border_color(t.border).bg(t.background).text_size(12.5)
+    .when(fit, (el) => el.min_w(0).overflow_hidden()).when(!fit, (el) => el.flex_none())
+    .when(Boolean(lead), (el) => el.child(lead))
+    .child(div().flex_none().text_color(t.muted).child(label))
+    .when(Boolean(mark), (el) => el.child(mark))
+    .child(div().text_color(t.foreground).when(fit, (el) => el.min_w(0).truncate()).child(value))
+    .when(Boolean(extra), (el) => el.child(div().flex_none().text_color(t.muted).child(extra)));
+}
+
 // Herdr's spaces and workspaces, read once when the dialog opens: the tree asks for them many times
 // per key, and each read is a call to the app.
 let world = null;

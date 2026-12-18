@@ -12,7 +12,7 @@ const POLL_MS = 150;
 // A run done shows this long before it goes; one with no word from the script this long has failed.
 const HOLD_DONE = 2500, GIVE_UP = 15 * 60_000;
 // The list's cards: their width, a running card's height, the gap between two and the list's padding.
-export const CARD_W = 340, CARD_H = 88, GAP = 8, PAD = 8;
+export const CARD_W = 420, CARD_H = 98, GAP = 8, PAD = 8;
 export const OUTPUT_LINES = 6, LINE_H = 15;
 const STATUS = "status", HINT = "status-hint";
 
@@ -33,7 +33,8 @@ function find(node, id) {
   return null;
 }
 
-// `spec`: { args, log, title, stage, space: { id, name, depth } }. Returns the run's id.
+// `spec`: { args, log, title, stage, ws: { id, name, icon, style, color }, space: { id, name, depth, path, branch } }.
+// Returns the run's id.
 export function start(spec) {
   const id = `run-${Date.now()}-${++seq}`;
   memo.runs[id] = { ...spec, id, order: Date.now() };
@@ -103,7 +104,7 @@ async function execute(r) {
 }
 
 function publish() {
-  const view = list().map(({ id, title, stage, space, phase, label, result }) => ({ id, title, stage, space, phase, label, result }));
+  const view = list().map(({ id, title, stage, ws, space, phase, label, result }) => ({ id, title, stage, ws, space, phase, label, result }));
   const said = JSON.stringify(view);
   if (said === memo.said) return;
   memo.said = said;

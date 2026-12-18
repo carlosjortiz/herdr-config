@@ -13,7 +13,8 @@ let answer = DONE;
 // The log as the script writes it: what an earlier run left, then each run's steps once it starts.
 let log = line({ step: "config", label: "From an earlier run…" });
 const STEPS = [line({ step: "config", label: "Reading settings…" }), line({ step: "worktree", label: "Creating the worktree…" })].join("");
-const SPEC = { args: ["create-task.mjs", "--issue", "7", "--log", "C:/log.jsonl"], log: "C:/log.jsonl", title: "#7 Fix the total", stage: "todo", space: { id: "spS", name: "sandbox", depth: 0 } };
+const SPEC = { args: ["create-task.mjs", "--issue", "7", "--log", "C:/log.jsonl"], log: "C:/log.jsonl", title: "#7 Fix the total", stage: "todo",
+  ws: { id: "w1", name: "personal", icon: "user", style: "filled", color: "ansi3" }, space: { id: "spS", name: "sandbox", depth: 0, path: "sandbox", branch: "main" } };
 // The fake window: 1600×900, a status bar of 28 whose last block (the hint) is 110 wide.
 const W = 1600, H = 900;
 
@@ -45,7 +46,8 @@ export default {
     const id = L.start(SPEC);
     await sim.mount(View, { fly: true, run: id, dialog: { w: 680, h: 400 }, overlay: "fly1" });
     sim.snapshot("taking off");
-    check(sim.text().includes("#7 Fix the total") && sim.text().includes("sandbox") && sim.text().includes("Starting…"), "the card: title, space, step");
+    check(sim.text().includes("#7 Fix the total") && sim.text().includes("Workspace / personal") && sim.text().includes("Space / S / sandbox / · main") && sim.text().includes("Starting…"),
+      `the card: title, the dialog's chips for workspace and space, step (${sim.text()})`);
     const bar = L.barItem();
     check(bar.x === W - 110 + 4 && bar.y === H - 28 + 4, `the bar's item is left of the hint (${JSON.stringify(bar)})`);
     await sim.advance(700);
@@ -60,17 +62,17 @@ export default {
 
     // 3. The list: a click on the bar's item opens it above, at the bottom right; one card per run.
     answer = { ask: { branch: "feat/7-x" } };
-    const a = L.start(SPEC), b = L.start({ ...SPEC, title: "#8 Other", space: { id: "spD", name: "space-dev", depth: 1 } });
+    const a = L.start(SPEC), b = L.start({ ...SPEC, title: "#8 Other", space: { id: "spD", name: "space-dev", depth: 1, path: "dev › space-dev", branch: null } });
     await sim.advance(600);
     L.toggleList(sim.now);
     let list = opened().at(-1);
-    const height = 2 * 8 + 88 * 2 + 8;
-    check(list.kind === "popup" && list.props.list && list.width === 356 && list.height === height, `a popup, 356 wide, as tall as its cards (${list.height})`);
-    check(list.at.x === W - 356 - 6 && list.at.y === H - 28 - height - 2, `at the bottom right, over the bar (${JSON.stringify(list.at)})`);
+    const height = 2 * 8 + 98 * 2 + 8;
+    check(list.kind === "popup" && list.props.list && list.width === 436 && list.height === height, `a popup, 436 wide, as tall as its cards (${list.height})`);
+    check(list.at.x === W - 436 - 6 && list.at.y === H - 28 - height - 2, `at the bottom right, over the bar (${JSON.stringify(list.at)})`);
     await sim.mount(View, { list: true, overlay: `ov${sim.overlay}` });
     sim.snapshot("list");
     let text = sim.text();
-    check(text.includes("#7 Fix the total") && text.includes("#8 Other") && text.includes("space-dev") && text.includes("Creating the worktree…"), "each card: its title, space and step");
+    check(text.includes("#7 Fix the total") && text.includes("#8 Other") && text.includes("dev › space-dev") && text.includes("Creating the worktree…"), "each card: its title, space and step");
 
     // 4. The branch exists: the list opens again, taller; Open worktree runs again with --existing.
     await sim.advance(1900);
@@ -95,7 +97,7 @@ export default {
     await sim.mount(View, { list: true, overlay: `ov${sim.overlay}` });
     text = sim.text();
     check(text.includes("Failed: Reading the issue…") && text.includes("gh: TLS handshake timeout"), "a failure shows its step and output");
-    check(opened().at(-1).height === 2 * 8 + 88 + 62 + 3 * 15, `its card grows for the output's lines (${opened().at(-1).height})`);
+    check(opened().at(-1).height === 2 * 8 + 98 + 62 + 3 * 15, `its card grows for the output's lines (${opened().at(-1).height})`);
     await sim.advance(5000);
     check(shown().some((r) => r.id === c), "and stays");
     const list5 = `ov${sim.overlay}`;

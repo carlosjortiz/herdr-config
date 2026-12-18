@@ -113,7 +113,8 @@ export default {
     const launch = sim.trace.filter((e) => e.kind === "openOverlay").at(-1).spec;
     check(launch.kind === "window" && launch.frame === "none" && launch.props.fly && launch.props.run === runs()[0].id && launch.props.dialog.w === 680, "task-launch flies the run's card from the dialog's place");
     check(runs()[0].title === "#1070 feat(zendesk): migrate outbound auth to OAuth" && runs()[0].log.endsWith(".jsonl") && arg("--log") === runs()[0].log, "with the issue as its title, and the run's log");
-    check(JSON.stringify(runs()[0].space) === JSON.stringify({ id: "spS", name: "create-task-sandbox", depth: 0 }), `and the space it starts in (${JSON.stringify(runs()[0].space)})`);
+    check(runs()[0].ws?.name === "personal" && runs()[0].ws?.icon === "user" && JSON.stringify(runs()[0].space) === JSON.stringify({ id: "spS", name: "create-task-sandbox", depth: 0, path: "create-task-sandbox", branch: "main" }),
+      `and where it starts, for its card's chips (${JSON.stringify([runs()[0].ws, runs()[0].space])})`);
     check(closes() === before + 1, "and the dialog closes at once");
     await key("enter");
     check(runs().length === 1, "a second ↵ starts nothing more");

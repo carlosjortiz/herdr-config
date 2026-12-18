@@ -5,8 +5,8 @@
 // create-task as it closes. Its card flies from where the dialog was down into the status bar's item,
 // fading as it shrinks, and the window closes.
 // With props { list: true }: the popup a click on the bar's item opens above it, one card per task: its
-// title, the space it is started in (that space's icon and name) and the step under way, with the dots
-// spinning; or what an ending that needs the person says, with its buttons. lib.launches places it and
+// title, where it starts as the New task dialog's chips show it (the workspace, then the space) and the
+// step under way, with the dots spinning; or what an ending that needs the person says, with its buttons. lib.launches places it and
 // opens it again when its height changes.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -67,7 +67,7 @@ export default class TaskLaunch extends View {
     const mark = running ? div().w(14).flex_none().text_size(13).text_color(t.accent).frames(SPINNER, 90)
       : done ? svg("mods/my-toast/check.svg").size(14).flex_none().text_color(t.done)
       : svg("mods/session-loader/error.svg").size(14).flex_none().text_color(tone);
-    const space = r.space;
+    const { ws, space } = r;
     const id = r.id;
     const close = () => this.button(t, `close-${id}`, "Close", false, () => L().drop(id));
     const actions = (list) => h_flex().justify_end().gap(8).children(list);
@@ -95,9 +95,10 @@ export default class TaskLaunch extends View {
         ]));
     return v_flex().id(`task-${id}`).w(L()?.CARD_W ?? 340).flex_none().px(14).py(12).gap(6).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised)
       .child(div().h(18).truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.title ?? "New task"))
-      .child(h_flex().h(18).gap(7).items_center().text_size(12).text_color(t.muted)
-        .when(Boolean(space?.id), (el) => el.child(lib.spaces.spaceMark(space, space.depth ?? 0, t)))
-        .child(div().flex_1().min_w(0).truncate().child(space?.name ?? "")))
+      .child(h_flex().h(28).gap(8).items_center().min_w(0)
+        .when(Boolean(ws), (el) => el.child(lib.spaces.chip(t, { id: `ws-${id}`, label: "Workspace", value: ws.name, mark: lib.spaces.workspaceBadge(ws, 18, t) })))
+        .when(Boolean(space), (el) => el.child(lib.spaces.chip(t, { id: `space-${id}`, label: "Space", value: space.path ?? space.name, extra: space.branch ? `· ${space.branch}` : "",
+          mark: space.id ? lib.spaces.spaceMark(space, space.depth ?? 0, t) : null, fit: true }))))
       .child(h_flex().h(16).gap(7).items_center().text_size(12)
         .child(mark)
         .child(div().flex_1().min_w(0).truncate().text_color(tone).child(status)))
