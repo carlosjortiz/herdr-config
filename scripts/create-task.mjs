@@ -221,7 +221,9 @@ function completeIssue(main, issue, settings, points) {
   const field = (name) => board?.fields.nodes.find((f) => f.name === name);
   const set = (alias, f, value) =>
     parts.push(`${alias}: updateProjectV2ItemFieldValue(input: {projectId: "${board.id}", itemId: "${itemId}", fieldId: "${f.id}", value: ${value}}) { clientMutationId }`);
-  if (board && settings.status) setStatus(issue, settings.status, set, warnings);
+  // A card moved to its column goes first there.
+  if (board && settings.status && setStatus(issue, settings.status, set, warnings))
+    parts.push(`top: updateProjectV2ItemPosition(input: {projectId: "${board.id}", itemId: "${itemId}"}) { clientMutationId }`);
   if (board && settings.sprint && !issue.values[settings.sprint.field ?? "Sprint"]) {
     const name = settings.sprint.field ?? "Sprint";
     const today = new Date().toISOString().slice(0, 10);
@@ -235,14 +237,15 @@ function completeIssue(main, issue, settings, points) {
   return [...warnings, ...mutate(main, parts)];
 }
 
-// Set the status field to `rule.to` when it is empty or in `rule.from`.
+// Set the status field to `rule.to` when it is empty or in `rule.from`. true when it does.
 function setStatus(issue, { field: name = "Status", from = [], to }, set, warnings) {
   const now = issue.values[name];
-  if (now && !from.includes(now)) return;
+  if (now && !from.includes(now)) return false;
   const field = issue.board.fields.nodes.find((f) => f.name === name);
   const option = field?.options?.find((o) => o.name === to);
   if (option) set("status", field, `{singleSelectOptionId: "${option.id}"}`);
   else warnings.push(`no ${name} option "${to}" in the project`);
+  return Boolean(option);
 }
 
 // Send the mutations in one request. Returns warnings.
