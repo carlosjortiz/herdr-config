@@ -142,6 +142,10 @@ export default class TaskDetail extends View {
     const ended = task.stage === "done" || task.stage === "discarded";
     const comment = this.asking === "discard" ? this.commentReason(t, now) : null;
     const lines = (task.detail ?? "").split(/\r?\n/);
+    // A session named after its issue ("Issue #429 · <title>") goes by the issue's number alone.
+    const agentName = p.agent?.name ?? "";
+    const ofIssue = /^issue #(\d+)/i.exec(agentName);
+    const goTo = ofIssue ? `Go to issue #${ofIssue[1]}` : `Go to ${agentName || "the agent"}`;
     return v_flex().id("task-detail").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
@@ -216,7 +220,7 @@ export default class TaskDetail extends View {
           .on_click((_e, cx) => this.ask("discard", cx))
           .child(svg("mods/space-anchor/icons/stage-discarded.svg").size(13).text_color(t.muted)).child("Discard")))
         .child(div().flex_1())
-        .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", `Go to ${p.agent.name ?? "the agent"}`, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
+        .when(Boolean(p.agent?.terminal), (el) => el.child(button("td-agent", goTo, false, () => { close(); run("pane.focus", { terminal: p.agent.terminal }); })))
         .child(button("td-close", "Close", !["backlog", "discarded"].includes(task.stage), close))
         .when(task.stage === "discarded", (el) => el.child(button("td-restore", this.busy ? "Restoring…" : "Restore", true, (_e, cx) => this.change(lib.board.restoreTask, "Task restored", cx))))
         .when(task.stage === "backlog", (el) => el.child(button("td-start", "Start with an agent", true, () => {
