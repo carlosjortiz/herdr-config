@@ -3,7 +3,7 @@
 // back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; ↵ hands the run to
-// task-launch (its scenario plays the run) and closes the dialog;
+// lib.launches, flies its card with task-launch (their scenario plays the run) and closes the dialog;
 // from the command palette, the focused space prefilled and unlocked; a backlog task started from its dialog ({ task }):
 // the task shown, ↵ runs --task with the agent picked, and a folder with two repos asks for the repo first;
 // Alt+→ to go on, and a workspace's root space, which has no repo and takes a description.
@@ -70,10 +70,11 @@ export default {
     return kind === "exec" && args.args[0].endsWith("improve-prompt.mjs") ? 300 : 50;
   },
   async play(sim, View) {
+    const lib = () => globalThis[Symbol.for("herdr.lib.v1")].launches;
     const text = () => { sim.frame(true); return JSON.stringify(serialize(sim.tree)); };
     const check = (cond, msg) => { if (!cond) sim.errors.push(`check failed: ${msg}`); };
-    // A run is the task-launch window the dialog opens, with the script's arguments.
-    const runs = () => sim.trace.filter((e) => e.kind === "openOverlay" && e.spec.mod === "task-launch").map((e) => e.spec.props);
+    // A run is what the dialog handed to lib.launches, with the script's arguments.
+    const runs = () => lib().list();
     const arg = (name) => { const a = runs().at(-1)?.args ?? []; return a.includes(name) ? a[a.indexOf(name) + 1] : undefined; };
     const type = async (value, input = "input") => { sim.view[input].set_value(value); sim.view[input].emit("change", {}, sim.cx()); await sim.advance(10); };
     const key = async (k, modifiers = {}) => { await sim.click("create-task", "on_key_down", { key: k, modifiers }); await sim.advance(200); };
@@ -110,8 +111,9 @@ export default {
     check(arg("--issue") === "1070" && arg("--stage") === "todo" && arg("--folder") === SANDBOX, "↓↵ runs the second issue, todo, from the space's folder");
     check(arg("--agent") === "claude" && arg("--repo") === "D:/personal/create-task-sandbox", "Claude Code by default, on the space's repo");
     const launch = sim.trace.filter((e) => e.kind === "openOverlay").at(-1).spec;
-    check(launch.kind === "window" && launch.frame === "none" && launch.props.fly && launch.props.dialog.w === 680, "task-launch flies from the dialog's place");
-    check(launch.props.title === "#1070 feat(zendesk): migrate outbound auth to OAuth" && launch.props.log.endsWith(".jsonl") && arg("--log") === launch.props.log, "with the issue as its title, and the run's log");
+    check(launch.kind === "window" && launch.frame === "none" && launch.props.fly && launch.props.run === runs()[0].id && launch.props.dialog.w === 680, "task-launch flies the run's card from the dialog's place");
+    check(runs()[0].title === "#1070 feat(zendesk): migrate outbound auth to OAuth" && runs()[0].log.endsWith(".jsonl") && arg("--log") === runs()[0].log, "with the issue as its title, and the run's log");
+    check(JSON.stringify(runs()[0].space) === JSON.stringify({ id: "spS", name: "create-task-sandbox", depth: 0 }), `and the space it starts in (${JSON.stringify(runs()[0].space)})`);
     check(closes() === before + 1, "and the dialog closes at once");
     await key("enter");
     check(runs().length === 1, "a second ↵ starts nothing more");

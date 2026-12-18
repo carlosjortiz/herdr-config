@@ -17,9 +17,9 @@
 // With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
-// ↵ on the last step closes the dialog and hands the work to mods/task-launch: its card flies from here
-// to under the bell and shows the step under way of scripts/create-task.mjs, which appends one JSON
-// line per step to a log the card reads, until the new session is up.
+// ↵ on the last step closes the dialog and hands the work to lib/launches.js, which runs
+// scripts/create-task.mjs (it appends one JSON line per step to a log) and shows it in the status bar,
+// beside "commands"; mods/task-launch flies the dialog's card down there.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, Scrollbar } from "gpui-base";
@@ -445,7 +445,7 @@ export default class CreateTask extends View {
     else if (this.step === "issue" && isNumber(this.text) && this.repo) { this.problem = `No open issue ${this.text.trim().replace(/^#?/, "#")} in ${this.repo.name}.`; cx.notify(); }
   }
 
-  // Hand the task to task-launch, whose card flies from here to under the bell and follows the run.
+  // Hand the task to lib.launches, and fly its card from here into the status bar.
   start(cx, what) {
     if (this.started) return;
     this.started = true;
@@ -460,7 +460,10 @@ export default class CreateTask extends View {
     const title = what.task ? `#${this.task.id} ${this.task.title}` : issue ? `#${issue.number} ${issue.title}` : what.issue ? `#${what.issue}` : what.text.split(/\r?\n/)[0];
     const shown = Math.min(this.rows().length, ROWS);
     const dialog = { w: DIALOG_W, h: this.step === "confirm" ? DIALOG_H.confirm : DIALOG_H.base + DIALOG_H.row * shown };
-    openOverlay({ mod: "task-launch", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { fly: true, args, log, title, stage: this.stage, dialog } });
+    // The space it starts in, drawn as the sidebar draws it: a subspace by its type's icon.
+    const depth = this.space.id ? ancestorsOf(this.space, lib.spaces.allSpaces()).length : 0;
+    const run = lib.launches.start({ args, log, title, stage: this.stage, space: { id: this.space.id, name: this.space.name, depth } });
+    openOverlay({ mod: "task-launch", kind: "window", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { fly: true, run, dialog } });
     this.close();
   }
 

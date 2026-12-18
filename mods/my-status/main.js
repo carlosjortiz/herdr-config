@@ -2,12 +2,18 @@
 // installed agents (my-updates) stand between its halves. The layout's status row holds this mod
 // twice: the machine, branch and agents on the left, in a block as wide as what it says, and with
 // props { part: "hint" } the palette hint at the right end, in a block that takes the width of its text.
+// Left of the hint, the tasks being started from New task (shared "launches", lib/launches.js): one shows
+// its title, several how many run, with dots that spin while any runs; a click opens their cards above.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, props, layout } from "herdr";
+import { spaces, agents, theme, run, window, keys, props, layout, shared } from "herdr";
 
 const HINT = "status-hint", INFO = "status-info";
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+// The bar's text: about 6.5 px a character; a task's title is cut at this many.
+const CHAR = 6.5, TITLE = 36;
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -74,14 +80,37 @@ export default class WorkspaceStatus extends View {
     return key ? `${key}  commands` : "commands";
   }
 
+  // The tasks being started: what the bar says of them, and its width in px. Null when there are none.
+  tasks(t) {
+    const runs = shared("launches") ?? [];
+    if (!runs.length) return null;
+    const running = runs.some((r) => r.phase === "running");
+    const waiting = runs.filter((r) => ["ask", "exists", "error"].includes(r.phase));
+    const failed = waiting.some((r) => r.phase === "error");
+    const cut = (s) => ([...s].length > TITLE ? [...s].slice(0, TITLE - 1).join("") + "…" : s);
+    const text = runs.length === 1 ? cut(runs[0].title ?? "New task")
+      : `${runs.length} tasks${running ? " running" : ""}${waiting.length ? ` · ${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : ""}`;
+    const mark = running ? div().w(10).flex_none().text_color(t.accent).frames(SPINNER, 90)
+      : waiting.length ? svg("mods/session-loader/error.svg").size(12).flex_none().text_color(failed ? t.blocked : t.working)
+      : svg("mods/my-toast/check.svg").size(12).flex_none().text_color(t.done);
+    const el = h_flex().id("launches").flex_none().h(20).px(6).mr(10).gap(6).items_center().rounded(5).whitespace_nowrap()
+      .text_color(!running && waiting.length ? (failed ? t.blocked : t.working) : t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", () => { this.press = Date.now(); })
+      .on_click(() => lib.launches?.toggleList(this.press ?? Date.now()))
+      .child(mark).child(text);
+    return { el, width: Math.ceil([...text].length * CHAR) + 12 + 6 + 12 + 10 };
+  }
+
   render() {
     const t = theme();
     const bar = () => h_flex().size_full().items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted);
     if (props()?.part === "hint") {
       // No text is measured here: about 6.5 px a character at this size, the right padding and a gap.
-      const hint = this.hint(t), width = Math.ceil([...hint].length * 6.5) + 14 + 8;
+      const hint = this.hint(t), tasks = this.tasks(t), width = Math.ceil([...hint].length * CHAR) + 14 + 8 + (tasks?.width ?? 0);
       if (find(layout(), HINT)?.size?.px !== width) run("layout.resize", { id: HINT, px: width });
       return bar().pr(14).justify_end().overflow_hidden()
+        .when(Boolean(tasks), (el) => el.child(tasks.el))
         .child(div().id("palette").flex_none().whitespace_nowrap().text_color(t.dim).on_click(() => run("app.palette")).child(hint));
     }
     const space = spaces().find(s => s.active);

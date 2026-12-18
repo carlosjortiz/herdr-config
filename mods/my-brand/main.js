@@ -3,7 +3,7 @@
 // (the global task board, space-anchor with props { global: true }), its "automations" child
 // (mods/automations) or its "inbox" child (GitHub notifications, mods/inbox), and again shows "work".
 // The automations' badge counts the runs that wait for the person; what starts them runs here too. The bell's badge counts every unread
-// notification, whichever view the Inbox shows now. The inbox's poller runs here, since this bar always shows. For the same reason this mod holds the code
+// notification, whichever view the Inbox shows now. The inbox's poller runs here, since this bar always shows, and so do the tasks being started from New task (lib/launches.js). For the same reason this mod holds the code
 // several mods use (lib/index.js).
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -11,6 +11,7 @@ import { theme, run, window, shared, setShared, layout } from "herdr";
 import "./lib/index.js";
 import { startInbox } from "./lib/poll.js";
 import { startAutomations } from "./lib/automations.js";
+import { startLaunches } from "./lib/launches.js";
 import { isOut, next as nextBubble } from "./lib/bubble.js";
 import { visible } from "./lib/inbox.js";
 
@@ -45,6 +46,7 @@ export default class Brand extends View {
   init(_props, cx) {
     startInbox(cx);
     startAutomations(cx);
+    startLaunches(cx);
     // Bubbles come out of the bell and the bolt one at a time.
     cx.timer.every(400, nextBubble);
   }
