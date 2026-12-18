@@ -31,7 +31,7 @@ const viewShown = () => findNode(layout(), WORK_STACK)?.active === "automations"
 const backToWork = () => run("layout.select", { stack: WORK_STACK, child: "work" });
 
 // One fixed color per kind of fact, so each is told at a glance (the theme's terminal colors are too pale).
-const HUE = { time: "#5b8def", after: "#9b7cf6", took: "#3fae6a", zen: "#d9649a", prompt: "#e3a14f" };
+const HUE = { time: "#5b8def", after: "#9b7cf6", took: "#3fae6a", zen: "#d9649a", prompt: "#e3a14f", session: "#4fb3c9" };
 const OWN = "mods/automations/icons", INBOX = "mods/inbox", CHROME = "mods/workspace-chrome";
 
 // What a run says of itself: [key for the filter, words, the theme's color (or a fixed one), icon].
@@ -287,6 +287,7 @@ export default class Automations extends View {
       this.tile(t, "au-after", this.mark(t, `${OWN}/${AFTER_ICON[after]}.svg`, HUE.after), "After it runs", lib.automations.AFTER.find(([key]) => key === after)[1],
         { notify: "And waits for your check", wait: "Until you check it", silent: "Tells only if it fails or needs you" }[after]),
       took ? this.tile(t, "au-took", this.mark(t, `${OWN}/timer.svg`, HUE.took), "Took", took, `Ended ${lib.automations.clock(r.endedAt)}`) : null,
+      a.keepOpen ? this.tile(t, "au-keep", this.mark(t, "mods/workspace/icons/terminal.svg", HUE.session), "Session", "Stays open", "To go on with the agent") : null,
       a.browser ? this.tile(t, "au-zen", this.mark(t, "mods/workspace/icons/globe.svg", HUE.zen), "Browser", "Uses Zen", "One at a time") : null,
     ].filter(Boolean);
   }

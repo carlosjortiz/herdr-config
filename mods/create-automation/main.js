@@ -45,6 +45,7 @@ export default class CreateAutomation extends View {
     this.agentKey = a?.agent ?? DEFAULT_AGENT;
     this.after = a ? lib.automations.afterOf(a) : "notify"; // what happens to its answer (lib.automations.AFTER)
     this.browser = a?.browser ?? false;
+    this.keepOpen = a?.keepOpen ?? false; // its session stays open when it is done
     const all = lib.spaces.allSpaces().filter((s) => !s.machine && s.folder);
     const held = a && all.filter((s) => lib.spaces.under(a.cwd, s.folder)).sort((x, y) => y.folder.length - x.folder.length)[0];
     this.space = a ? { id: held?.id, name: held?.name ?? a.cwd, folder: a.cwd } : all.find((s) => s.id === focused()?.space) ?? all[0] ?? null;
@@ -164,6 +165,7 @@ export default class CreateAutomation extends View {
       ...(this.was ? { id: this.was.id, ...(prompt === this.was.prompt ? { title: this.was.title } : {}) } : {}),
       prompt, at, every: this.every || "once", cwd: this.space.folder, agent: agent.key, agentRun: claude ? null : agent.run ?? null,
       model: claude ? this.model : "", silent: this.after === "silent", notify: this.after !== "wait", browser: this.browser,
+      keepOpen: claude && this.keepOpen,
     };
     this.saving = true;
     this.problem = "";
@@ -266,6 +268,12 @@ export default class CreateAutomation extends View {
       .child(this.section(t, "After it runs",
         this.chips(lib.automations.AFTER.map(([key, name]) => this.chip(t, `ca-after-${key}`, this.after === key, name, () => { this.after = key; }))),
         div().id("ca-after").text_size(12).text_color(t.muted).child(`${lib.automations.AFTER.find(([key]) => key === this.after)[2]} It always tells you when it fails or needs you.`)))
+      // Another agent's tab always stays: only Claude says when it is done.
+      .when(agent.key === DEFAULT_AGENT, (el) => el.child(this.section(t, "Session",
+        this.chips([[false, "Closes when done"], [true, "Stays open"]].map(([on, name]) => this.chip(t, `ca-keep-${on ? "open" : "close"}`, this.keepOpen === on, name, () => { this.keepOpen = on; }))),
+        div().id("ca-keep").text_size(12).text_color(t.muted).child(this.keepOpen
+          ? "The agent stays in its tab when it is done, for you to go on with it."
+          : "Its tab closes when it is done; its answer stays here. It stays open when it fails or needs you."))))
       .child(this.section(t, "Browser", this.chips(this.chip(t, "ca-zen", this.browser, this.browser ? "Uses Zen" : "Doesn't use Zen", () => { this.browser = !this.browser; })),
         this.browser ? div().text_size(12).text_color(t.muted).child("Zen is one window: automations that use it go one at a time.") : null))
       .when(Boolean(this.problem || this.improver.problem), (el) => el.child(div().id("ca-problem").text_size(12).text_color(t.blocked).child(this.problem || this.improver.problem)))

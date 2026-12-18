@@ -3,7 +3,7 @@
 // while it was closed starts when it opens. The loop looks at the board after each of its changes and
 // every half minute; a due automation goes to scripts/automations.mjs, a run that waits for the person is
 // counted in shared "automations.waiting" (the button's badge) and comes out of it once, and the tab of a run that
-// waits for nobody closes. The Automations view and dialog use the rest, as lib.automations.
+// is done closes, unless its automation keeps it open. The Automations view and dialog use the rest, as lib.automations.
 import { exec, appHome, notify, checking, run, setShared, shared, spaces, agents, focused, home } from "herdr";
 import { boardRead, onBoardChange } from "./board-client.js";
 import { bubble } from "./bubble.js";
@@ -178,10 +178,13 @@ function announce(k) {
   bubble({ key: "automations.alert", button: "automations", icon: ICON, toast: ICON, open: OPEN, items });
 }
 
-// A run that waits for nobody leaves no tab behind: its session can be resumed from the view. Not the
-// tab on screen, nor one whose agent was put to work again.
+// A run that is done leaves no tab behind, even while its answer waits to be checked: the answer is
+// kept in the view, and its session can be resumed from there. One that failed or needs the person keeps
+// it until it is checked; an automation that keeps its session open (keepOpen), always. Not the tab on
+// screen, nor one whose agent was put to work again.
 function closeTabs(k) {
-  const done = k.runs.filter((r) => r.tab && r.open && !r.waits && r.outcome !== "running");
+  const kept = new Set(k.automations.filter((a) => a.keepOpen).map((a) => a.id));
+  const done = k.runs.filter((r) => r.tab && r.open && !kept.has(r.automationId) && r.outcome !== "running" && (r.outcome === "done" || !r.waits));
   if (!done.length) return;
   const busy = new Set(agents().filter((a) => a.status === "working" || a.status === "blocked").map((a) => a.tab));
   const open = new Set(spaces().flatMap((s) => (s.tabs ?? []).map((x) => x.id)));

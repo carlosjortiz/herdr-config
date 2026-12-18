@@ -29,7 +29,7 @@ export default {
     sim.view.draft.emit("submit", {}, sim.cx());
     await sim.advance(100);
     const a = saves().at(-1);
-    check(a.prompt === "Sum up\nyesterday" && a.every === "day" && a.cwd === "D:\\personal" && a.agent === "claude" && a.agentRun === null && a.silent === false && a.notify === true && new Date(a.at).getHours() === 9, "↵ saves with the lines as written");
+    check(a.prompt === "Sum up\nyesterday" && a.every === "day" && a.cwd === "D:\\personal" && a.agent === "claude" && a.agentRun === null && a.silent === false && a.notify === true && a.keepOpen === false && new Date(a.at).getHours() === 9, "↵ saves with the lines as written; its session closes when done");
     check(sim.trace.some((e) => e.kind === "closeOverlay"), "and closes");
 
     await sim.mount(View, { overlay: "ov2" });
@@ -47,7 +47,7 @@ export default {
     await sim.click("ca-agent-pi");
     await sim.click("ca-after-silent");
     await sim.click("ca-zen");
-    check(!text().includes("ca-model-opus"), "the models are Claude's");
+    check(!text().includes("ca-model-opus") && !text().includes("ca-keep-open"), "the models and the session's choice are Claude's");
     await sim.click("ca-save");
     await sim.advance(100);
     const b = saves().at(-1);
@@ -61,6 +61,13 @@ export default {
     await sim.advance(100);
     const c = saves().at(-1);
     check(c.id === "7" && c.title === "Kept" && c.at === automation.at && c.every === "once" && c.model === "opus" && !c.silent && c.notify === false, "saving it changes nothing it was not asked to");
+    await sim.mount(View, { overlay: "ov5", automation });
+    await sim.advance(200);
+    await sim.click("ca-keep-open");
+    check(text().includes("for you to go on with it"), "Stays open says what it does");
+    await sim.click("ca-save");
+    await sim.advance(100);
+    check(saves().at(-1).keepOpen === true, "its session can stay open");
 
     // Improve: Claude gets the prompt with its schedule; a failure says so and leaves the text alone.
     await sim.mount(View, { overlay: "ov4" });
