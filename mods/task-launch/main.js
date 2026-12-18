@@ -97,7 +97,7 @@ export default class TaskLaunch extends View {
       .child(div().h(18).truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.title ?? "New task"))
       .child(h_flex().h(28).gap(8).items_center().min_w(0)
         .when(Boolean(ws), (el) => el.child(lib.spaces.chip(t, { id: `ws-${id}`, value: ws.name, mark: lib.spaces.workspaceBadge(ws, 18, t) }))
-          .when(Boolean(space), (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child("›"))))
+          .when(Boolean(space), (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(16).flex_none().text_color(t.muted))))
         .when(Boolean(space), (el) => el.child(lib.spaces.chip(t, { id: `space-${id}`, value: space.path ?? space.name, extra: space.branch ? `· ${space.branch}` : "",
           mark: space.id ? lib.spaces.spaceMark(space, space.depth ?? 0, t) : null, fit: true }))))
       .child(h_flex().h(16).gap(7).items_center().text_size(12)

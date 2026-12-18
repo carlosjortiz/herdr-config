@@ -46,7 +46,7 @@ export default {
     const id = L.start(SPEC);
     await sim.mount(View, { fly: true, run: id, dialog: { w: 680, h: 400 }, overlay: "fly1" });
     sim.snapshot("taking off");
-    check(sim.text().includes("#7 Fix the total") && sim.text().includes("personal / › / S / sandbox / · main") && !sim.text().includes("Workspace") && sim.text().includes("Starting…"),
+    check(sim.text().includes("#7 Fix the total") && sim.text().includes("personal / S / sandbox / · main") && !sim.text().includes("Workspace") && sim.text().includes("Starting…"),
       `the card: title, the dialog's chips with no label, workspace › space, step (${sim.text()})`);
     const bar = L.barItem();
     check(bar.x === W - 110 + 4 && bar.y === H - 28 + 4, `the bar's item is left of the hint (${JSON.stringify(bar)})`);
@@ -67,8 +67,8 @@ export default {
     L.toggleList(sim.now);
     let list = opened().at(-1);
     const height = 2 * 8 + 98 * 2 + 8;
-    check(list.kind === "popup" && list.props.list && list.width === 436 && list.height === height, `a popup, 436 wide, as tall as its cards (${list.height})`);
-    check(list.at.x === W - 436 - 6 && list.at.y === H - 28 - height - 2, `at the bottom right, over the bar (${JSON.stringify(list.at)})`);
+    check(list.kind === "popup" && list.props.list && list.width === 376 && list.height === height, `a popup, 376 wide, as tall as its cards (${list.height})`);
+    check(list.at.x === W - 376 - 6 && list.at.y === H - 28 - height - 2, `at the bottom right, over the bar (${JSON.stringify(list.at)})`);
     await sim.mount(View, { list: true, overlay: `ov${sim.overlay}` });
     sim.snapshot("list");
     let text = sim.text();
