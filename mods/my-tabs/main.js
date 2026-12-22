@@ -268,10 +268,13 @@ export default class Tabs extends View {
     else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
   }
 
-  // The git graph of the repository you look at, in a dialog; its key again opens it in the same place.
+  // The git graph of the repository you look at, in a dialog; with one open (my-graph records them),
+  // closes it instead.
   openGraph() {
+    const open = globalThis[Symbol.for("herdr.my-graph.dialogs.v1")];
+    if (open?.size) { for (const id of open) closeOverlay(id); open.clear(); return; }
     const b = this.bar;
-    if (b?.top) openOverlay({ kind: "dialog", key: "my-graph-dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: b.top, on: b.on, mode: "dialog" } });
+    if (b?.top) openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: b.top, on: b.on, mode: "dialog" } });
   }
 
   render(cx) {

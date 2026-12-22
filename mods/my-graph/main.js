@@ -59,6 +59,9 @@ async function writeMessage(text) {
   await writeTextFile(MESSAGE, text, await readTextFile(MESSAGE).catch(() => null));
 }
 
+// The overlay ids of the graph dialogs open now: my-tabs reads it to toggle the graph.
+const OPEN_DIALOGS = globalThis[Symbol.for("herdr.my-graph.dialogs.v1")] ??= new Set();
+
 // Rewrites commits of the current branch with a scripted interactive rebase (todo.mjs): `mode`
 // reword or squash, `hashes` the commits, `base` the oldest one. Merges after it are kept.
 async function rewrite(root, on, mode, hashes, base, message) {
@@ -294,8 +297,12 @@ export default class Graph extends View {
       this.spin = (this.spin + 1) % 8;
       cx.notify();
     });
+    // The open graph dialogs, for the key that opens one (my-tabs.git_graph) to close it instead.
+    if (props()?.mode === "dialog" && props()?.overlay) OPEN_DIALOGS.add(props().overlay);
     this.load(cx);
   }
+
+  close() { OPEN_DIALOGS.delete(props()?.overlay); }
 
   load(cx) {
     this.loading = true; this.spinUntil = Date.now() + 640;
