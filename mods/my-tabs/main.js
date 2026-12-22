@@ -156,6 +156,9 @@ export default class Tabs extends View {
         else if (c === "close_pane") closeFocusedPane();
         // A side panel floated over the work area, as the anchor tab's buttons open it.
         else if (c === "float_files" || c === "float_changes") floatPanel(layout(), c.slice(6));
+        // The tab bar's buttons, from keys.json.
+        else if (c === "toggle_files" || c === "toggle_changes") this.togglePanel(c.slice(7));
+        else if (c === "git_graph") this.openGraph();
         else if (c === "recent_tab" || c === "recent_tab_back") {
           const space = spaces().find(p => p.active);
           const id = space && this.recent.step(space, c === "recent_tab" ? 1 : -1);
@@ -255,6 +258,22 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
+  // A side panel's button and its key: shows that panel, or hides it when it is the one shown. On the
+  // anchor tab the panel floats over the board instead. `bar` is what the last render drew.
+  togglePanel(id, pressedAt = Date.now()) {
+    const b = this.bar;
+    if (!b?.offered.includes(id)) return;
+    if (b.onAnchor) toggleFloat(b.root, id, pressedAt);
+    else if (b.panel && !b.panel.hidden && b.body?.active === id) run("layout.hide", { id: "panel" });
+    else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+  }
+
+  // The git graph of the repository you look at, in a dialog; its key again opens it in the same place.
+  openGraph() {
+    const b = this.bar;
+    if (b?.top) openOverlay({ kind: "dialog", key: "my-graph-dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: b.top, on: b.on, mode: "dialog" } });
+  }
+
   render(cx) {
     if (this.waiting) return div();
     const t = theme();
@@ -317,6 +336,7 @@ export default class Tabs extends View {
     // its choice for the other tabs) and its buttons float the panel over the board instead.
     const onAnchor = anchored.has(selected);
     this.syncPanel(space, panel, body, onAnchor ? [] : offered, onAnchor);
+    this.bar = { root, panel, body, onAnchor, offered, top, on: place.on };
     // After its label, the Changes button shows ± (a green + over a red −) when the repository you look
     // at has uncommitted changes (my-changes shares its totals).
     const totals = shared("changes.totals");
@@ -339,11 +359,7 @@ export default class Tabs extends View {
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", (e, cx) => { this.pressedAt = Date.now(); stop(e, cx); })
-        .on_click(() => {
-          if (onAnchor) toggleFloat(root, id, this.pressedAt);
-          else if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-        }).child(svg(icon).size(14).flex_none())
+        .on_click(() => this.togglePanel(id, this.pressedAt)).child(svg(icon).size(14).flex_none())
         .child(label)
         .when(status.length > 0, el => el.child(h_flex().gap(1).items_center().children(status)));
     };
@@ -358,7 +374,7 @@ export default class Tabs extends View {
         .when(totals.behind > 0, el => el.child(chip("pull")))
         .when(totals.ahead > 0, el => el.child(chip("push")))))
       .when(about.length > 0, el => el.child(h_flex().flex_none().gap(1).items_center().children(about)))
-      .when(Boolean(top), el => el.child(button("git-graph", svg("mods/my-changes/icons/git-graph.svg").size(14), () => openOverlay({ kind: "dialog", mod: "my-graph", width: 0.9, height: 0.85, props: { root: top, on: place.on, mode: "dialog" } })).tooltip("Git graph")))
+      .when(Boolean(top), el => el.child(button("git-graph", svg("mods/my-changes/icons/git-graph.svg").size(14), () => this.openGraph()).tooltip("Git graph")))
       .when(offered.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg", changesStatus)))
       .when(offered.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
