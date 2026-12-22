@@ -11,8 +11,8 @@ export const AGENTS = [
   { id: "codex", name: "Codex", icon: "icons/codex.svg", pkg: "@openai/codex" },
   { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg", resume: true },
   { id: "pi", name: "Pi", icon: "icons/pi.svg", tint: true, pkg: "@earendil-works/pi-coding-agent" },
-  { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
   { id: "copilot", name: "GitHub Copilot", icon: "icons/copilot.svg", tint: true, resume: true, install: true },
+  { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
 ];
 
 // "2.1.346 (Claude Code)" -> "2.1.346"; null when the text holds no version.
