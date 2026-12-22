@@ -59,6 +59,14 @@ export default {
     await sim.mount(View, { card: "agy" });
     card = text();
     check(card.includes("Update available") && card.includes("updates-go") && !card.includes("imit"), "an agent with an update and no limits: the update alone");
+    // GitHub Copilot, not installed: its icon is in the bar and its card installs it.
+    sim.state.shared["updates.state"] = { ...state, status: { ...state.status, agents: { ...state.status.agents, copilot: { installed: null, latest: "1.0.129", size: 160369635 } } } };
+    await sim.mount(View, {});
+    check(text().includes("update-copilot"), "an agent to install has its icon");
+    await sim.mount(View, { card: "copilot" });
+    card = text();
+    check(card.includes("Not installed") && card.includes("1.0.129") && card.includes("153 MB") && card.includes("updates-go") && !card.includes("arrow-right"), "its card: the version to install alone");
+    sim.snapshot("install");
     // While it downloads: a ring with the percent where Update was, the megabytes under it, no bar.
     sim.state.shared["updates.state"] = { ...state, live: ["update-agy"], jobs: { agy: { state: "downloading", at: NOW, from: "1.5.29", to: "1.5.31", percent: 42, downloaded: 129 * 1024 * 1024, total: 294 * 1024 * 1024 } } };
     await sim.mount(View, { card: "agy" });

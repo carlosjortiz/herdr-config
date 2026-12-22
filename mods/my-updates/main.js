@@ -1,14 +1,15 @@
 // The agents, in the status bar after its machine, branch and agent count: one icon per installed
-// coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames), with a dot when it has a newer
+// coding agent (Claude Code, Codex, Antigravity, Pi, HyperFrames, GitHub Copilot), with a dot when it has a newer
 // version to get, and beside it what is used of its plan when the agent tells: Claude Code's and Codex's 5-hour and weekly limits,
 // HyperFrames' credits. Pi has no plan of its own (it runs on another provider's), and Antigravity's
 // `agy usage --json` is refused for this account's location; its card says why when a read fails.
+// GitHub Copilot shows before it is installed too, and its card then has Install.
 // Nothing updates by itself. A click on an icon floats a card over the work area, its foot on the
 // status bar: the version installed, the one to get and the download as it goes, and each limit with
 // what is used and when it resets. Another click on the icon, one beside the card or Esc closes it.
 // The card's buttons stand right of the versions, icons only, each named by its tooltip. Update
 // starts that agent's update, each on its own. While it
-// downloads the card has Cancel, which drops what was downloaded, and for the two big binaries
+// downloads the card has Cancel, which drops what was downloaded, and for the big binaries
 // Pause, which keeps it for Resume. One started here that fails turns its icon's dot red and says why in the card, until its
 // "Got it" is pressed or "Try again" is, which goes on from what it had downloaded. An update that
 // failed any other way says nothing.
@@ -84,8 +85,8 @@ function tell(jobs) {
     const job = jobs[agent.id], was = memo.was[agent.id];
     memo.was[agent.id] = job?.state ?? null;
     if ((was !== "downloading" && was !== "installing") || !job?.bar) continue;
-    if (job?.state === "done") notify({ title: `${agent.name} updated`, body: `${job.from} → ${job.to}`, level: "success" });
-    else if (job?.state === "failed") notify({ title: `${agent.name} didn't update`, body: job.error || "It failed", level: "error" });
+    if (job?.state === "done") notify({ title: `${agent.name} ${job.from ? "updated" : "installed"}`, body: job.from ? `${job.from} → ${job.to}` : job.to, level: "success" });
+    else if (job?.state === "failed") notify({ title: `${agent.name} didn't ${job.from ? "update" : "install"}`, body: job.error || "It failed", level: "error" });
   }
 }
 
@@ -128,7 +129,7 @@ function update(card) {
   if (card.kind === "running") return;
   setShared("updates.pending", { ...(shared("updates.pending") ?? {}), [card.id]: Date.now() });
   hc(["run", "--bg", "--no-parent", "--no-notify", "--rm", "--name", `update-${card.id}`, "node", updater(), "update", card.id, "--bar"])
-    .catch((error) => notify({ title: `${card.name} didn't update`, body: String(error?.message ?? error), level: "error" }));
+    .catch((error) => notify({ title: `${card.name} didn't ${card.from ? "update" : "install"}`, body: String(error?.message ?? error), level: "error" }));
 }
 
 // In the bar an agent is its icon and what is used of its 5-hour limit, of its weekly one too once over half
@@ -201,6 +202,8 @@ const SAYS = {
   paused: "Paused",
   failed: "Didn't update",
 };
+// The same of an agent not installed yet.
+const SAYS_NEW = { available: "Not installed", failed: "Didn't install" };
 
 export default class Updates extends View {
   init(_props, cx) {
@@ -267,7 +270,7 @@ export default class Updates extends View {
       : paused ? [cancel(), button("updates-go", "play", "Resume", true, () => update(c))]
       : failed ? [button("updates-seen", "check", "Got it", false, () => setShared("updates.seen", { ...(shared("updates.seen") ?? {}), [c.id]: c.job })),
         button("updates-go", "retry", "Try again", true, () => update(c))]
-      : [button("updates-go", "download", "Update", true, () => update(c))];
+      : [button("updates-go", "download", c.from ? "Update" : "Install", true, () => update(c))];
     // Its own height: a popup takes its content's, and the card was placed by this one.
     return v_flex().id("updates-card").w(CARD_W).h(cardHeight(c)).p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
       // While it downloads the name has the ring on its right, the megabytes under it, and its buttons
@@ -277,14 +280,14 @@ export default class Updates extends View {
           .child(mark(c, 16, t.foreground)))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(13).font_semibold().text_color(t.foreground).child(c.name))
-          .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
+          .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child((!c.from && SAYS_NEW[c.kind]) || SAYS[running ? c.phase : c.kind])))
         .when(c.kind === "current", (el) => el.child(version(c.from, false)))
         .when(c.kind !== "current" && !running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
           .text_size(10.5).text_color(t.muted).child(megabytes(c.size))))
         .when(running || paused, (el) => el.child(v_flex().flex_none().gap(4).children(actions)).child(ring())))
       .when(c.kind !== "current" && !running && !paused, (el) => el.child(h_flex().h(26).gap(8).items_center()
-        .child(version(c.from, false))
-        .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
+        .when(Boolean(c.from), (el) => el.child(version(c.from, false))
+          .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim)))
         .child(version(c.to, true))
         .child(div().flex_1())
         .child(h_flex().flex_none().gap(6).items_center().children(actions))))

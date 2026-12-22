@@ -4,6 +4,7 @@
 // The coding agents the status bar watches, in the order their icons show. Each icon is the agent's
 // own mark in its own colors; `tint` marks a one-color glyph, drawn in the theme's text color
 // (Pi's is white). `resume`: its download goes on from where it stopped, so it can be paused.
+// `install`: shown before it is installed too, to be installed from here.
 // hyperframes.svg is the project's favicon (github.com/heygen-com/hyperframes, Apache-2.0).
 export const AGENTS = [
   { id: "claude", name: "Claude Code", icon: "icons/claude.svg", resume: true },
@@ -11,6 +12,7 @@ export const AGENTS = [
   { id: "agy", name: "Antigravity", icon: "icons/antigravity.svg", resume: true },
   { id: "pi", name: "Pi", icon: "icons/pi.svg", tint: true, pkg: "@earendil-works/pi-coding-agent" },
   { id: "hyperframes", name: "HyperFrames", icon: "mods/my-updates/hyperframes.svg", pkg: "hyperframes", flags: ["--fetch-timeout=600000"] },
+  { id: "copilot", name: "GitHub Copilot", icon: "icons/copilot.svg", tint: true, resume: true, install: true },
 ];
 
 // "2.1.346 (Claude Code)" -> "2.1.346"; null when the text holds no version.
@@ -27,6 +29,10 @@ export function newer(a, b) {
   }
   return false;
 }
+
+// Whether `agent` has something to get: a version past the installed one, or, for an agent that can be
+// installed from here, any version when it has none.
+export const gettable = (agent, installed, latest) => newer(latest, installed) || Boolean(agent.install && latest && !installed);
 
 // The newest release pnpm would install now: `times` is the registry's { version: ISO date }, and
 // pnpm's minimumReleaseAge keeps out what was published in the last `minAge` minutes. Pre-releases
@@ -65,6 +71,10 @@ export function pnpmBytes(state) {
   }
   return { total, downloaded };
 }
+
+// GitHub's releases as pickRelease takes them: { version: ISO date }.
+export const releaseTimes = (releases) => Object.fromEntries((releases ?? []).filter((r) => !r.draft && !r.prerelease)
+  .map((r) => [String(r.tag_name).replace(/^v/, ""), r.published_at]));
 
 // 0..100, whole; null when the total isn't known yet.
 export const percent = (downloaded, total) => (total > 0 ? Math.max(0, Math.min(100, Math.floor((downloaded / total) * 100))) : null);
@@ -115,7 +125,7 @@ export function until(at, now) {
   return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
 }
 
-// Every installed agent, in the bar's order: its card from cards() when it has something to say, else
+// Every installed agent, and those to install from here, in the bar's order: its card from cards() when it has something to say, else
 // kind "current" with the version it has. `limits`: { id: rate limits }, which gives each its `quota`, and `bar`, the part of it the bar says;
 // `why`: { id: why its limits could not be read }, kept on an agent that has none.
 export function rows(status, list, limits, now, why = {}) {
@@ -146,7 +156,7 @@ export function cards(status, jobs, live, now, seen = {}) {
     const at = status?.agents?.[agent.id], job = jobs?.[agent.id];
     const on = job && (job.state === "downloading" || job.state === "installing");
     const running = on && (live.includes(`update-${agent.id}`) || now - (job.at ?? 0) < 15_000);
-    const available = newer(at?.latest, at?.installed);
+    const available = gettable(agent, at?.installed, at?.latest);
     if (!running && !available) continue;
     const base = { id: agent.id, name: agent.name, icon: agent.icon, tint: Boolean(agent.tint), resume: Boolean(agent.resume), from: at?.installed ?? job?.from ?? null, to: at?.latest ?? null, size: at?.size ?? null };
     if (running) out.push({ ...base, kind: "running", from: job.from ?? base.from, to: job.to ?? base.to, phase: job.state, percent: job.percent ?? null, downloaded: job.downloaded ?? 0, total: job.total ?? base.size });

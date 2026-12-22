@@ -3,7 +3,7 @@
 //
 //   node updater.mjs check           what is installed and what could be: writes status.json, prints it
 //   node updater.mjs limits          what is left of each agent's plan, where the agent tells: writes limits.json, prints it
-//   node updater.mjs update <id>     download and install one agent (claude, codex, agy, pi, hyperframes)
+//   node updater.mjs update <id>     download and install one agent (claude, codex, agy, pi, hyperframes, copilot)
 //                                    --bar: started by a click in the status bar, which then shows a failure
 //   node updater.mjs stop <id>       pause its download: it ends, and what it has waits for the next update
 //                                    --discard: cancel it, dropping what it has
@@ -25,7 +25,8 @@
 // Claude Code and Antigravity are one big binary each (~300 MB). Their own updaters give a download
 // ten minutes and start over when it runs out, so on a slow link they never finish. Here curl
 // downloads it to a .part file that a later try, or a later run, goes on from; the checksum of the
-// agent's own manifest guards the result. Pi and HyperFrames are global pnpm packages.
+// agent's own manifest guards the result. GitHub Copilot is a zip with its .exe, got the same way from
+// its GitHub releases, and can be installed from here the first time too. Pi and HyperFrames are global pnpm packages.
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -33,7 +34,8 @@ import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { AGENTS, versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent } from "./versions.js";
+import { AGENTS, versionIn, gettable, pickRelease, releaseTimes, pnpmProgress, pnpmBytes, percent } from "./versions.js";
+import { unpack, swapIn } from "./place.mjs";
 
 const DATA = join(homedir(), ".config", "herdr-app", "data", "my-updates");
 const CACHE = join(homedir(), ".cache", "agent-updates");
@@ -43,6 +45,9 @@ const CLAUDE = join(homedir(), ".local", "bin", "claude.exe");
 const CLAUDE_RELEASES = "https://downloads.claude.ai/claude-code-releases";
 const AGY_BIN = join(LOCAL, "agy", "bin");
 const AGY_MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json";
+const COPILOT_RELEASES = "https://api.github.com/repos/github/copilot-cli/releases?per_page=100";
+const COPILOT_SETTINGS = join(homedir(), ".copilot", "settings.json");
+const MIN_AGE = 24 * 60; // minutes a GitHub release must have been out, as pnpm's minimumReleaseAge
 const PNPM_BIN = join(LOCAL, "pnpm", "bin");
 
 const readJson = (file) => {
@@ -108,6 +113,17 @@ const SOURCES = {
       const head = await fetch(manifest.url, { method: "HEAD", signal: AbortSignal.timeout(30_000) });
       return { latest: manifest.version, size: Number(head.headers.get("content-length")) || null, sha512: manifest.sha512, url: manifest.url };
     },
+  },
+};
+SOURCES.copilot = {
+  bin: join(homedir(), ".local", "bin", "copilot.exe"),
+  async offer() {
+    const releases = await get(COPILOT_RELEASES);
+    const latest = pickRelease(releaseTimes(releases), Date.now(), MIN_AGE);
+    const zip = releases.find((r) => r.tag_name === `v${latest}`)?.assets.find((a) => a.name === "copilot-win32-x64.zip");
+    const sha256 = /^sha256:([0-9a-f]{64})$/i.exec(zip?.digest ?? "")?.[1];
+    if (!sha256) throw new Error("GitHub gives no Copilot zip with a checksum");
+    return { latest, size: zip.size, sha256, url: zip.browser_download_url };
   },
 };
 for (const agent of AGENTS.filter((a) => a.pkg)) {
@@ -182,7 +198,7 @@ async function download(url, part, { size, algorithm, sum }, onBytes) {
 }
 
 // Where the downloads that go on from a part keep it: [folder, the start of its name].
-const PARTS = { claude: [CACHE, "claude-"], agy: [AGY_BIN, "agy-"] };
+const PARTS = { claude: [CACHE, "claude-"], agy: [AGY_BIN, "agy-"], copilot: [CACHE, "copilot-"] };
 
 // Parts of versions that are no longer the one to get.
 function dropOldParts(folder, prefix, keep) {
@@ -191,7 +207,27 @@ function dropOldParts(folder, prefix, keep) {
   }
 }
 
+// Copilot updates itself unless told not to: say so once, leaving a choice already made there.
+function copilotStaysPut() {
+  const text = existsSync(COPILOT_SETTINGS) ? readFileSync(COPILOT_SETTINGS, "utf8") : "{}";
+  let settings;
+  try { settings = JSON.parse(text); } catch { return log("  ~/.copilot/settings.json isn't plain JSON: set autoUpdate to false there by hand"); }
+  if ("autoUpdate" in settings) return;
+  mkdirSync(join(COPILOT_SETTINGS, ".."), { recursive: true });
+  writeFileSync(COPILOT_SETTINGS, JSON.stringify({ ...settings, autoUpdate: false }, null, 2) + "\n");
+}
+
 const INSTALL = {
+  async copilot(offer, job) {
+    mkdirSync(CACHE, { recursive: true });
+    const part = join(CACHE, `copilot-${offer.latest}.part`), folder = join(CACHE, "copilot-unpacked");
+    dropOldParts(CACHE, "copilot-", part);
+    await download(offer.url, part, { size: offer.size, algorithm: "sha256", sum: offer.sha256 }, job.bytes);
+    job.installing();
+    copilotStaysPut();
+    try { swapIn(SOURCES.copilot.bin, unpack(part, "copilot.exe", folder)); } finally { rmSync(folder, { recursive: true, force: true }); }
+    rmSync(part, { force: true });
+  },
   // A Claude binary installs itself when asked for its own version: it copies itself in, as its
   // installer does, and downloads nothing.
   async claude(offer, job) {
@@ -265,12 +301,12 @@ async function update(id, bar) {
   save({}, true);
   try {
     const offer = await source.offer();
-    if (!offer.latest || !newer(offer.latest, from)) {
+    if (!gettable(agent, from, offer.latest)) {
       log(`${id}: already up to date (${from})`);
       save({ state: "done", to: from, percent: 100 }, true);
       return;
     }
-    log(`${id}: updating ${from} -> ${offer.latest}`);
+    log(from ? `${id}: updating ${from} -> ${offer.latest}` : `${id}: installing ${offer.latest}`);
     save({ to: offer.latest, total: offer.size }, true);
     const job = {
       bytes: (downloaded, total = offer.size) => save({ downloaded, total, percent: Math.max(state.percent ?? 0, percent(downloaded, total) ?? 0) }),
@@ -279,7 +315,7 @@ async function update(id, bar) {
     await (INSTALL[id] ? INSTALL[id](offer, job) : installPackage(agent, offer, job));
     const now = installed(source.bin);
     if (now !== offer.latest) throw new Error(`installed, but it still says ${now}`);
-    log(`${id}: updated ${from} -> ${now}`);
+    log(from ? `${id}: updated ${from} -> ${now}` : `${id}: installed ${now}`);
     // The bar goes by status.json: say what is installed now, before the full check below.
     const status = readJson(join(DATA, "status.json"));
     if (status?.agents?.[id]) {
@@ -413,6 +449,6 @@ else if (command === "limits") console.log(JSON.stringify(await limits(), null, 
 else if (command === "update" && id) await update(id, process.argv.includes("--bar"));
 else if (command === "stop" && id) await stop(id, process.argv.includes("--discard"));
 else {
-  console.error("updater: check | limits | update <claude|codex|agy|pi|hyperframes> [--bar] | stop <id> [--discard]");
+  console.error("updater: check | limits | update <claude|codex|agy|pi|hyperframes|copilot> [--bar] | stop <id> [--discard]");
   process.exit(2);
 }

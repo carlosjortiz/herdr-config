@@ -1,7 +1,7 @@
 // node --test mods/my-updates/versions.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, inBar, until, rows, grouped } from "./versions.js";
+import { versionIn, newer, pickRelease, pnpmProgress, pnpmBytes, percent, megabytes, cards, quota, inBar, until, rows, grouped, releaseTimes } from "./versions.js";
 
 test("a version is read out of what --version prints", () => {
   assert.equal(versionIn("2.1.346 (Claude Code)"), "2.1.346");
@@ -99,6 +99,26 @@ test("a paused download waits with what it has, on an agent that can go on from 
   assert.deepEqual([got[0].kind, got[0].percent, got[0].downloaded, got[0].resume], ["paused", 25, 100, true]);
   assert.deepEqual([got[1].kind, got[1].resume], ["available", false]);
   assert.deepEqual(cards({ agents: { claude: { installed: "2.1.348", latest: "2.1.348" } } }, { claude: { state: "paused" } }, [], 0), []);
+});
+
+test("an agent to install from here shows before it is installed, others don't", () => {
+  const status = { agents: { copilot: { installed: null, latest: "1.0.129", size: 400 }, agy: { installed: null, latest: "1.5.31" } } };
+  const got = (jobs, live = []) => rows(status, cards(status, jobs, live, 100_000), {}, 100_000).map((c) => [c.id, c.kind, c.from, c.to]);
+  assert.deepEqual(got({}), [["copilot", "available", null, "1.0.129"]]);
+  assert.deepEqual(got({ copilot: { state: "downloading", from: null, to: "1.0.129", at: 5 } }, ["update-copilot"]), [["copilot", "running", null, "1.0.129"]]);
+  assert.deepEqual(got({ copilot: { state: "paused", at: 5 } }), [["copilot", "paused", null, "1.0.129"]]);
+  assert.deepEqual(cards({ agents: { copilot: { installed: null, latest: null } } }, {}, [], 0), []);
+  assert.deepEqual(cards({ agents: { copilot: { installed: "1.0.129", latest: "1.0.129" } } }, {}, [], 0), []);
+});
+
+test("GitHub's releases: the newest stable one old enough", () => {
+  const now = Date.parse("2026-12-22T21:00:00Z");
+  const times = releaseTimes([
+    { tag_name: "v1.0.131", prerelease: false, draft: false, published_at: "2026-12-22T20:00:00Z" },
+    { tag_name: "v1.0.130-4", prerelease: true, draft: false, published_at: "2026-12-21T02:00:00Z" },
+    { tag_name: "v1.0.129", prerelease: false, draft: false, published_at: "2026-12-18T16:21:21Z" },
+  ]);
+  assert.equal(pickRelease(times, now, 1440), "1.0.129");
 });
 
 test("the plan's limits say what is used, and a window past its reset starts again", () => {
