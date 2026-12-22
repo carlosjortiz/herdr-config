@@ -21,7 +21,7 @@
 // input in data/my-updates/claude-statusline.json, read by the same loop. The weekly limit it keeps for one
 // model (Fable) and the others' limits come from `updater.mjs limits`, run every ten minutes, in limits.json.
 
-import { View, div, image, svg } from "gpui-kit";
+import { View, div, image, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, exec, hc, appHome, readTextFile, terminals, shared, setShared, props, openOverlay, closeOverlay, notify, checking, layout, settings } from "herdr";
 import { AGENTS, cards, rows, until, megabytes, grouped } from "./versions.js";
@@ -30,7 +30,9 @@ const STATUS = "status";
 const CHECK_EVERY = 3 * 60 * 60_000, LIMITS_EVERY = 10 * 60_000;
 // The bar: each icon's button, the gap between two, and the block's padding left and right.
 const ICON = 22, GAP = 4, PAD = 8;
-const CARD_W = 288, CARD_H = { current: 58, available: 104, running: 144, paused: 144, failed: 134 };
+// While it downloads, the card's ring (where Update was): its size and line, and the megabytes under it.
+const RING = 40, RING_LINE = 3.5, RING_LABEL = 14, RING_ROW = RING + 3 + RING_LABEL;
+const CARD_W = 288, CARD_H = { current: 58, available: 104, running: 58 - 28 + RING_ROW, paused: 58 - 28 + RING_ROW, failed: 134 };
 // A limit's row in the card, the gap between two, and the gap above them; in the bar, a character's width.
 // LIMITS_FOOT: room under the limits, whose last line would else sit on the card's edge.
 const LIMIT_H = 27, LIMIT_GAP = 10, CARD_GAP = 12, CHAR = 5.9, WHY_H = 18, LIMITS_FOOT = 8;
@@ -178,6 +180,15 @@ function openCard(card, at) {
   memo.card = { id: card.id, shape: shape(card), at, overlay: openOverlay({ mod: "my-updates", kind: "popup", frame: "none", width: CARD_W, height, at: { x: x * zoom, y: y * zoom }, props: { card: card.id } }) };
 }
 
+// A ring's arc from the top, clockwise, over `percent` of the circle; the whole circle at 100.
+function arc(percent) {
+  const r = (RING - RING_LINE) / 2, c = RING / 2;
+  const path = PathBuilder.stroke(RING_LINE).move_to(c, c - r);
+  if (percent >= 100) return path.arc_to(r, r, 0, false, true, c, c + r).arc_to(r, r, 0, false, true, c, c - r).build();
+  const a = (percent / 100) * 2 * Math.PI - Math.PI / 2;
+  return path.arc_to(r, r, 0, percent > 50, true, c + r * Math.cos(a), c + r * Math.sin(a)).build();
+}
+
 // An agent's mark: in its own colors, or a one-color glyph in `color`.
 const mark = (c, size, color) => (c.tint ? svg(c.icon).size(size).flex_none().text_color(color) : image(c.icon).w(size).h(size).flex_none());
 
@@ -215,11 +226,18 @@ export default class Updates extends View {
     const version = (text, on) => div().flex_none().h(22).px(8).flex().items_center().rounded(6).border(1).text_size(12).font_medium()
       .border_color(on ? tone + "40" : t.border).bg(on ? tone + "14" : t.background).text_color(on ? tone : t.muted).child(text ?? "?");
     const track = CARD_W - 2 * 14 - 2;
+    const installing = c.phase === "installing";
     const known = (running || paused) && c.percent !== null && c.phase !== "starting";
-    const bar = div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
-      .child(div().h_full().rounded(2).bg(paused ? t.muted : tone).w(known ? Math.round((track * c.percent) / 100) : 0)
-        .transition("width", { duration: 600, easing: "ease-out" }));
     const bytes = c.total ? `${megabytes(c.downloaded) || "0 MB"} of ${megabytes(c.total)}` : "";
+    // The download as a ring with its percent inside, the megabytes under it; full while it installs.
+    const done = installing ? 100 : known ? Math.max(0, Math.min(100, c.percent)) : 0;
+    const ring = () => v_flex().flex_none().gap(3).items_center()
+      .child(div().relative().size(RING).flex_none().flex().items_center().justify_center()
+        .child(globalThis.window.paint_path(arc(100), t.border).absolute().top(0).left(0).size_full())
+        .when(done > 0, (el) => el.child(globalThis.window.paint_path(arc(done), paused ? t.muted : tone).absolute().top(0).left(0).size_full()))
+        .child(div().text_size(11).font_medium().text_color(t.foreground).child(known || installing ? `${done}%` : "…")))
+      .child(div().h(RING_LABEL).flex_none().whitespace_nowrap().text_size(10.5).text_color(t.dim)
+        .child(installing ? "Installing" : bytes || "Getting ready"));
     const now = Date.now();
     const limit = (w) => w.count !== undefined
       ? h_flex().h(WHY_H).flex_none().gap(6).items_center().text_size(11.5)
@@ -232,7 +250,7 @@ export default class Updates extends View {
         .child(div().flex_none().font_medium().text_color(limitTone(t, w.used, t.foreground)).child(`${w.used} % used`)))
       .child(div().w(track).h(4).flex_none().rounded(2).bg(t.border).overflow_hidden()
         .child(div().h_full().rounded(2).bg(limitTone(t, w.used, t.accent)).w(Math.round((track * w.used) / 100))));
-    const hint = running || paused ? (c.phase === "installing" ? "Putting it in place" : bytes || "Getting ready") : c.error;
+    const hint = c.error;
     // An icon button, named by its tooltip.
     const button = (id, icon, tip, primary, action) => h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).border(1)
       .border_color(primary ? t.accent : t.border).bg(primary ? t.accent : t.raised)
@@ -252,7 +270,9 @@ export default class Updates extends View {
       : [button("updates-go", "download", "Update", true, () => update(c))];
     // Its own height: a popup takes its content's, and the card was placed by this one.
     return v_flex().id("updates-card").w(CARD_W).h(cardHeight(c)).p(14).gap(12).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.raised).shadow_lg()
-      .child(h_flex().gap(10).items_center()
+      // While it downloads the name has the ring on its right, the megabytes under it, and its buttons
+      // stacked left of it; the versions are gone.
+      .child(h_flex().when(running || paused, (el) => el.h(RING_ROW)).gap(10).items_center()
         .child(h_flex().size(28).flex_none().items_center().justify_center().rounded(7).bg(t.background).border(1).border_color(t.border)
           .child(mark(c, 16, t.foreground)))
         .child(v_flex().flex_1().min_w(0)
@@ -260,8 +280,9 @@ export default class Updates extends View {
           .child(div().truncate().text_size(11.5).text_color(failed ? t.blocked : running ? t.accent : t.muted).child(SAYS[running ? c.phase : c.kind])))
         .when(c.kind === "current", (el) => el.child(version(c.from, false)))
         .when(c.kind !== "current" && !running && !paused && Boolean(c.size), (el) => el.child(div().flex_none().px(6).py(2).rounded(5).border(1).border_color(t.border)
-          .text_size(10.5).text_color(t.muted).child(megabytes(c.size)))))
-      .when(c.kind !== "current", (el) => el.child(h_flex().h(26).gap(8).items_center()
+          .text_size(10.5).text_color(t.muted).child(megabytes(c.size))))
+        .when(running || paused, (el) => el.child(v_flex().flex_none().gap(4).children(actions)).child(ring())))
+      .when(c.kind !== "current" && !running && !paused, (el) => el.child(h_flex().h(26).gap(8).items_center()
         .child(version(c.from, false))
         .child(svg("mods/my-updates/arrow-right.svg").size(13).flex_none().text_color(t.dim))
         .child(version(c.to, true))
@@ -269,11 +290,7 @@ export default class Updates extends View {
         .child(h_flex().flex_none().gap(6).items_center().children(actions))))
       .when(Boolean(c.quota), (el) => el.child(v_flex().flex_none().gap(LIMIT_GAP).children(c.quota.map(limit))))
       .when(Boolean(c.why), (el) => el.child(div().id("updates-why").h(WHY_H).flex_none().truncate().text_size(11.5).text_color(t.dim).tooltip(c.why).child(`Limits: ${c.why}`)))
-      .when(running || paused || failed, (el) => el.child(v_flex().gap(6)
-        .when(running || paused, (el) => el.child(bar))
-        .child(h_flex().gap(8).items_center().text_size(11.5)
-          .child(div().flex_1().min_w(0).truncate().text_color(failed ? t.muted : t.dim).child(hint))
-          .when(known, (el) => el.child(div().flex_none().font_medium().text_color(t.foreground).child(`${c.percent} %`))))));
+      .when(failed, (el) => el.child(div().truncate().text_size(11.5).text_color(t.muted).child(hint)));
   }
 
   render() {

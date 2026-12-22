@@ -318,6 +318,8 @@ export function install(scenario) {
     setItem: (k, v) => { sim.storage.set(k, String(v)); },
     removeItem: (k) => { sim.storage.delete(k); },
   };
+  // The window's own element (a path a mod draws); a scenario adds what else it needs, such as viewport_size.
+  globalThis.window = { ...globalThis.window, paint_path: (...args) => node("paint_path", args) };
   // fetch reaches no network: the scenario's fetch(args, sim) gives the JSON body, or nothing (refused),
   // or a promise of the body: a long poll that answers when the scenario resolves it.
   const realFetch = globalThis.fetch;

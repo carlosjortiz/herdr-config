@@ -59,5 +59,14 @@ export default {
     await sim.mount(View, { card: "agy" });
     card = text();
     check(card.includes("Update available") && card.includes("updates-go") && !card.includes("imit"), "an agent with an update and no limits: the update alone");
+    // While it downloads: a ring with the percent where Update was, the megabytes under it, no bar.
+    sim.state.shared["updates.state"] = { ...state, live: ["update-agy"], jobs: { agy: { state: "downloading", at: NOW, from: "1.5.29", to: "1.5.31", percent: 42, downloaded: 129 * 1024 * 1024, total: 294 * 1024 * 1024 } } };
+    await sim.mount(View, { card: "agy" });
+    card = text();
+    check(card.includes("Downloading") && card.includes("42%") && card.includes("129 MB of 294 MB") && !card.includes("updates-go") && !card.includes("1.5.31"), "a download: its ring with the percent and the megabytes under it, no versions");
+    sim.snapshot("downloading");
+    sim.state.shared["updates.state"].jobs.agy = { ...sim.state.shared["updates.state"].jobs.agy, state: "installing" };
+    await sim.mount(View, { card: "agy" });
+    check(text().includes("100%") && text().includes("Installing"), "installing: the ring full");
   },
 };
