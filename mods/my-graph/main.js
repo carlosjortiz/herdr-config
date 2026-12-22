@@ -77,6 +77,18 @@ async function pullBranch(root, on, name, current) {
   return git(root, on, ["fetch", remote, `${rest.join("/")}:${name}`]);
 }
 
+// Checkout of a remote branch: a new local branch that tracks it, or, when the local branch of that
+// name exists, that one, fast-forwarded to the remote. A local branch that has diverged is left as is.
+async function checkoutRemote(root, on, name) {
+  const local = name.split("/").slice(1).join("/");
+  const exists = await git(root, on, ["rev-parse", "-q", "--verify", `refs/heads/${local}`]).then(() => true, () => false);
+  if (!exists) return git(root, on, ["switch", "--track", name]);
+  await git(root, on, ["switch", local]);
+  await git(root, on, ["merge", "--ff-only", name]).catch(() => {
+    throw new Error(`switched to ${local}, but it has diverged from ${name}: pull or rebase it`);
+  });
+}
+
 // Push: to the branch's upstream, else to origin (or the only remote), which it then tracks.
 async function pushBranch(root, on, name) {
   const up = await git(root, on, ["rev-parse", "--abbrev-ref", `${name}@{u}`]).catch(() => null);
@@ -651,7 +663,7 @@ export default class Graph extends View {
       return [
         { header: name, sep: i > 0 },
         ...(current ? [] : [
-          { label: "Checkout", run: (cx) => this.act("Checkout", [remote ? ["switch", "--track", name] : ["switch", name]], cx) },
+          { label: "Checkout", run: (cx) => this.act("Checkout", [remote ? (root, on) => checkoutRemote(root, on, name) : ["switch", name]], cx) },
           { label: `Merge into ${this.branch}`, run: ask({ title: `Merge ${name} into ${this.branch}?`, ok: "Merge" }, (_t, cx) => this.act("Merge", [["merge", "--no-edit", name]], cx)) },
           { label: `Rebase ${this.branch} onto ${name}`, run: ask({ title: `Rebase ${this.branch} onto ${name}?`, detail: `${this.branch}'s own commits are rewritten on top of ${name}.`, ok: "Rebase" }, (_t, cx) => this.act("Rebase", [["rebase", name]], cx)) },
           { label: `Compare with ${this.branch}`, run: (cx) => this.startCompare(name, cx) },
