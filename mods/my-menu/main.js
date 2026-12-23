@@ -72,7 +72,7 @@ function items(p, git) {
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ...(local ? [["Add subspace", "subspace.add", { parent: tg.id }]] : []),
         ...(shared("subspaces")?.[tg.id] ? [["Detach subspace", "subspace.detach", { id: tg.id }]] : []),
-        ["Kind…", "space.types", { id: tg.id }],
+        ["Edit space…", "space.edit", { id: tg.id }],
         // A subspace goes wherever its parent is.
         ...(workspaces().length && !shared("subspaces")?.[tg.id] ? [["Move to workspace…", "space.workspaces", { id: tg.id }]] : []),
         ["Close", "space.close", { id: tg.id }],
@@ -95,16 +95,6 @@ function items(p, git) {
         ["Edit…", "workspace.edit", { ws: tg.ws }],
         ["Delete", "workspace.delete", { ws: tg.ws }],
       ];
-    case "space-type": {
-      // A space's kind, kept in shared "space.kinds" (lib.spaces); "None" records no kind.
-      const known = Boolean(lib.spaces?.decided(tg.id));
-      const picked = known ? lib.spaces.kindOf(tg.id) : undefined;
-      const mark = (kind) => (kind === picked ? " ✓" : "");
-      return [
-        ...(lib.spaces?.KINDS ?? []).map((kind) => [`${kind[0].toUpperCase()}${kind.slice(1)}${mark(kind)}`, "space.kind", { id: tg.id, kind }]),
-        [`None${mark(null)}`, "space.kind", { id: tg.id, kind: null }],
-      ];
-    }
     default:
       return [
         ["New space", "space.new", {}],
@@ -130,8 +120,6 @@ const FILE_ICONS = {
   "new-folder": "mods/workspace-chrome/folder-plus.svg",
 };
 
-// The code several mods use (mods/my-brand/lib), published by my-brand: a mod can't import another's.
-const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 // Workspaces: drawn and switched by my-spaces, edited by the workspace dialog.
 const workspaces = () => (Array.isArray(shared("workspaces")) ? shared("workspaces") : []);
 
@@ -152,8 +140,7 @@ function menuIcon(command, args) {
   if (command === "workspace.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "workspace.delete") return "mods/workspace-chrome/x.svg";
   if (command.startsWith("space.workspace")) return "mods/workspace-chrome/layers.svg";
-  if (command === "space.kind") return lib.spaces?.kindIcon(args?.kind, spaces().find((s) => s.id === args?.id)?.folder) ?? "mods/workspace-chrome/layers.svg";
-  if (command === "space.types") return "mods/my-spaces/icons/brain.svg";
+  if (command === "space.edit") return "mods/workspace-chrome/square-pen.svg";
   if (command === "space.new.temporary") return "mods/workspace-chrome/clock.svg";
   if (command === "space.new.permanent") return "mods/workspace-chrome/plus.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command.startsWith("subspace.") ? "layers" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
@@ -214,11 +201,8 @@ export default class Menu extends View {
       const rest = workspaces().filter((w) => w.id !== it[2].ws);
       setShared("workspaces", rest);
       if (shared("workspace.active") === it[2].ws) setShared("workspace.active", rest[0]?.id ?? null);
-    } else if (it[1] === "space.types") openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 260, props: { tab: "space-type", target: { id: it[2].id } } });
-    else if (it[1] === "space.kind") {
-      const s = spaces().find((x) => x.id === it[2].id);
-      if (s && lib.spaces) lib.spaces.setRecord(s.id, { kind: it[2].kind, folder: s.folder, machine: s.machine });
-    } else if (it[1] === "subspace.add") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: it[2] });
+    } else if (it[1] === "space.edit") openOverlay({ mod: "subspace", kind: "dialog", width: 520, height: 250, props: { edit: it[2].id } });
+    else if (it[1] === "subspace.add") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: it[2] });
     else if (it[1] === "subspace.detach") {
       const { [it[2].id]: _gone, ...rest } = shared("subspaces") ?? {};
       setShared("subspaces", rest);

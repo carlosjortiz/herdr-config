@@ -10,9 +10,10 @@
 // A permanent space and a subspace get their kind here (lib.spaces): the chips under the list offer the
 // kinds that fit the folder, the suggested one picked; a workspace's root folder is that workspace, with
 // nothing to pick. A temporary space has no kind.
+// props { edit } edits that space instead: its name and its kind (a worktree's comes from its repo).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
@@ -70,15 +71,26 @@ export default class Subspace extends View {
     this.kind = props()?.space ?? null; // null: add a subspace
     this.roots = this.kind ? workspaceRoots() : [];
     const parent = this.parent();
-    const start = parent ? place(parent, panes()) : this.roots[0] ?? home();
+    // Editing: the space, its record's folder (else where it was made) and its kind as recorded.
+    const edited = spaces().find((s) => s.id === props()?.edit);
+    const rec = edited && lib.spaces.records()[edited.id];
+    this.edit = edited ? { id: edited.id, folder: rec?.folder ?? edited.folder, of: rec?.of ?? null } : null;
+    if (this.edit) {
+      this.nameInput = InputState.new({ value: edited.named ? edited.name : "", placeholder: edited.named ? "" : `${edited.name} (automatic)` });
+      this.nameFocused = false;
+      this.nameInput.on("focus", (_e, cx) => { this.nameFocused = true; cx.notify(); });
+      this.nameInput.on("blur", (_e, cx) => { this.nameFocused = false; cx.notify(); });
+    }
+    const start = this.edit ? this.edit.folder : parent ? place(parent, panes()) : this.roots[0] ?? home();
     this.browser = new lib.folders.FolderBrowser(cx, { start, allowed: (folder) => this.allowed(folder), onChange: () => { this.error = ""; } });
-    this.picked = undefined; // the kind chip clicked (null: none), else the suggested one
+    this.picked = rec && !rec.of ? lib.spaces.kindOf(edited.id) : undefined; // the kind chip clicked (null: none), else the suggested one
     this.configs = {}; // norm(folder) -> it holds a devspace config (true/false), "asking" meanwhile
     cx.timer.every(200, (cx) => this.askConfig(cx));
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.browser.focus();
-    cx.timer.after(100, () => this.browser.focus());
+    const field = this.edit ? this.nameInput : this.browser;
+    field.focus();
+    cx.timer.after(100, () => field.focus());
   }
 
   parent() {
@@ -86,15 +98,22 @@ export default class Subspace extends View {
   }
 
   // The kinds that fit the folder picked, and the one that goes: the chip clicked, else the first.
-  kinds(folder = this.browser.target()) {
-    if (this.kind === "temporary" || !folder) return { list: [], kind: undefined };
+  kinds(folder = this.kindFolder()) {
+    if (this.kind === "temporary" || this.edit?.of || !folder) return { list: [], kind: undefined };
     const list = lib.spaces.suggestKinds(folder, { config: this.configs[lib.folders.norm(folder)] === true });
+    // An edited space's kind stays offered even where it wouldn't be suggested.
+    if (this.edit && this.picked !== undefined && !list.includes(this.picked)) list.splice(list.length - 1, 0, this.picked);
     return { list, kind: list.includes(this.picked) ? this.picked : list[0] };
+  }
+
+  // The folder the kinds are for: the edited space's, else the one picked.
+  kindFolder() {
+    return this.edit ? this.edit.folder : this.browser.target();
   }
 
   // A devspace's config (the create-devspace skill seeds it) puts devspace first: read once per folder.
   askConfig(cx) {
-    const folder = this.kind !== "temporary" && this.browser.target();
+    const folder = this.kind !== "temporary" && this.kindFolder();
     const key = folder && lib.folders.norm(folder);
     if (!key || key in this.configs) return;
     this.configs[key] = "asking";
@@ -133,7 +152,20 @@ export default class Subspace extends View {
     this.close();
   }
 
+  // Saves the edited space: its name (empty: automatic again) and its kind.
+  save() {
+    const s = spaces().find((x) => x.id === this.edit.id);
+    if (!s) return this.fail("This space is gone.");
+    const name = this.nameInput.value().trim();
+    if (name !== (s.named ? s.name : "")) run("space.rename", { id: s.id, name });
+    const { kind } = this.kinds();
+    const rec = lib.spaces.records()[s.id];
+    if (kind !== undefined && (!rec || rec.kind !== kind)) this.record(s, kind, this.edit.folder);
+    this.close();
+  }
+
   choose(cx) {
+    if (this.edit) return this.save();
     if (this.kind) return this.create(cx);
     if (this.busy) return;
     const parent = this.parent();
@@ -173,7 +205,7 @@ export default class Subspace extends View {
 
   fail(message, cx) {
     this.error = message;
-    cx.notify();
+    cx?.notify();
   }
 
   close() {
@@ -182,8 +214,8 @@ export default class Subspace extends View {
 
   key(e, cx) {
     if (e.key === "escape") this.close();
-    else if (e.key === "enter" && e.modifiers?.control) this.choose(cx);
-    else if (!this.browser.key(e)) return;
+    else if (e.key === "enter" && (e.modifiers?.control || this.edit)) this.choose(cx);
+    else if (this.edit || !this.browser.key(e)) return;
     this.error = "";
     cx.stop_propagation();
     cx.notify();
@@ -191,27 +223,65 @@ export default class Subspace extends View {
 
   // The kind chips: one per kind that fits, the one that goes highlighted; a workspace root shows its
   // kind alone.
-  kindChips(t) {
+  kindChips(t, { bare = false } = {}) {
     const { list, kind } = this.kinds();
     if (!list.length) return div();
-    const folder = this.browser.target();
+    const folder = this.kindFolder();
     const chip = (k) => {
       const on = k === kind, icon = lib.spaces.kindIcon(k, folder);
       return h_flex().id(`kind-${k ?? "none"}`).h(24).px(8).gap(6).items_center().rounded(6).border_1()
         .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
         .when(on, (el) => el.bg(t.selected))
         .when(list.length > 1, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.picked = k; this.browser.focus(); cx.notify(); }))
+          .on_click((_e, cx) => { this.picked = k; (this.edit ? this.nameInput : this.browser).focus(); cx.notify(); }))
         .when(Boolean(icon), (el) => el.child(svg(icon).size(12)))
         .child(k ? `${k[0].toUpperCase()}${k.slice(1)}` : "None");
     };
     return h_flex().gap(6).items_center().flex_wrap().text_size(11.5)
-      .child(div().text_color(t.dim).child("Kind"))
+      .when(!bare, (el) => el.child(div().text_color(t.dim).child("Kind")))
       .children(list.map(chip));
+  }
+
+  // Edit space: name, kind, folder.
+  renderEdit(t) {
+    const s = spaces().find((x) => x.id === this.edit.id);
+    const parent = this.edit.of && spaces().find((x) => x.id === this.edit.of);
+    const label = (text) => div().w(56).flex_none().text_color(t.dim).text_size(12).child(text);
+    return v_flex()
+      .id("subspace")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .size_full()
+      .p(16)
+      .gap(12)
+      .bg(t.popover)
+      .text_size(13)
+      .child(h_flex().gap(8).items_center()
+        .child(svg("mods/workspace-chrome/square-pen.svg").size(14).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(`Edit ${s?.name ?? "space"}`)))
+      .child(h_flex().gap(8).items_center().child(label("Name"))
+        .child(div().flex_1().min_w(0).child(Input.new(this.nameInput).h(32).px(10).items_center().rounded(6).border(1)
+          .border_color(this.nameFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))))
+      .child(h_flex().gap(8).items_center().child(label("Folder"))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.edit.folder)))
+      .child(h_flex().gap(8).items_center().child(label("Kind"))
+        .child(this.edit.of
+          ? div().text_color(t.muted).text_size(12).child(`A worktree: takes the kind of ${parent?.name ?? "its repo's space"}.`)
+          : this.kindChips(t, { bare: true })))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
+      .child(div().flex_1())
+      .child(h_flex().gap(8).items_center().justify_end()
+        .child(div().flex_1().text_size(11).text_color(t.dim).child("↵ save · esc close"))
+        .child(h_flex().id("subspace-save").flex_none().h(30).px(14).items_center().rounded(6)
+          .border_1().border_color(t.solid).bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium()
+          .cursor_pointer().hover((st) => st.opacity(0.88))
+          .on_click(() => this.save())
+          .child("Save")));
   }
 
   render(cx) {
     if (this.waiting) return div();
+    if (this.edit) return this.renderEdit(theme());
     const t = theme();
     const b = this.browser;
     const parent = this.parent();

@@ -536,9 +536,9 @@ export default class Spaces extends View {
     setShared("workspaces", list);
   }
 
-  // Choose a space's kind (the mark on a space without one).
+  // Edit space: its name and kind (the mark on a space without a kind; the menu's Edit space…).
   editSpace(w) {
-    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 260, props: { tab: "space-type", target: { id: w.id } } });
+    openOverlay({ mod: "subspace", kind: "dialog", width: 520, height: 250, props: { edit: w.id } });
   }
 
   menu(w) {
