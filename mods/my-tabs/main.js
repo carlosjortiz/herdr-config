@@ -50,41 +50,6 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
-// The panel floated last, and when each floated panel closed (overlay id -> ms), which the panel
-// mods record in close(): a click beside the popup closes it before the button pressed sees the click.
-let floated = null;
-const floatClosed = globalThis[Symbol.for("herdr.floatPanel.closed.v1")] ??= new Map();
-
-// A side panel floated over the work area as a popup (a click beside it or Esc closes it), where the
-// panel would stand: its width, under the tab bar, down to the status bar. Window sizes are window px,
-// the layout's are script px. Before the window can be measured it opens at the pointer. The panel goes
-// in as a layout block: a popup of a bare mod takes its content's height, and Changes, whose cards share
-// the height they are given, collapses to nothing. No frame and no background: what lies behind
-// shows between those cards.
-function floatPanel(root, id) {
-  const size = (nodeId) => find(root, nodeId)?.size?.px ?? 0;
-  const pad = find(root, "work-body")?.padding ?? 0;
-  const width = size("panel") || 368, zoom = settings().zoom ?? 1;
-  let at = "pointer", height = 520;
-  try {
-    const view = globalThis.window.viewport_size();
-    at = { x: view.width - (width + pad) * zoom, y: (size("tabs") + pad) * zoom };
-    height = view.height / zoom - size("tabs") - size("status") - 2 * pad;
-  } catch {}
-  floatClosed.clear();
-  floated = { id, overlay: openOverlay({ layout: { id: "float", type: "block", content: { mod: find(root, id)?.content?.mod ?? id } }, kind: "popup", frame: "none", width, height, at }) };
-}
-
-// A press on the button of the panel floated: closes it when it was open until that press (still open, or
-// closed by the press itself), else floats it again.
-function toggleFloat(root, id, pressedAt) {
-  const closedAt = floatClosed.get(floated?.overlay);
-  if (floated?.id === id && !(closedAt < pressedAt - 50)) {
-    closeOverlay(floated.overlay);
-    floated = null;
-  } else floatPanel(root, id);
-}
-
 // The folder you look at, where the Changes panel looks: the focused pane's.
 function lookedAt() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -154,8 +119,6 @@ export default class Tabs extends View {
         // A shell tab that shows itself loading until the prompt appears (session-loader).
         else if (c === "new_tab") run("tab.new", { mod: "session-loader" });
         else if (c === "close_pane") closeFocusedPane();
-        // A side panel floated over the work area, as the anchor tab's buttons open it.
-        else if (c === "float_files" || c === "float_changes") floatPanel(layout(), c.slice(6));
         // The tab bar's buttons, from keys.json.
         else if (c === "toggle_files" || c === "toggle_changes") this.togglePanel(c.slice(7));
         else if (c === "git_graph") this.openGraph();
@@ -208,28 +171,24 @@ export default class Tabs extends View {
 
   // The side panel is remembered per space: switching shows that space's choice
   // (closed if it never had one), and opening or closing it records it.
-  syncPanel(space, panel, body, enabled, onAnchor) {
+  syncPanel(space, panel, body, enabled) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
     // What the panel may show changes with the space.
     const context = space.id + "|" + enabled.join(",");
     // The Spaces sidebar's ± asks for a space's Changes (shared "panel.request"). Once that space is
-    // active it becomes the space's choice and opens, in place of what the switch would restore; on the
-    // anchor tab it floats over the board, and the docked panel closes as usual. A request whose space
-    // never came goes stale.
+    // active it becomes the space's choice and opens, in place of what the switch would restore. A request
+    // whose space never came goes stale.
     const request = shared("panel.request");
     if (request?.space === space.id && request.at !== this.requestAt && Date.now() - request.at < 5000) {
       this.requestAt = request.at;
       this.panels[space.id] = request.panel;
       localStorage.setItem("panels", JSON.stringify(this.panels));
-      if (onAnchor) floatPanel(layout(), request.panel);
-      else {
-        this.context = context;
-        this.pending = { want: request.panel, until: Date.now() + 1000 };
-        run("layout.select", { stack: "panel-body", child: request.panel });
-        run("layout.show", { id: "panel" });
-        return;
-      }
+      this.context = context;
+      this.pending = { want: request.panel, until: Date.now() + 1000 };
+      run("layout.select", { stack: "panel-body", child: request.panel });
+      run("layout.show", { id: "panel" });
+      return;
     }
     if (context !== this.context) {
       const first = this.context === undefined;
@@ -249,7 +208,7 @@ export default class Tabs extends View {
       if (this.pending.want !== now && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    // Closed because this tab can't show the space's choice (any panel on the anchor tab): keep
+    // Closed because this tab can't show the space's choice (Changes outside a git repository): keep
     // the choice.
     const stored = this.panels[space.id] ?? null;
     if (now === null && stored && !enabled.includes(stored)) return;
@@ -258,13 +217,12 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  // A side panel's button and its key: shows that panel, or hides it when it is the one shown. On the
-  // anchor tab the panel floats over the board instead. `bar` is what the last render drew.
-  togglePanel(id, pressedAt = Date.now()) {
+  // A side panel's button and its key: shows that panel, or hides it when it is the one shown.
+  // `bar` is what the last render drew.
+  togglePanel(id) {
     const b = this.bar;
     if (!b?.offered.includes(id)) return;
-    if (b.onAnchor) toggleFloat(b.root, id, pressedAt);
-    else if (b.panel && !b.panel.hidden && b.body?.active === id) run("layout.hide", { id: "panel" });
+    if (b.panel && !b.panel.hidden && b.body?.active === id) run("layout.hide", { id: "panel" });
     else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
   }
 
@@ -335,11 +293,9 @@ export default class Tabs extends View {
     const place = lookedAt(), top = topOf(place, cx);
     const offered = (shared("workspace.panels") ?? ["files", "changes"])
       .filter((id) => id !== "changes" || top !== null);
-    // The anchor tab keeps the whole width for its board: the side panel closes there (the space keeps
-    // its choice for the other tabs) and its buttons float the panel over the board instead.
     const onAnchor = anchored.has(selected);
-    this.syncPanel(space, panel, body, onAnchor ? [] : offered, onAnchor);
-    this.bar = { root, panel, body, onAnchor, offered, top, on: place.on };
+    this.syncPanel(space, panel, body, offered);
+    this.bar = { panel, body, offered, top, on: place.on };
     // After its label, the Changes button shows ± (a green + over a red −) when the repository you look
     // at has uncommitted changes (my-changes shares its totals).
     const totals = shared("changes.totals");
@@ -358,11 +314,11 @@ export default class Tabs extends View {
     const chip = (action) => lib.remote.syncChip({ action, sync: totals, run: this.syncing[totals.root], size: 13, hover: t.hover, t,
       onAction: (action, cx) => this.remote(action, totals, cx) }).h(26).px(6).rounded(6).text_size(12);
     const panelButton = (id, label, icon, status = []) => {
-      const on = !onAnchor && panel && !panel.hidden && body?.active === id;
+      const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
         .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", (e, cx) => { this.pressedAt = Date.now(); stop(e, cx); })
-        .on_click(() => this.togglePanel(id, this.pressedAt)).child(svg(icon).size(14).flex_none())
+        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click(() => this.togglePanel(id)).child(svg(icon).size(14).flex_none())
         .child(label)
         .when(status.length > 0, el => el.child(h_flex().gap(1).items_center().children(status)));
     };

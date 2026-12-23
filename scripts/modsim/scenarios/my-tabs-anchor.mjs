@@ -1,6 +1,6 @@
-// my-tabs: the anchor tab keeps its whole width. With Files open on a shell tab, picking the anchor tab
-// closes the side panel but keeps Files as the space's choice; its Files button floats the panel as a
-// popup instead of opening it; back on the shell tab, Files opens again.
+// my-tabs: the anchor tab shows the side panel as any tab does. With Files open on a shell tab, picking
+// the anchor tab keeps it open; its Files button closes the panel, and the space remembers that back on
+// the shell tab.
 import { pane, program, space, tab } from "./lib.mjs";
 
 const FOLDER = "D:/repo";
