@@ -25,7 +25,8 @@ const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 // The agents list new-menu caches per machine ("" = this computer); reused so every
 // anchor doesn't ask each machine's shell again.
 const KNOWN = "new-menu.agents";
-// board lists Claude Code sessions only, and they resume with it.
+// board lists the sessions of Claude Code, Codex, Copilot and pi, each with its agent (a program key) and
+// the arguments that resume it; an older board gave Claude's only, with neither.
 const SESSION_AGENT = "claude";
 const KANBAN_EVERY = 4000;
 // Every live anchor's kanban comes from one `board agents` run for all their places, at most every
@@ -343,13 +344,14 @@ export default class Anchor extends View {
       .sort((a, b) => b[0] - a[0] || b[1].mtimeMs - a[1].mtimeMs).map(([, x]) => x);
   }
 
-  // A closed session resumes in a new tab of this space, through session-loader.
+  // A closed session resumes in a new tab of this space, through session-loader, with its own agent.
   resume(x) {
     const s = this.space();
     if (!s) return;
     const name = (x.name ?? "session").slice(0, 40);
     this.searching = false;
-    run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: SESSION_AGENT, args: ["--resume", x.id], folder: place(s), name } });
+    const args = x.resume ?? ["--resume", x.id];
+    run("tab.new", { name, space: s.id, mod: "session-loader", props: { agent: x.agent ?? SESSION_AGENT, args, folder: place(s), name } });
   }
 
   // Open or close the session search; closed, the anchor's handle takes the keys back.
@@ -368,10 +370,11 @@ export default class Anchor extends View {
     const rows = loaded ? this.shown() : [];
     const empty = s.machine ? "Sessions list on this computer only."
       : !loaded ? "Loading sessions…" : this.closed.length ? "No session matches." : "No closed sessions here yet.";
-    const kind = (shared(KNOWN)?.[""] ?? []).find((a) => a.key === SESSION_AGENT);
+    const known = shared(KNOWN)?.[""] ?? [];
+    const kind = (key) => known.find((a) => a.key === key && a.icon) ?? { icon: `icons/${key}.svg` };
     const row = (x) => h_flex().id(`anchor-session-${x.id}`).h(30).flex_none().px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => this.resume(x))
-      .child(agentIcon(kind ?? { icon: `icons/${SESSION_AGENT}.svg` }, t.muted))
+      .child(div().id(`anchor-session-agent-${x.id}`).flex_none().tooltip(x.agent ?? SESSION_AGENT).child(agentIcon(kind(x.agent ?? SESSION_AGENT), t.muted)))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(x.name ?? x.id))
       .when(x.total > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${x.done}/${x.total}`)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(age(now - x.mtimeMs)));
