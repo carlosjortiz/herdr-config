@@ -119,6 +119,8 @@ function activeWorkspace(list = workspaceList()) {
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+// A repo whose watch failed is watched again after this long.
+const WATCH_RETRY = 30000;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -173,7 +175,8 @@ export default class Spaces extends View {
     this.busy = {}; // pane -> an agent working or a program in front of its shell
     this.ready = {}; // machine -> its layout was readable at the last look
     this.at = {}; // space -> its where() at the last look
-    this.watching = new Set(); // local repos' git folders
+    this.watching = new Map(); // local repos' git folders -> the pending watch
+    this.watchFailed = {}; // repo -> when its watch last failed: tried again after WATCH_RETRY
     // Spaces made while this runs wait (at most a moment) for their git, so a
     // worktree appears under its repo instead of jumping there.
     this.shown = new Set(spaces().map((s) => s.id));
@@ -198,6 +201,7 @@ export default class Spaces extends View {
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
+    this.syncWatches(cx);
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
   }
 
@@ -359,8 +363,6 @@ export default class Spaces extends View {
         this.pending.clear();
         await Promise.all(keys.map((key) => this.check(key, cx)));
       }
-      const used = new Set(Object.values(this.git).filter(Boolean).map((g) => JSON.parse(g.repo)).filter(([on]) => !on).map(([, repo]) => repo));
-      for (const repo of this.watching) if (!used.has(repo)) this.watching.delete(repo);
       this.refreshing = false;
       this.askPrs(cx);
       cx.notify();
@@ -434,17 +436,40 @@ export default class Spaces extends View {
     }
   }
 
+  // Watches the local repos the spaces show now and lets go of the others: a held watch keeps its
+  // folder from being renamed or moved (Windows), long after the last space there closed.
+  syncWatches(cx) {
+    const used = new Set(Object.values(this.at).map((k) => this.git[k]).filter(Boolean).map((g) => JSON.parse(g.repo))
+      .filter(([on]) => !on).map(([, repo]) => repo));
+    for (const repo of [...this.watching.keys()]) if (!used.has(repo)) this.unwatch(repo);
+    for (const repo of used) if (Date.now() - (this.watchFailed[repo] ?? 0) > WATCH_RETRY) this.watch(repo, cx);
+  }
+
+  unwatch(repo) {
+    const pending = this.watching.get(repo);
+    this.watching.delete(repo);
+    pending?.cancel();
+  }
+
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
-    this.watching.add(repo);
+    this.watching.set(repo, null);
     cx.spawn(async (cx) => {
+      let pending = null;
       try {
         while (this.watching.has(repo)) {
-          const changed = await watchFolder(repo);
+          pending = watchFolder(repo);
+          this.watching.set(repo, pending);
+          const changed = await pending;
+          // Let go of (unwatch): its cancel resolves with [].
+          if (this.watching.get(repo) !== pending) break;
           const mine = JSON.stringify([null, repo]);
-          if (this.watching.has(repo) && movesShown(repo, changed)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
+          if (movesShown(repo, changed)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx);
         }
-      } catch { this.watching.delete(repo); }
+      } catch {
+        if (this.watching.get(repo) === pending) this.watching.delete(repo);
+        this.watchFailed[repo] = Date.now();
+      }
     });
   }
 

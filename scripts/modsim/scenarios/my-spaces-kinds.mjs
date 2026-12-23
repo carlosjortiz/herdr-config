@@ -1,7 +1,7 @@
 // my-spaces: space kinds (lib.spaces, shared "space.kinds"). A repo's space with a recorded kind shows its
 // icon; its worktree's space gets a record pointing at it ({ of }) and the same kind; a plain folder with no
 // record shows the mark that asks for a kind, and a temporary one doesn't. When the repo's space reopens
-// with a new id, the worktree's record follows it.
+// with a new id, the worktree's record follows it. Its .git watch goes when its last space closes.
 import { ok, pane, program, space, tab } from "./lib.mjs";
 
 const MAIN = "D:/repo", TREE = "D:/repo/.worktrees/feat", GIT = "D:/repo/.git", PLAIN = "D:/notes", TEMP = "D:/scratch";
@@ -63,5 +63,19 @@ export default {
     sim.snapshot("repo reopened");
     check(kinds().sp2?.of === "sp5", "the worktree's record follows its repo's new space");
     check(tree().includes("kind-ask-sp5"), "the reopened repo, with no record yet, asks for its kind");
+    // Its .git is watched once while a space shows it, and let go of when none does: a held watch keeps
+    // the folder from being renamed.
+    const held = () => sim.watches.filter((w) => w.dir === GIT && !w.done).length;
+    check(held() === 1, `one watch on the repo while it is open (${held()})`);
+    sim.state.spaces = sim.state.spaces.filter((s) => s.id !== "sp5" && s.id !== "sp2");
+    sim.state.panes = sim.state.panes.filter((p) => p.pane !== "p5" && p.pane !== "p2");
+    sim.dirty = true;
+    await sim.advance(1000);
+    check(held() === 0, `no watch on the repo once its spaces closed (${held()})`);
+    sim.state.spaces = [...sim.state.spaces, space("sp6", 5, MAIN, [tab("tb6", 1)], { name: "repo" })];
+    sim.state.panes = [...sim.state.panes, pane("p6", "tb6", { terminal: "t6", cwd: MAIN, prog: shell })];
+    sim.dirty = true;
+    await sim.advance(1000);
+    check(held() === 1, `watched again when a space shows it again (${held()})`);
   },
 };
