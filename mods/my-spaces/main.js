@@ -9,7 +9,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile } from "herdr";
+import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -79,25 +79,8 @@ const worktrees = (out) => out.replace(/\r/g, "").split(/\n\n+/).slice(1).map((b
   .filter((lines) => !lines.some((l) => l === "bare" || l.startsWith("prunable")))
   .map((lines) => ({ path: lines.find((l) => l.startsWith("worktree "))?.slice(9), branch: lines.find((l) => l.startsWith("branch "))?.slice(7).replace(/^refs\/heads\//, "") ?? null }))
   .filter((w) => w.path);
-// Space types. Each one's icon replaces a top-level space's avatar letter and a
-// subspace's layers icon; the agents list (my-agents) shows it too, read from
-// shared "space.types" ({ id: type }), which this sidebar publishes. A type set
-// from the menu (shared "space.kinds", "none" for no type) beats the guess.
-export const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
-export const typeIcon = (type) => `mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`;
-const TEST = /(^|[-_.])(qa|tests?|e2e)([-_.]|$)/i;
-const DOCS = /(^|[-_.])docs?([-_.]|$)/i;
-
-// The guessed type: a devspace by its config file (seeded by the create-devspace
-// skill) or a "-devspace" name; test or docs by name; any other subspace in git
-// is code. `folder` may use either separator: Windows terminals report backslashes.
-function guessType(folder, g, isSubspace) {
-  const names = [g?.name, (folder ?? "").split(/[\\/]/).filter(Boolean).pop()].filter(Boolean);
-  if (g?.devspace || names.some((n) => n.toLowerCase().endsWith("-devspace"))) return "devspace";
-  if (names.some((n) => TEST.test(n))) return "test";
-  if (names.some((n) => DOCS.test(n))) return "docs";
-  return isSubspace && g ? "code" : null;
-}
+// A space's kind (lib.spaces, kept in shared "space.kinds"): its icon replaces a top-level space's
+// avatar letter and a subspace's layers icon.
 
 // Workspaces filter this list (the agents list stays global). Shared state:
 // "workspaces" [{ id, name, icon, roots }], "workspace.active" (id),
@@ -438,9 +421,7 @@ export default class Spaces extends View {
       const dirty = status.code === 0 ? status.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)) : [];
       // A detached HEAD has nothing to pull or push.
       const { upstream, ahead, behind, conflict, isMain } = branch ? await lib.remote.branchSync(top, on, branch, dirty) : { upstream: false, ahead: 0, behind: 0, conflict: false, isMain: false };
-      // A devspace is marked by the config the create-devspace skill seeds at its top.
-      const devspace = (await readTextFile(`${top}/.wade/devspace.config.json`, { on }).catch(() => null)) !== null;
-      const info = { name, devspace, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, isMain, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch ?? "(detached)", files: dirty.length, upstream, ahead, behind, conflict, isMain, repo: JSON.stringify([on, repo]), top, linked: repo !== `${top}/.git` };
       this.git[key] = info;
       // A failed pull or push shows until the place is looked at again.
       if (this.syncing[key]?.error) delete this.syncing[key];
@@ -577,15 +558,8 @@ export default class Spaces extends View {
       if (!kids.has(parent)) kids.set(parent, []);
       kids.get(parent).push(r);
     }
-    const chosen = shared("space.kinds") ?? {};
-    const types = {};
-    for (const r of list) {
-      const pick = chosen[r.w.id];
-      r.type = pick === "none" ? null : TYPE_ICONS[pick] ? pick : guessType(place(r.w, ps), r.g, r.via === "subspace");
-      if (r.type) types[r.w.id] = r.type;
-    }
-    const published = JSON.stringify(types);
-    if (published !== JSON.stringify(shared("space.types") ?? {})) setShared("space.types", types);
+    const kinds = lib.spaces.records();
+    for (const r of list) r.icon = lib.spaces.kindIcon(lib.spaces.kindOf(r.w.id, kinds), r.w.folder);
     const out = [];
     const seen = new Set();
     const wsList = workspaceList();
@@ -800,7 +774,7 @@ export default class Spaces extends View {
         .when(Boolean(checks), (e) => e.child(checks))));
   }
 
-  row({ w, i, key, g, tree, depth, kind, type }, t) {
+  row({ w, i, key, g, tree, depth, kind, icon }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -856,9 +830,9 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : type ? typeIcon(type) : "mods/workspace-chrome/layers.svg").size(13).text_color(kind === "worktree" ? treeColor(settled(w.status, (a) => a.space === w.id), t) : t.dim)))
+          .when(Boolean(tree), el => el.pl(22 * depth).child(svg(kind === "worktree" ? "mods/workspace-chrome/branch.svg" : icon ?? "mods/workspace-chrome/layers.svg").size(13).text_color(kind === "worktree" ? treeColor(settled(w.status, (a) => a.space === w.id), t) : t.dim)))
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff")
-            .child(type ? svg(typeIcon(type)).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
+            .child(icon ? svg(icon).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
           .child(div().truncate().text_color(kind === "worktree" ? t.dim : t.foreground).when(!where, (el) => el.flex_1().min_w(0)).when(Boolean(where), (el) => el.flex_shrink(0).max_w(150 - 26 * chips)).child(name))
           // Made as "Temporary space" (my-menu): no anchor tab, closes with its last tab.

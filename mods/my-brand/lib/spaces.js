@@ -4,7 +4,7 @@
 // it opens; the rest works on what that read.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, shared } from "herdr";
+import { spaces, shared, setShared } from "herdr";
 
 export const norm = (p) => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 export const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(root) + "/");
@@ -14,7 +14,60 @@ export const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(n
 // workspaceBadge() and row() there.
 const WS_COLORS = { ansi4: "#5b8def", ansi6: "#22a99a", ansi2: "#3fae6a", ansi3: "#e3814f", ansi1: "#d9649a", ansi5: "#8b7cf6", neutral: null };
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+
+// A space's kind: chosen once and kept in shared "space.kinds", the one place it lives (a script outside
+// Herdr reads it from shared.json too). One record per space, `at` set on every write:
+//   { kind: "workspace" | "devspace" | "code" | "test" | "docs" | null, folder, machine?, at }
+//   { of: "<its repo's space id>", folder, machine?, at }   a worktree's: it takes that space's kind
+// kind null: decided, no kind. No record: never decided. `machine` only when it isn't this computer.
+export const KINDS_KEY = "space.kinds";
+export const KINDS = ["workspace", "devspace", "code", "test", "docs"];
+const KIND_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+
+export const records = () => shared(KINDS_KEY) ?? {};
+
+// The kind of space `id`, following a worktree's `of` to its repo's space. Old entries were plain
+// strings ("none" or a kind).
+// TODO(space-kinds migration): the last "space.types" the sidebar published stands in for spaces
+// without a record until the import writes them all and drops it.
+export function kindOf(id, all = records()) {
+  const seen = new Set();
+  for (let at = id; at && !seen.has(at); ) {
+    seen.add(at);
+    const rec = all[at];
+    if (typeof rec === "string") return KINDS.includes(rec) ? rec : null;
+    if (rec?.of) { at = rec.of; continue; }
+    if (rec && "kind" in rec) return KINDS.includes(rec.kind) ? rec.kind : null;
+    const old = (shared("space.types") ?? {})[at];
+    return KINDS.includes(old) ? old : null;
+  }
+  return null;
+}
+
+// A space has a record (kind null included), or is a worktree pointing at one.
+export const decided = (id, all = records()) => Boolean(all[id]);
+
+// Writes space `id`'s record: { kind } or { of }, with its folder and machine.
+export function setRecord(id, { kind, of, folder, machine }) {
+  const rec = of ? { of, folder } : { kind: KINDS.includes(kind) ? kind : null, folder };
+  if (machine) rec.machine = machine;
+  rec.at = Date.now();
+  setShared(KINDS_KEY, { ...records(), [id]: rec });
+}
+
+// The icon a kind draws: a workspace space takes its own workspace's icon (the one whose root is its
+// folder, else the one holding it); the others their own. Null: no kind, or a workspace icon that isn't
+// a drawing (a letter or an emoji).
+export function kindIcon(kind, folder) {
+  if (kind === "workspace") {
+    const list = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
+    const w = list.find((x) => (x.roots ?? []).some((r) => norm(r) === norm(folder))) ?? rootedIn(folder, list);
+    return /^[a-z0-9-]+$/.test(w?.icon ?? "") ? `mods/workspace/icons/${w.icon}.svg` : "mods/workspace/icons/folder.svg";
+  }
+  return KIND_ICONS[kind] ? `mods/my-spaces/icons/${KIND_ICONS[kind]}.svg` : null;
+}
+// Space `s`'s icon ({ id, folder }), or null.
+export const spaceIcon = (s) => kindIcon(kindOf(s.id), s.folder);
 
 export function workspaceBadge(w, size, t) {
   const tint = WS_COLORS[w.color] ?? null;
@@ -28,16 +81,15 @@ export function workspaceBadge(w, size, t) {
 function spaceAvatar(s, size, t) {
   const color = (shared("space.colors") ?? {})[s.id] ?? "ansi6";
   const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-  const type = (shared("space.types") ?? {})[s.id];
+  const icon = spaceIcon(s);
   return h_flex().size(size).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(size * 0.58).font_bold().text_color("#ffffff")
-    .child(TYPE_ICONS[type] ? svg(`mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
+    .child(icon ? svg(icon).size(size * 0.66).text_color("#ffffff") : [...s.name][0]?.toUpperCase() ?? "?");
 }
 
-// A space as its sidebar row draws it: a subspace (depth > 0) by its type's icon alone.
+// A space as its sidebar row draws it: a subspace (depth > 0) by its kind's icon alone.
 export function spaceMark(s, depth, t) {
   if (!depth) return spaceAvatar(s, 18, t);
-  const type = TYPE_ICONS[(shared("space.types") ?? {})[s.id]];
-  return svg(type ? `mods/my-spaces/icons/${type}.svg` : "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
+  return svg(spaceIcon(s) ?? "mods/workspace-chrome/layers.svg").size(13).flex_none().text_color(t.dim);
 }
 
 // A pick of the New task dialog as its row of chips draws it (create-task), and the same in a task's card

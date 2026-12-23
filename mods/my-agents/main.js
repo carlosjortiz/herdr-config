@@ -78,13 +78,12 @@ function screenState(text) {
   return ASKS.test(last) ? "blocked" : "working";
 }
 
-// A space's type icon, published by the my-spaces sidebar in shared "space.types";
-// a subspace without a type still gets the layers icon, so two spaces with the same
-// name tell apart. Kept in step with TYPE_ICONS in my-spaces.
-const TYPE_ICONS = { devspace: "brain", code: "code", test: "flask", docs: "book" };
+// A space's kind icon (lib.spaces, from shared "space.kinds"); a subspace without a kind still gets the
+// layers icon, so two spaces with the same name tell apart. Before my-brand has loaded lib: none.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 function spaceIcon(id) {
-  const type = (shared("space.types") ?? {})[id];
-  if (TYPE_ICONS[type]) return `mods/my-spaces/icons/${TYPE_ICONS[type]}.svg`;
+  const icon = lib.spaces?.spaceIcon({ id, folder: spaces().find((s) => s.id === id)?.folder });
+  if (icon) return icon;
   return (shared("subspaces") ?? {})[id] ? "mods/workspace-chrome/layers.svg" : null;
 }
 // After a restart, how long a later mark or a done waits for its terminal, and how long that one

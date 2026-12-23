@@ -35,7 +35,7 @@ export default {
     shared: {
       subspaces: { spR: "spC" },
       "space.colors": { spH: "ansi4", spC: "ansi3" },
-      "space.types": { spC: "devspace" },
+      "space.kinds": { spC: { kind: "devspace", folder: "D:\\businet\\caos-devspace", at: 1 } },
       // herdr-config joins personal by its root folder alone: the sidebar stores only menu picks.
       "space.workspace": { spC: { ws: "w2", manual: true } },
       workspaces: [

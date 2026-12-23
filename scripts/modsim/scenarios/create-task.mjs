@@ -54,7 +54,7 @@ export default {
       ],
       "new-menu.agents": { "": AGENTS },
       subspaces: { spW: "spS", spX: "spS", spDR: "spD" },
-      "space.types": { spD: "devspace", spDR: "code" },
+      "space.kinds": { spD: { kind: "devspace", folder: DEVSPACE, at: 1 }, spDR: { kind: "code", folder: `${DEVSPACE}\\repos\\space-dev`, at: 1 } },
       "space.workspace": { spB: { ws: "w3", manual: true } },
     },
   },
