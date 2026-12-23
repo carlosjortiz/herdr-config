@@ -154,6 +154,8 @@ class Sim {
     if (!n) return null;
     if (n.id === id) return n;
     for (const c of n.children) { const hit = this.findById(id, c); if (hit) return hit; }
+    // Elements passed as props, such as a Popover's trigger and content.
+    for (const [, args] of n.props) for (const a of args) if (a?.__node) { const hit = this.findById(id, a); if (hit) return hit; }
     return null;
   }
 
