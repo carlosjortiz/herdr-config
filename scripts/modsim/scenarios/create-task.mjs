@@ -44,6 +44,7 @@ export default {
       space("spC", 5, CAOS, [tab("t5", 1)], { name: "caos-devspace" }),
       space("spDR", 6, `${DEVSPACE}\\repos\\space-dev`, [tab("t6", 1)], { name: "space-dev-repo" }),
       space("spT", 8, "E:\\trees\\feat-3-x", [tab("t8", 1)], { name: "feat-3-x" }),
+      space("spU", 9, "E:\\trees\\feat-4-x", [tab("t9", 1)], { name: "feat-4-x" }),
       space("spB", 7, "D:\\bitallink\\logo", [tab("t7", 1)], { name: "logo" }),
     ],
     panes: [], agents: [], focused: { space: "spS", tab: "t2", pane: null },
@@ -55,7 +56,7 @@ export default {
       ],
       "new-menu.agents": { "": AGENTS },
       subspaces: { spW: "spS", spX: "spS", spDR: "spD" },
-      "space.kinds": { spT: { of: "spS", folder: "E:\\trees\\feat-3-x", at: 1 }, spD: { kind: "devspace", folder: DEVSPACE, at: 1 }, spDR: { kind: "code", folder: `${DEVSPACE}\\repos\\space-dev`, at: 1 } },
+      "space.kinds": { spU: { of: "spD", folder: "E:\\trees\\feat-4-x", at: 1 }, spT: { of: "spS", folder: "E:\\trees\\feat-3-x", at: 1 }, spD: { kind: "devspace", folder: DEVSPACE, at: 1 }, spDR: { kind: "code", folder: `${DEVSPACE}\\repos\\space-dev`, at: 1 } },
       "space.workspace": { spB: { ws: "w3", manual: true } },
     },
   },
@@ -143,6 +144,8 @@ export default {
     check(arg("--folder") === SANDBOX && runs().at(-1).space.id === "spS", "and the task goes there");
     await mount({ space: "spT", overlay: "ov2t" });
     check(own() === "spS" && sim.view.ws?.id === "w1", `a worktree outside its repo's folder too (${own()})`);
+    await mount({ space: "spU", overlay: "ov2u" });
+    check(own() === "spD" && sim.view.step === "issue" && text().includes("lock.svg"), `a worktree of a space with subspaces: that space, with none to choose (${own()}, ${sim.view.step})`);
 
     // 3. Alt+A (keys.json binds it for this mod): the agent search lists installed agents only; picking Pi runs with Pi's argv.
     await mount({ space: "spS", overlay: "ov3" });

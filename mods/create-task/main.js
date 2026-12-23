@@ -168,7 +168,9 @@ export default class CreateTask extends View {
     if (p.global || !ws) return this.go("workspace", cx);
     this.ws = ws;
     if (!palette) this.locked.add("workspace");
-    if (root || (!palette && inTree && childrenOf(inTree, all).length)) {
+    // From a worktree there is nothing to choose: its repo's space, whatever spaces that one holds.
+    const fromWorktree = Boolean(own) && own.id !== at.id;
+    if (!fromWorktree && (root || (!palette && inTree && childrenOf(inTree, all).length))) {
       // Here or a space under it; the workspace's own space offers the whole workspace.
       if (!root) this.top = inTree;
       this.go("space", cx);
