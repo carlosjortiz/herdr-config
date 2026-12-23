@@ -1,6 +1,7 @@
-// One-off: writes data/my-spaces/kinds-import.json, the kind of every space open now, for
-// `herdr-app do my-spaces.import_kinds` (lib.spaces.importKinds). Worktree spaces point at their repo's
-// space ({ of }). Prints what it decided and the spaces it left out.
+// One-off, kept as the record of the migration to space kinds: writes data/my-spaces/kinds-import.json,
+// the kind of every space open then. Worktree spaces point at their repo's space ({ of }). Prints what it
+// decided and the spaces it left out. Its loader (my-spaces.import_kinds, lib.spaces.importKinds) ran once
+// and was removed; see git history to load such a file again.
 //   node scripts/space-kinds-import.mjs [--dry]
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

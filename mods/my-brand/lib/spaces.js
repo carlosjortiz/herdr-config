@@ -56,23 +56,6 @@ export function setRecords(byId) {
   setShared(KINDS_KEY, all);
 }
 
-// One-off load of many records at once (scripts/space-kinds-import.mjs writes the file):
-// { records: { id: { kind } | { of }, folder, machine? }, subspaces: { child: parent }, roots: { ws: [folder] },
-//   drop: [shared key] }. Records and subspaces merge over what is there; roots replace a workspace's.
-export function importKinds({ records: add = {}, subspaces = {}, roots = {}, drop = [] }) {
-  const at = Date.now(), all = { ...records() };
-  for (const [id, rec] of Object.entries(add)) {
-    const r = rec.of ? { of: rec.of, folder: rec.folder } : { kind: KINDS.includes(rec.kind) ? rec.kind : null, folder: rec.folder };
-    if (rec.machine) r.machine = rec.machine;
-    all[id] = { ...r, at };
-  }
-  setShared(KINDS_KEY, all);
-  if (Object.keys(subspaces).length) setShared("subspaces", { ...(shared("subspaces") ?? {}), ...subspaces });
-  const list = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
-  if (Object.keys(roots).length) setShared("workspaces", list.map((w) => (roots[w.id] ? { ...w, roots: roots[w.id] } : w)));
-  for (const key of drop) setShared(key, null);
-}
-
 // The kinds a new space at `folder` may take, the suggested one first, then null (no kind). A workspace's
 // root folder is that workspace: ["workspace"] alone, nothing to ask. Inside a devspace (a recorded one's
 // folder holds it): code, test or docs. Directly below a workspace's root: devspace first. The old guess

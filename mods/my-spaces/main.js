@@ -9,7 +9,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, nextCommand, readTextFile, appHome, checking } from "herdr";
+import { spaces, machines, panes, agents, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -162,16 +162,6 @@ export default class Spaces extends View {
   }
 
   setup(_props, cx) {
-    // `herdr-app do my-spaces.import_kinds` loads data/my-spaces/kinds-import.json (lib.spaces.importKinds).
-    if (!checking()) cx.spawn(async (cx) => {
-      for (;;) {
-        const c = await nextCommand();
-        if (c !== "import_kinds") continue;
-        const text = await readTextFile(`${appHome()}/data/my-spaces/kinds-import.json`).catch(() => null);
-        if (text) lib.spaces.importKinds(JSON.parse(text));
-        cx.notify();
-      }
-    });
     this.scroll = ScrollHandle.new();
     this.revealed = null; // the active space last scrolled into view
     this.git = {}; // where() -> { name, branch, files, upstream, ahead, behind, conflict, isMain, repo, top, linked }, null: not a repo
