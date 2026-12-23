@@ -44,11 +44,16 @@ export function kindOf(id, all = records()) {
 export const decided = (id, all = records()) => Boolean(all[id]);
 
 // Writes space `id`'s record: { kind } or { of }, with its folder and machine.
-export function setRecord(id, { kind, of, folder, machine }) {
-  const rec = of ? { of, folder } : { kind: KINDS.includes(kind) ? kind : null, folder };
-  if (machine) rec.machine = machine;
-  rec.at = Date.now();
-  setShared(KINDS_KEY, { ...records(), [id]: rec });
+export const setRecord = (id, fields) => setRecords({ [id]: fields });
+// Several at once, in one write.
+export function setRecords(byId) {
+  const at = Date.now(), all = { ...records() };
+  for (const [id, { kind, of, folder, machine }] of Object.entries(byId)) {
+    const rec = of ? { of, folder } : { kind: KINDS.includes(kind) ? kind : null, folder };
+    if (machine) rec.machine = machine;
+    all[id] = { ...rec, at };
+  }
+  setShared(KINDS_KEY, all);
 }
 
 // One-off load of many records at once (scripts/space-kinds-import.mjs writes the file):

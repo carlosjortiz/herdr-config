@@ -536,6 +536,11 @@ export default class Spaces extends View {
     setShared("workspaces", list);
   }
 
+  // Choose a space's kind (the mark on a space without one).
+  editSpace(w) {
+    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 260, props: { tab: "space-type", target: { id: w.id } } });
+  }
+
   menu(w) {
     // A popup is as tall as its items; height is only the most.
     openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 300, props: { tab: "space", target: { id: w.id } } });
@@ -568,8 +573,16 @@ export default class Spaces extends View {
       if (!kids.has(parent)) kids.set(parent, []);
       kids.get(parent).push(r);
     }
-    const kinds = lib.spaces.records();
-    for (const r of list) r.icon = lib.spaces.kindIcon(lib.spaces.kindOf(r.w.id, kinds), r.w.folder);
+    // A worktree's record points at its repo's space (a new id there after it reopens). A space with
+    // no record that isn't a worktree or temporary shows a mark that asks for its kind, once its git
+    // is known (a worktree isn't known as one before).
+    const kinds = lib.spaces.records(), temporary = shared("space.temporary") ?? {}, point = {};
+    for (const r of list) {
+      if (r.via === "worktree" && kinds[r.w.id]?.of !== r.parent.w.id) point[r.w.id] = { of: r.parent.w.id, folder: r.w.folder, machine: r.w.machine };
+      r.icon = lib.spaces.kindIcon(lib.spaces.kindOf(r.w.id, kinds), r.w.folder);
+      r.undecided = !kinds[r.w.id] && r.key in this.git && !r.g?.linked && !temporary[r.w.id];
+    }
+    if (Object.keys(point).length) lib.spaces.setRecords(point);
     const out = [];
     const seen = new Set();
     const wsList = workspaceList();
@@ -784,7 +797,7 @@ export default class Spaces extends View {
         .when(Boolean(checks), (e) => e.child(checks))));
   }
 
-  row({ w, i, key, g, tree, depth, kind, icon }, t) {
+  row({ w, i, key, g, tree, depth, kind, icon, undecided }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -845,6 +858,11 @@ export default class Spaces extends View {
             .child(icon ? svg(icon).size(12).text_color("#ffffff") : [...w.name][0]?.toUpperCase() ?? "?")))
           // A worktree reads the same open or not: gray, like one with no space.
           .child(div().truncate().text_color(kind === "worktree" ? t.dim : t.foreground).when(!where, (el) => el.flex_1().min_w(0)).when(Boolean(where), (el) => el.flex_shrink(0).max_w(150 - 26 * chips)).child(name))
+          // No kind recorded yet: a click asks for it, without selecting the space.
+          .when(Boolean(undecided), el => el.child(div().id(`kind-ask-${w.id}`).flex_none().cursor_pointer().text_color(t.dim)
+            .hover((s) => s.text_color(t.foreground)).tooltip("No kind yet: click to choose one")
+            .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.editSpace(w); })
+            .child(svg("mods/my-spaces/icons/circle-help.svg").size(11))))
           // Made as "Temporary space" (my-menu): no anchor tab, closes with its last tab.
           .when(Boolean((shared("space.temporary") ?? {})[w.id]), el => el.child(svg("mods/workspace-chrome/clock.svg").size(11).flex_none().text_color(t.dim).tooltip("Temporary: closes with its last tab")))
           .when(Boolean(g), (el) => el.child(this.gitTail(g, where, key, w, t))),
