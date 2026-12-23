@@ -28,8 +28,6 @@ export const records = () => shared(KINDS_KEY) ?? {};
 
 // The kind of space `id`, following a worktree's `of` to its repo's space. Old entries were plain
 // strings ("none" or a kind).
-// TODO(space-kinds migration): the last "space.types" the sidebar published stands in for spaces
-// without a record until the import writes them all and drops it.
 export function kindOf(id, all = records()) {
   const seen = new Set();
   for (let at = id; at && !seen.has(at); ) {
@@ -37,9 +35,7 @@ export function kindOf(id, all = records()) {
     const rec = all[at];
     if (typeof rec === "string") return KINDS.includes(rec) ? rec : null;
     if (rec?.of) { at = rec.of; continue; }
-    if (rec && "kind" in rec) return KINDS.includes(rec.kind) ? rec.kind : null;
-    const old = (shared("space.types") ?? {})[at];
-    return KINDS.includes(old) ? old : null;
+    return KINDS.includes(rec?.kind) ? rec.kind : null;
   }
   return null;
 }
@@ -53,6 +49,23 @@ export function setRecord(id, { kind, of, folder, machine }) {
   if (machine) rec.machine = machine;
   rec.at = Date.now();
   setShared(KINDS_KEY, { ...records(), [id]: rec });
+}
+
+// One-off load of many records at once (scripts/space-kinds-import.mjs writes the file):
+// { records: { id: { kind } | { of }, folder, machine? }, subspaces: { child: parent }, roots: { ws: [folder] },
+//   drop: [shared key] }. Records and subspaces merge over what is there; roots replace a workspace's.
+export function importKinds({ records: add = {}, subspaces = {}, roots = {}, drop = [] }) {
+  const at = Date.now(), all = { ...records() };
+  for (const [id, rec] of Object.entries(add)) {
+    const r = rec.of ? { of: rec.of, folder: rec.folder } : { kind: KINDS.includes(rec.kind) ? rec.kind : null, folder: rec.folder };
+    if (rec.machine) r.machine = rec.machine;
+    all[id] = { ...r, at };
+  }
+  setShared(KINDS_KEY, all);
+  if (Object.keys(subspaces).length) setShared("subspaces", { ...(shared("subspaces") ?? {}), ...subspaces });
+  const list = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
+  if (Object.keys(roots).length) setShared("workspaces", list.map((w) => (roots[w.id] ? { ...w, roots: roots[w.id] } : w)));
+  for (const key of drop) setShared(key, null);
 }
 
 // The icon a kind draws: a workspace space takes its own workspace's icon (the one whose root is its
