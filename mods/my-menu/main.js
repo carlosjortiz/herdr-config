@@ -201,7 +201,7 @@ export default class Menu extends View {
       const rest = workspaces().filter((w) => w.id !== it[2].ws);
       setShared("workspaces", rest);
       if (shared("workspace.active") === it[2].ws) setShared("workspace.active", rest[0]?.id ?? null);
-    } else if (it[1] === "space.edit") openOverlay({ mod: "subspace", kind: "dialog", width: 520, height: 250, props: { edit: it[2].id } });
+    } else if (it[1] === "space.edit") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 470, props: { edit: it[2].id } });
     else if (it[1] === "subspace.add") openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 480, props: it[2] });
     else if (it[1] === "subspace.detach") {
       const { [it[2].id]: _gone, ...rest } = shared("subspaces") ?? {};

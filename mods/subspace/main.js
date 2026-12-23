@@ -10,11 +10,13 @@
 // A permanent space and a subspace get their kind here (lib.spaces): the chips under the list offer the
 // kinds that fit the folder, the suggested one picked; a workspace's root folder is that workspace, with
 // nothing to pick. A temporary space has no kind.
-// props { edit } edits that space instead: its name and its kind (a worktree's comes from its repo).
+// props { edit } edits that space instead: its name, its kind (a worktree's comes from its repo) and its
+// folder. A new folder moves the space in place (scripts/space-folder.mjs: same id, tabs and terminals),
+// and its idle shells cd there; a worktree's or another machine's space keeps its folder.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile, exec, appHome, notify } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -74,7 +76,16 @@ export default class Subspace extends View {
     // Editing: the space, its record's folder (else where it was made) and its kind as recorded.
     const edited = spaces().find((s) => s.id === props()?.edit);
     const rec = edited && lib.spaces.records()[edited.id];
-    this.edit = edited ? { id: edited.id, folder: rec?.folder ?? edited.folder, of: rec?.of ?? null } : null;
+    // movable: its folder can change here (null while git says whether it is a worktree).
+    this.edit = edited ? { id: edited.id, folder: rec?.folder ?? edited.folder, of: rec?.of ?? null, machine: edited.machine ?? null, movable: rec?.of || edited.machine ? false : null } : null;
+    if (this.edit?.movable === null) cx.spawn(async (cx) => {
+      const ask = (arg) => exec("git", ["rev-parse", "--path-format=absolute", arg], { cwd: this.edit.folder }).catch(() => null);
+      const [top, common] = await Promise.all([ask("--show-toplevel"), ask("--git-common-dir")]);
+      const linked = top?.code === 0 && common?.code === 0 && common.stdout.trim() !== `${top.stdout.trim()}/.git`;
+      this.edit.movable = !linked;
+      if (linked) this.edit.linked = true;
+      cx.notify();
+    });
     if (this.edit) {
       this.nameInput = InputState.new({ value: edited.named ? edited.name : "", placeholder: edited.named ? "" : `${edited.name} (automatic)` });
       this.nameFocused = false;
@@ -106,9 +117,9 @@ export default class Subspace extends View {
     return { list, kind: list.includes(this.picked) ? this.picked : list[0] };
   }
 
-  // The folder the kinds are for: the edited space's, else the one picked.
+  // The folder the kinds are for: the one picked (an edited space that can't move: its own).
   kindFolder() {
-    return this.edit ? this.edit.folder : this.browser.target();
+    return this.edit && !this.edit.movable ? this.edit.folder : this.browser.target() ?? this.edit?.folder;
   }
 
   // A devspace's config (the create-devspace skill seeds it) puts devspace first: read once per folder.
@@ -131,7 +142,7 @@ export default class Subspace extends View {
 
   // A permanent space stays inside the workspace's folders (none set: anywhere).
   allowed(folder) {
-    return this.kind !== "permanent" || !this.roots.length || this.roots.some((r) => lib.folders.within(folder, r));
+    return this.edit || this.kind !== "permanent" || !this.roots.length || this.roots.some((r) => lib.folders.within(folder, r));
   }
 
   // The "Start at" chips: [label, folder].
@@ -152,20 +163,45 @@ export default class Subspace extends View {
     this.close();
   }
 
-  // Saves the edited space: its name (empty: automatic again) and its kind.
-  save() {
+  // Saves the edited space: its folder first (nothing else is saved if that fails), then its name (empty:
+  // automatic again) and its record, kind and folder in one write.
+  save(cx) {
+    if (this.busy) return;
     const s = spaces().find((x) => x.id === this.edit.id);
-    if (!s) return this.fail("This space is gone.");
-    const name = this.nameInput.value().trim();
-    if (name !== (s.named ? s.name : "")) run("space.rename", { id: s.id, name });
-    const { kind } = this.kinds();
-    const rec = lib.spaces.records()[s.id];
-    if (kind !== undefined && (!rec || rec.kind !== kind)) this.record(s, kind, this.edit.folder);
-    this.close();
+    if (!s) return this.fail("This space is gone.", cx);
+    // The folder field still on its own folder (one gone, or not listed yet) is no move.
+    const [typed, filter] = lib.folders.split(this.browser.text);
+    const stays = !filter && lib.folders.norm(typed) === lib.folders.norm(this.edit.folder);
+    const picked = this.edit.movable && !stays ? this.browser.target() : null;
+    if (this.edit.movable && !stays && !picked) return this.fail("Pick an existing folder.", cx);
+    const folder = picked ? picked.replace(/\\+$/, "") || picked : this.edit.folder;
+    const finish = (moved) => {
+      const name = this.nameInput.value().trim();
+      if (name !== (s.named ? s.name : "")) run("space.rename", { id: s.id, name });
+      const { kind } = this.kinds();
+      const rec = lib.spaces.records()[s.id];
+      if (kind !== undefined && (!rec || rec.kind !== kind || moved)) this.record(s, kind, folder);
+      this.close();
+    };
+    if (!picked || lib.folders.norm(folder) === lib.folders.norm(this.edit.folder)) return finish(false);
+    this.busy = true;
+    this.error = "";
+    cx?.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [`${appHome()}/scripts/space-folder.mjs`, s.id, folder, "--cd"], { timeout: 60000 })
+        .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+      let out = null;
+      try { out = JSON.parse(r.stdout.trim().split("\n").pop()); } catch {}
+      this.busy = false;
+      if (!out?.ok) return this.fail(out?.error ?? (r.stderr.trim() || "Couldn't move the space."), cx);
+      const left = out.skipped?.length ?? 0;
+      notify({ title: `${s.name} moved`, body: `Now in ${folder}.${left ? ` ${left} terminal${left > 1 ? "s" : ""} busy or not at a prompt stayed where ${left > 1 ? "they were" : "it was"}.` : ""}`, level: "info", timeout: 5000 });
+      finish(true);
+    });
   }
 
   choose(cx) {
-    if (this.edit) return this.save();
+    if (this.edit) return this.save(cx);
     if (this.kind) return this.create(cx);
     if (this.busy) return;
     const parent = this.parent();
@@ -214,8 +250,9 @@ export default class Subspace extends View {
 
   key(e, cx) {
     if (e.key === "escape") this.close();
-    else if (e.key === "enter" && (e.modifiers?.control || this.edit)) this.choose(cx);
-    else if (this.edit || !this.browser.key(e)) return;
+    // Editing, Enter saves unless the folder field has the keyboard (there it opens a folder).
+    else if (e.key === "enter" && (e.modifiers?.control || (this.edit && !this.browser.focused))) this.choose(cx);
+    else if ((this.edit && !this.browser.focused) || !this.browser.key(e)) return;
     this.error = "";
     cx.stop_propagation();
     cx.notify();
@@ -262,8 +299,7 @@ export default class Subspace extends View {
       .child(h_flex().gap(8).items_center().child(label("Name"))
         .child(div().flex_1().min_w(0).child(Input.new(this.nameInput).h(32).px(10).items_center().rounded(6).border(1)
           .border_color(this.nameFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))))
-      .child(h_flex().gap(8).items_center().child(label("Folder"))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.edit.folder)))
+      .child(this.folderRow(t, label))
       .child(h_flex().gap(8).items_center().child(label("Kind"))
         .child(this.edit.of
           ? div().text_color(t.muted).text_size(12).child(`A worktree: takes the kind of ${parent?.name ?? "its repo's space"}.`)
@@ -271,12 +307,29 @@ export default class Subspace extends View {
       .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
       .child(div().flex_1())
       .child(h_flex().gap(8).items_center().justify_end()
-        .child(div().flex_1().text_size(11).text_color(t.dim).child("↵ save · esc close"))
+        .child(div().flex_1().text_size(11).text_color(t.dim).child(this.edit.movable ? "ctrl+↵ save · ↵ open folder · esc close" : "↵ save · esc close"))
         .child(h_flex().id("subspace-save").flex_none().h(30).px(14).items_center().rounded(6)
           .border_1().border_color(t.solid).bg(t.solid).text_color(t.solid_foreground).text_size(12.5).font_medium()
-          .cursor_pointer().hover((st) => st.opacity(0.88))
-          .on_click(() => this.save())
-          .child("Save")));
+          .when(this.busy, (el) => el.opacity(0.6))
+          .when(!this.busy, (el) => el.cursor_pointer().hover((st) => st.opacity(0.88)))
+          .on_click((_e, cx) => this.save(cx))
+          .child(this.busy ? "Moving…" : "Save")));
+  }
+
+  // The folder: the folder browser where it can change, else the folder and why it stays.
+  folderRow(t, label) {
+    const why = this.edit.of || this.edit.linked ? "A worktree stays where git made it."
+      : this.edit.machine ? "On another machine: its folder can't change here."
+      : this.edit.movable === null ? "…" : null;
+    if (!this.edit.movable) return h_flex().gap(8).items_center().child(label("Folder"))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().truncate().text_color(t.muted).child(this.edit.folder))
+        .when(Boolean(why), (el) => el.child(div().text_size(11).text_color(t.dim).child(why))));
+    return h_flex().gap(8).items_start().child(div().pt(8).child(label("Folder")))
+      .child(v_flex().flex_1().min_w(0).gap(6)
+        .child(this.browser.field(t))
+        .child(this.browser.crumbs(t))
+        .child(this.browser.rows(t, { height: 150 })));
   }
 
   render(cx) {

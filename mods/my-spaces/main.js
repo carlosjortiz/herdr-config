@@ -553,7 +553,7 @@ export default class Spaces extends View {
 
   // Edit space: its name and kind (the mark on a space without a kind; the menu's Edit space…).
   editSpace(w) {
-    openOverlay({ mod: "subspace", kind: "dialog", width: 520, height: 250, props: { edit: w.id } });
+    openOverlay({ mod: "subspace", kind: "dialog", width: 560, height: 470, props: { edit: w.id } });
   }
 
   menu(w) {
