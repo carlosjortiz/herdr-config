@@ -7,10 +7,13 @@
 // one) as a subspace of `parent`: a folder that already has a space moves that
 // space under `parent`, any other gets a new space. Subspaces are kept in shared
 // "subspaces" ({ child: parent }), which the my-spaces sidebar draws.
+// A permanent space and a subspace get their kind here (lib.spaces): the chips under the list offer the
+// kinds that fit the folder, the suggested one picked; a workspace's root folder is that workspace, with
+// nothing to pick. A temporary space has no kind.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile } from "herdr";
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -69,6 +72,9 @@ export default class Subspace extends View {
     const parent = this.parent();
     const start = parent ? place(parent, panes()) : this.roots[0] ?? home();
     this.browser = new lib.folders.FolderBrowser(cx, { start, allowed: (folder) => this.allowed(folder), onChange: () => { this.error = ""; } });
+    this.picked = undefined; // the kind chip clicked (null: none), else the suggested one
+    this.configs = {}; // norm(folder) -> it holds a devspace config (true/false), "asking" meanwhile
+    cx.timer.every(200, (cx) => this.askConfig(cx));
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.browser.focus();
@@ -77,6 +83,31 @@ export default class Subspace extends View {
 
   parent() {
     return spaces().find((s) => s.id === props()?.parent);
+  }
+
+  // The kinds that fit the folder picked, and the one that goes: the chip clicked, else the first.
+  kinds(folder = this.browser.target()) {
+    if (this.kind === "temporary" || !folder) return { list: [], kind: undefined };
+    const list = lib.spaces.suggestKinds(folder, { config: this.configs[lib.folders.norm(folder)] === true });
+    return { list, kind: list.includes(this.picked) ? this.picked : list[0] };
+  }
+
+  // A devspace's config (the create-devspace skill seeds it) puts devspace first: read once per folder.
+  askConfig(cx) {
+    const folder = this.kind !== "temporary" && this.browser.target();
+    const key = folder && lib.folders.norm(folder);
+    if (!key || key in this.configs) return;
+    this.configs[key] = "asking";
+    cx.spawn(async (cx) => {
+      const text = await readTextFile(`${folder.replace(/\\+$/, "")}\\.wade\\devspace.config.json`).catch(() => null);
+      this.configs[key] = text !== null;
+      cx.notify();
+    });
+  }
+
+  // Records space `s`'s kind, picked here.
+  record(s, kind, folder) {
+    if (kind !== undefined) lib.spaces.setRecord(s.id, { kind, folder: (folder ?? s.folder).replace(/\\+$/, ""), machine: s.machine });
   }
 
   // A permanent space stays inside the workspace's folders (none set: anywhere).
@@ -94,8 +125,10 @@ export default class Subspace extends View {
     const folder = this.browser.target();
     if (!folder) return this.fail("Pick an existing folder.", cx);
     if (!this.allowed(folder)) return this.fail(`A permanent space opens inside ${this.roots.join(" or ")}.`, cx);
-    // space.new reports no id: my-tabs takes whichever space appears next as this kind.
-    setShared("space.new.pending", { kind: this.kind, before: spaces().map((s) => s.id), at: Date.now() });
+    // space.new reports no id: my-tabs takes whichever space appears next as this kind, and records
+    // its space kind (spaceKind, undefined: none asked).
+    const { kind } = this.kinds(folder);
+    setShared("space.new.pending", { kind: this.kind, spaceKind: kind, folder: folder.replace(/\\+$/, "") || folder, before: spaces().map((s) => s.id), at: Date.now() });
     run("space.new", { folder: folder.replace(/\\+$/, "") || folder });
     this.close();
   }
@@ -114,6 +147,8 @@ export default class Subspace extends View {
       const subs = shared("subspaces") ?? {};
       for (let id = parent.id; id; id = subs[id]) if (id === there.id) return this.fail(`${there.name} already holds this space.`, cx);
       setShared("subspaces", { ...subs, [there.id]: parent.id });
+      // A space that already has a kind keeps it.
+      if (!lib.spaces.decided(there.id)) this.record(there, this.kinds(folder).kind, folder);
       return this.close();
     }
     this.busy = true;
@@ -126,6 +161,7 @@ export default class Subspace extends View {
         const made = spaces().find((s) => !before.has(s.id));
         if (made) {
           setShared("subspaces", { ...(shared("subspaces") ?? {}), [made.id]: parent.id });
+          this.record(made, this.kinds(folder).kind, folder);
           return this.close();
         }
         await cx.sleep(100);
@@ -151,6 +187,27 @@ export default class Subspace extends View {
     this.error = "";
     cx.stop_propagation();
     cx.notify();
+  }
+
+  // The kind chips: one per kind that fits, the one that goes highlighted; a workspace root shows its
+  // kind alone.
+  kindChips(t) {
+    const { list, kind } = this.kinds();
+    if (!list.length) return div();
+    const folder = this.browser.target();
+    const chip = (k) => {
+      const on = k === kind, icon = lib.spaces.kindIcon(k, folder);
+      return h_flex().id(`kind-${k ?? "none"}`).h(24).px(8).gap(6).items_center().rounded(6).border_1()
+        .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted)
+        .when(on, (el) => el.bg(t.selected))
+        .when(list.length > 1, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.picked = k; this.browser.focus(); cx.notify(); }))
+        .when(Boolean(icon), (el) => el.child(svg(icon).size(12)))
+        .child(k ? `${k[0].toUpperCase()}${k.slice(1)}` : "None");
+    };
+    return h_flex().gap(6).items_center().flex_wrap().text_size(11.5)
+      .child(div().text_color(t.dim).child("Kind"))
+      .children(list.map(chip));
   }
 
   render(cx) {
@@ -190,6 +247,7 @@ export default class Subspace extends View {
       .when(starts.length > 0, (el) => el.child(b.starts(t, starts)))
       .child(b.crumbs(t))
       .child(b.rows(t, { mark: open }))
+      .child(this.kindChips(t))
       .when(Boolean(this.error || outside), (el) => el.child(div().text_size(12).text_color(t.blocked)
         .child(this.error || `Outside the workspace. A permanent space opens inside ${this.roots.join(" or ")}.`)))
       .child(h_flex().justify_end().text_size(11).text_color(t.dim)

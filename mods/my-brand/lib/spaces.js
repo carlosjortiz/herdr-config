@@ -73,6 +73,25 @@ export function importKinds({ records: add = {}, subspaces = {}, roots = {}, dro
   for (const key of drop) setShared(key, null);
 }
 
+// The kinds a new space at `folder` may take, the suggested one first, then null (no kind). A workspace's
+// root folder is that workspace: ["workspace"] alone, nothing to ask. Inside a devspace (a recorded one's
+// folder holds it): code, test or docs. Directly below a workspace's root: devspace first. The old guess
+// (a devspace config, `config`; a "-devspace", test or docs name) only moves its kind to the front.
+const TEST = /(^|[-_.])(qa|tests?|e2e)([-_.]|$)/i;
+const DOCS = /(^|[-_.])docs?([-_.]|$)/i;
+export function suggestKinds(folder, { config = false } = {}) {
+  const f = norm(folder);
+  if (!f) return [];
+  const roots = (Array.isArray(shared("workspaces")) ? shared("workspaces") : []).flatMap((w) => w.roots ?? []).map(norm);
+  if (roots.includes(f)) return ["workspace"];
+  const inDevspace = Object.values(records()).some((r) => r?.kind === "devspace" && r.folder && f.startsWith(`${norm(r.folder)}/`));
+  const below = roots.includes(f.slice(0, f.lastIndexOf("/")));
+  const kinds = inDevspace ? ["code", "test", "docs"] : below ? ["devspace", "code", "test", "docs"] : ["code", "devspace", "test", "docs"];
+  const name = f.split("/").pop();
+  const guess = config || name.endsWith("-devspace") ? "devspace" : TEST.test(name) ? "test" : DOCS.test(name) ? "docs" : null;
+  return [...(kinds.includes(guess) ? [guess] : []), ...kinds.filter((k) => k !== guess), null];
+}
+
 // The icon a kind draws: a workspace space takes its own workspace's icon (the one whose root is its
 // folder, else the one holding it); the others their own. Null: no kind, or a workspace icon that isn't
 // a drawing (a letter or an emoji).

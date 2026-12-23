@@ -4,10 +4,14 @@
 
 import { spaces, panes, machines, focused, run, notify, shared, setShared } from "herdr";
 
+// The code several mods use (mods/my-brand/lib), published by my-brand.
+const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
+
 export const ANCHOR = "space-anchor";
 
 // The subspace dialog can't learn a new space's id (space.new reports none): it leaves
-// { kind, before } in PENDING, and the next space found here that isn't in before is it.
+// { kind, before } in PENDING, and the next space found here that isn't in before is it. A spaceKind
+// there (null included: none) is its kind, recorded through lib.spaces.
 // A "temporary" space gets no anchor, so it closes with its last tab. Every other new space
 // opens with the anchor only: the shell space.new always makes closes once the anchor is in.
 export const TEMPORARY = "space.temporary";
@@ -69,6 +73,7 @@ export class AnchorKeeper {
     const made = spaces().find((s) => !before.has(s.id));
     if (!made) return false;
     setShared(PENDING, null);
+    if (pending.spaceKind !== undefined) lib.spaces?.setRecord(made.id, { kind: pending.spaceKind, folder: pending.folder ?? made.folder, machine: made.machine });
     if (pending.kind === "permanent") this.bare.add(made.id);
     else if (pending.kind === "temporary") {
       setShared(TEMPORARY, { ...(shared(TEMPORARY) ?? {}), [made.id]: true });
