@@ -11,6 +11,7 @@
 // default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
 // and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
 // palette (mod.open, no props), it starts where the focused space is, with nothing locked: Alt+← changes it.
+// From a worktree's space, either way, it is its repo's space that counts.
 // A space with no git repository (a workspace's root folder) shows no issues and asks only what the
 // task is about: the task belongs to the space's folder, for work over several repos or none, and
 // started now its session opens there with that description, with no branch and no worktree.
@@ -47,6 +48,14 @@ const workspaceBadge = (...a) => lib.spaces.workspaceBadge(...a), spaceMark = (.
 const workspaces = () => lib.spaces.workspaces(), spacesIn = (ws) => lib.spaces.spacesIn(ws), treeOf = (...a) => lib.spaces.treeOf(...a);
 const childrenOf = (...a) => lib.spaces.childrenOf(...a), ancestorsOf = (...a) => lib.spaces.ancestorsOf(...a);
 const workspaceOf = (s) => lib.spaces.workspaceOf(s), rootedIn = (folder) => lib.spaces.rootedIn(folder);
+// A worktree's tasks are its repo's: the space of the main checkout, by the record my-spaces keeps, or by
+// the folder that holds .worktrees while there is none. Any other space, or a repo with no space open: itself.
+function repoSpaceOf(s) {
+  const here = spaces().filter((x) => !x.machine);
+  const of = lib.spaces.records()[s.id]?.of;
+  const [main, inside] = norm(s.folder).split("/.worktrees/");
+  return here.find((x) => x.id === of) ?? (inside && here.find((x) => norm(x.folder) === main)) ?? s;
+}
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const lines = (text) => String(text ?? "").split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const isNumber = (q) => /^#?\d+$/.test(q.trim());
@@ -148,7 +157,8 @@ export default class CreateTask extends View {
     }
     // From an anchor the space is given and locked; from the palette it is the focused one, unlocked.
     const palette = !p.global && !p.space;
-    const own = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
+    const at = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
+    const own = at && repoSpaceOf(at);
     const ws = own ? workspaceOf(own) : null;
     const all = ws ? spacesIn(ws) : [];
     const inTree = all.find((s) => s.id === own.id);

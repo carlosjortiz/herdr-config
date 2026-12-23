@@ -43,6 +43,7 @@ export default {
       space("spW", 4, `${SANDBOX}\\.worktrees\\feat-2-x`, [tab("t4", 1)], { name: "feat-2-x" }),
       space("spC", 5, CAOS, [tab("t5", 1)], { name: "caos-devspace" }),
       space("spDR", 6, `${DEVSPACE}\\repos\\space-dev`, [tab("t6", 1)], { name: "space-dev-repo" }),
+      space("spT", 8, "E:\\trees\\feat-3-x", [tab("t8", 1)], { name: "feat-3-x" }),
       space("spB", 7, "D:\\bitallink\\logo", [tab("t7", 1)], { name: "logo" }),
     ],
     panes: [], agents: [], focused: { space: "spS", tab: "t2", pane: null },
@@ -54,7 +55,7 @@ export default {
       ],
       "new-menu.agents": { "": AGENTS },
       subspaces: { spW: "spS", spX: "spS", spDR: "spD" },
-      "space.kinds": { spD: { kind: "devspace", folder: DEVSPACE, at: 1 }, spDR: { kind: "code", folder: `${DEVSPACE}\\repos\\space-dev`, at: 1 } },
+      "space.kinds": { spT: { of: "spS", folder: "E:\\trees\\feat-3-x", at: 1 }, spD: { kind: "devspace", folder: DEVSPACE, at: 1 }, spDR: { kind: "code", folder: `${DEVSPACE}\\repos\\space-dev`, at: 1 } },
       "space.workspace": { spB: { ws: "w3", manual: true } },
     },
   },
@@ -132,6 +133,16 @@ export default {
     await key("enter");
     check(arg("--text") === "Avisar cuando la exportación tarda" && arg("--stage") === "backlog" && runs().at(-1).stage === "backlog", "↵ creates from the text in the backlog");
     check(runs().at(-1).title === "Avisar cuando la exportación tarda" && closes() === before + 1, "the text is the card's title; the dialog closes");
+
+    // A worktree's anchor: the task is its repo's space's, by the folder and by the record my-spaces keeps.
+    const own = () => sim.view.space?.id;
+    await mount({ space: "spW", overlay: "ov2w" });
+    check(own() === "spS" && text().includes("lock.svg") && !text().includes("feat-2-x"), `a worktree's anchor locks its repo's space (${own()})`);
+    await type("From a worktree");
+    await key("enter");
+    check(arg("--folder") === SANDBOX && runs().at(-1).space.id === "spS", "and the task goes there");
+    await mount({ space: "spT", overlay: "ov2t" });
+    check(own() === "spS" && sim.view.ws?.id === "w1", `a worktree outside its repo's folder too (${own()})`);
 
     // 3. Alt+A (keys.json binds it for this mod): the agent search lists installed agents only; picking Pi runs with Pi's argv.
     await mount({ space: "spS", overlay: "ov3" });
