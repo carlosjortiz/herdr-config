@@ -27,6 +27,8 @@ const ISSUES = [
   { number: 2, title: "Añadir el botón de exportación en la vista de historial", branch: null, worktree: null },
   { number: 1, title: "Preparar la estructura base", branch: null, worktree: null },
 ];
+// A repo with more issues than the list shows at once.
+const MANY = Array.from({ length: 24 }, (_, i) => ({ number: 24 - i, title: `Historia ${24 - i}`, branch: null, worktree: null }));
 const AGENTS = [
   { key: "claude", name: "Claude Code", run: ["pwsh", "-File", "claude.ps1"], installed: true, agent: true, icon: "icons/claude.svg" },
   { key: "pi", name: "Pi", run: ["pi"], installed: true, agent: true, icon: "icons/pi.svg" },
@@ -65,7 +67,7 @@ export default {
     if (a.args[0].endsWith("improve-prompt.mjs")) return ok(JSON.stringify({ text: "Corrige el total.\nRevisa el redondeo." }));
     if (a.args.includes("--checkouts")) return ok(line({ checkouts: Object.fromEntries(JSON.parse(a.args.at(-1)).map((f) => [f, f === SANDBOX || f.endsWith("\\repos\\space-dev") ? "main" : null])) }));
     if (a.args.includes("--repos")) return ok(line({ repos: REPOS[a.args[a.args.indexOf("--folder") + 1]] ?? [] }));
-    if (a.args.includes("--issues")) return ok(line({ issues: ISSUES }));
+    if (a.args.includes("--issues")) return ok(line({ issues: a.args.at(-1).endsWith("/repos/caos") ? MANY : ISSUES }));
     return ok("");
   },
   // Claude takes a while to improve a text, so the dialog shows it at work meanwhile.
@@ -262,6 +264,25 @@ export default {
     await key("enter");
     await sim.advance(400);
     check(runs().length === before9 + 1 && arg("--repo") === undefined && arg("--where") === "space" && arg("--folder") === "D:\\personal" && arg("--text") === "Review the week's notes", "the task goes to the folder, with no repo");
+
+    // 9b. More issues than the seven on screen: all of them are in the list, ↓ goes past the seventh with the
+    // list following, and typing goes back to the top.
+    await mount({ space: "spC", overlay: "ov14" });
+    await key("enter");
+    await sim.advance(300);
+    check(MANY.every((it) => text().includes(`"issue-${it.number}"`)), "every open issue is in the list, not only the first seven");
+    const scrolled = [];
+    sim.view.listScroll = new Proxy(sim.view.listScroll, { get: (h, k) => (k === "scroll_to_item" ? (i) => scrolled.push(i) : h[k]) });
+    for (let i = 0; i < 23; i++) await key("down");
+    check(scrolled.at(-1) === 23, `the list follows the highlighted row (${scrolled.at(-1)})`);
+    await type("Historia");
+    check(scrolled.at(-1) === 0 && sim.view.rows().length === 25, "typing goes back to the top, with every match");
+    await type("2");
+    check(sim.view.rows().map((r) => r.number).join() === "2,24,23,22,21,20", "a number still filters, the exact one first");
+    await type("");
+    await key("up");
+    await key("enter");
+    check(arg("--issue") === "1", `↑ from the first row wraps to the last, and ↵ starts it (${arg("--issue")})`);
 
     // 10. The tree of spaces, as the sidebar draws it: the sidebar's order, a subspace under its parent
     // with its type's plain icon, and each row says whether its folder is a repo. Any level is one pick.

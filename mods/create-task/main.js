@@ -32,7 +32,8 @@ import { props, closeOverlay, openOverlay, theme, spaces, shared, exec, appHome,
 
 const SCRIPT = () => `${appHome()}/scripts/create-task.mjs`;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const ROWS = 7;
+// How many rows a list shows at once; it scrolls to the rest. A row is ROW_H high, ROW_GAP from the next.
+const ROWS = 7, ROW_H = 40, ROW_GAP = 2;
 // The dialog's width (mod.json), and its height around the Issue step's rows or the Start screen, for
 // where task-launch's card takes off from.
 const DIALOG_W = 680, DIALOG_H = { base: 250, row: 42, confirm: 280, where: 38 };
@@ -93,7 +94,7 @@ export default class CreateTask extends View {
   setup(cx) {
     lib.spaces.look();
     this.checkouts = {}; // space folder -> "main" | "linked" | null: whether the folder is a repo
-    this.treeScroll = ScrollHandle.new();
+    this.listScroll = ScrollHandle.new();
     this.readCheckouts(cx);
     this.stage = "todo";
     this.where = "auto"; // a key of WHERE
@@ -110,7 +111,7 @@ export default class CreateTask extends View {
     this.improver = new lib.improve.Improver((text) => this.setText(text));
     this.draft = TextareaState.new({ placeholder: "" });
     this.draft.set_auto_grow(2, 10);
-    this.draft.on("change", (_e, cx) => { this.before = this.text; this.text = this.draft.value(); this.problem = ""; this.at = 0; cx.notify(); });
+    this.draft.on("change", (_e, cx) => { this.before = this.text; this.text = this.draft.value(); this.problem = ""; this.moveTo(0); cx.notify(); });
     this.draft.on("submit", (e, cx) => {
       if (e?.shift || !this.lined) return;
       // This field breaks the line on a plain ↵ too, before it says so: take that break back.
@@ -196,7 +197,7 @@ export default class CreateTask extends View {
   go(step, cx) {
     this.step = step;
     this.text = "";
-    this.at = 0;
+    this.moveTo(0);
     this.input.set_value("");
     this.improver.before = null;
     this.improver.problem = "";
@@ -260,7 +261,7 @@ export default class CreateTask extends View {
   // Highlight row `i`, in view.
   moveTo(i) {
     this.at = Math.max(0, i);
-    if (this.step === "space") this.treeScroll.scroll_to_item(this.at);
+    this.listScroll.scroll_to_item(this.at);
   }
 
   // The row a filter highlights: in the tree, the first whose own name matches (one that starts with
@@ -344,15 +345,15 @@ export default class CreateTask extends View {
       pick: (cx) => this.start(cx, { issue: it.number }),
     });
     const trimmed = q.trim();
-    if (!trimmed) return issues.slice(0, ROWS).map(issueRow);
+    if (!trimmed) return issues.map(issueRow);
     if (isNumber(trimmed) && this.repo) {
       const digits = trimmed.replace("#", "");
-      // The exact number first: only ROWS are shown, and #1 is older than every #1x.
+      // The exact number first: #1 is older than every #1x, so it would be at the end.
       const exact = (it) => Number(String(it.number) === digits);
       return issues.filter((it) => String(it.number).startsWith(digits)).sort((a, b) => exact(b) - exact(a)).map(issueRow);
     }
     const words = fold(trimmed).split(/\s+/).filter((w) => w.length > 2);
-    const similar = issues.filter((it) => words.some((w) => fold(it.title).includes(w))).slice(0, ROWS - 1).map(issueRow);
+    const similar = issues.filter((it) => words.some((w) => fold(it.title).includes(w))).map(issueRow);
     return [{ id: "new-text", fresh: true, name: "New task from this text", pick: (cx) => this.start(cx, { text: trimmed }) }, ...similar];
   }
 
@@ -415,7 +416,7 @@ export default class CreateTask extends View {
   // read in one, takes the field that holds them.
   setText(text, at = text.length) {
     this.text = this.before = text;
-    this.at = 0;
+    this.moveTo(0);
     this.problem = "";
     this.lined = this.lined || text.includes("\n") || text.length > 80;
     const field = this.lined ? this.draft : this.input;
@@ -510,7 +511,7 @@ export default class CreateTask extends View {
       this.agentAt = n ? ((this.agentAt ?? 0) + (k === "down" ? 1 : n - 1)) % n : 0;
       cx.notify();
     } else if (k === "down" || k === "up") {
-      const n = this.step === "space" ? this.rows().length : Math.min(this.rows().length, ROWS);
+      const n = this.rows().length;
       this.moveTo(n ? (this.at + (k === "down" ? 1 : n - 1)) % n : 0);
       cx.notify();
     } else if (alt && !control && !shift && (k === "left" || k === "right")) this.moveOnce(cx, k === "left" ? "back" : "forward", "key");
@@ -586,7 +587,7 @@ export default class CreateTask extends View {
   row(t, r, i, digits) {
     const on = i === this.at;
     const badge = { worktree: ["worktree open", t.done], branch: ["has a branch", t.working], new: ["new", t.muted] }[r.badge];
-    return h_flex().id(r.id).min_h(40).px(10).gap(10).items_center().rounded(7)
+    return h_flex().id(r.id).min_h(ROW_H).px(10).gap(10).items_center().rounded(7)
       .when(on, (el) => el.bg(t.selected))
       .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => r.pick(cx))
       .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
@@ -605,7 +606,7 @@ export default class CreateTask extends View {
 
   form(t) {
     const tree = this.step === "space";
-    const rows = tree ? this.rows() : this.rows().slice(0, ROWS);
+    const rows = this.rows();
     const digits = Math.max(1, ...rows.filter((r) => r.number !== undefined).map((r) => String(r.number).length));
     const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
@@ -624,11 +625,10 @@ export default class CreateTask extends View {
       .child(v_flex().gap(2)
         .when(loading, (el) => el.child(h_flex().gap(8).p(10).text_size(12).text_color(t.muted).child(div().frames(SPINNER, 90)).child(this.step === "issue" ? "Reading the issues…" : "Reading the repos…")))
         .when(!loading && !rows.length, (el) => el.child(div().p(10).text_size(12).text_color(t.muted).child(this.step === "issue" && this.issuesProblem ? this.issuesProblem : empty)))
-        .when(tree && rows.length > 0, (el) => el.child(div().relative()
-          .child(v_flex().id("space-tree").max_h(TREE_HEIGHT).overflow_y_scroll().track_scroll(this.treeScroll).gap(2)
+        .when(!loading && rows.length > 0, (el) => el.child(div().relative()
+          .child(v_flex().id(`list-${this.step}`).max_h(tree ? TREE_HEIGHT : ROWS * (ROW_H + ROW_GAP) - ROW_GAP).overflow_y_scroll().track_scroll(this.listScroll).gap(ROW_GAP)
             .children(rows.map((r, i) => this.row(t, r, i, digits).flex_none())))
-          .child(Scrollbar.vertical("space-tree").absolute().inset_0())))
-        .when(!loading && !tree, (el) => el.children(rows.map((r, i) => this.row(t, r, i, digits)))))
+          .child(Scrollbar.vertical(`list-${this.step}`).absolute().inset_0()))))
       .when(this.step === "issue", (el) => el.child(h_flex().gap(8).items_center().text_size(12)
         .child(div().text_color(t.muted).child("Stage"))
         .child(this.stageChip(t, "todo", "To do · start now"))
