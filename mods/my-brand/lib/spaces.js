@@ -59,7 +59,7 @@ export function setRecords(byId) {
 // The kinds a new space at `folder` may take, the suggested one first, then null (no kind). A workspace's
 // root folder is that workspace: ["workspace"] alone, nothing to ask. Inside a devspace (a recorded one's
 // folder holds it): code, test or docs. Directly below a workspace's root: devspace first. The old guess
-// (a devspace config, `config`; a "-devspace", test or docs name) only moves its kind to the front.
+// (the kind the folder's own place file names, `config`; a "-devspace", test or docs name) only moves its kind to the front.
 const TEST = /(^|[-_.])(qa|tests?|e2e)([-_.]|$)/i;
 const DOCS = /(^|[-_.])docs?([-_.]|$)/i;
 export function suggestKinds(folder, { config = false } = {}) {
@@ -71,7 +71,8 @@ export function suggestKinds(folder, { config = false } = {}) {
   const below = roots.includes(f.slice(0, f.lastIndexOf("/")));
   const kinds = inDevspace ? ["code", "test", "docs"] : below ? ["devspace", "code", "test", "docs"] : ["code", "devspace", "test", "docs"];
   const name = f.split("/").pop();
-  const guess = config || name.endsWith("-devspace") ? "devspace" : TEST.test(name) ? "test" : DOCS.test(name) ? "docs" : null;
+  // `config`: the kind the folder's own place file names (a string), true for a place file with none.
+  const guess = typeof config === "string" ? config : config || name.endsWith("-devspace") ? "devspace" : TEST.test(name) ? "test" : DOCS.test(name) ? "docs" : null;
   return [...(kinds.includes(guess) ? [guess] : []), ...kinds.filter((k) => k !== guess), null];
 }
 

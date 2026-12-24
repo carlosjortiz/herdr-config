@@ -16,7 +16,18 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile, exec, appHome, notify } from "herdr";
+import { run, props, closeOverlay, theme, spaces, panes, home, shared, setShared, readTextFile, writeTextFile, exec, appHome, notify } from "herdr";
+
+// A place says what it is in its own .space/config.json: { "kind": "workspace" | "devspace" | ... }.
+const placeFile = (folder) => `${folder.replace(/\\+$/, "")}\\.space\\config.json`;
+const kindIn = (text) => {
+  try {
+    const kind = JSON.parse(text)?.kind;
+    return typeof kind === "string" ? kind : null;
+  } catch {
+    return null;
+  }
+};
 
 // The code several mods use lives in mods/my-brand/lib, which publishes it on this object: a mod can't
 // import another mod's files. `rev` is set once it is there.
@@ -111,7 +122,8 @@ export default class Subspace extends View {
   // The kinds that fit the folder picked, and the one that goes: the chip clicked, else the first.
   kinds(folder = this.kindFolder()) {
     if (this.kind === "temporary" || this.edit?.of || !folder) return { list: [], kind: undefined };
-    const list = lib.spaces.suggestKinds(folder, { config: this.configs[lib.folders.norm(folder)] === true });
+    const config = this.configs[lib.folders.norm(folder)];
+    const list = lib.spaces.suggestKinds(folder, { config: config === "asking" ? false : config ?? false });
     // An edited space's kind stays offered even where it wouldn't be suggested.
     if (this.edit && this.picked !== undefined && !list.includes(this.picked)) list.splice(list.length - 1, 0, this.picked);
     return { list, kind: list.includes(this.picked) ? this.picked : list[0] };
@@ -129,15 +141,35 @@ export default class Subspace extends View {
     if (!key || key in this.configs) return;
     this.configs[key] = "asking";
     cx.spawn(async (cx) => {
-      const text = await readTextFile(`${folder.replace(/\\+$/, "")}\\.wade\\devspace.config.json`).catch(() => null);
-      this.configs[key] = text !== null;
+      const text = await readTextFile(placeFile(folder)).catch(() => null);
+      // The file's own kind when it names one (it is the source for a workspace or a devspace), else
+      // true: a config with no kind is a devspace's, as before.
+      this.configs[key] = text === null ? false : kindIn(text) ?? true;
       cx.notify();
     });
   }
 
   // Records space `s`'s kind, picked here.
   record(s, kind, folder) {
-    if (kind !== undefined) lib.spaces.setRecord(s.id, { kind, folder: (folder ?? s.folder).replace(/\\+$/, ""), machine: s.machine });
+    if (kind === undefined) return;
+    const at = (folder ?? s.folder).replace(/\\+$/, "");
+    lib.spaces.setRecord(s.id, { kind, folder: at, machine: s.machine });
+    if (!s.machine) this.declare(at, kind);
+  }
+
+  // Keeps the folder's own .space/config.json in step with the kind picked: that file is what agents,
+  // the task board and the git hooks read. Only a file that already exists is updated; making one is the
+  // create-devspace skill's job.
+  declare(folder, kind) {
+    const file = placeFile(folder);
+    readTextFile(file).then((text) => {
+      let config;
+      try { config = JSON.parse(text); } catch { return; }
+      if (!config || typeof config !== "object" || config.kind === kind) return;
+      if (kind === null) delete config.kind;
+      else config = { kind, ...config, kind };
+      return writeTextFile(file, `${JSON.stringify(config, null, 2)}\n`, text);
+    }).catch(() => {});
   }
 
   // A permanent space stays inside the workspace's folders (none set: anywhere).

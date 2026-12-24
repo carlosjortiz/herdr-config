@@ -12,7 +12,7 @@ My herdr setup in one repo: settings, keys, programs, my layout, my theme, my mo
 | `mods/` | My 25 mods (below) |
 | `scripts/` | Helpers for agents, Claude Code hooks, and the mod simulator (below) |
 | `AGENTS.local.md` | Notes for agents that work on this setup: read it before a live test |
-| `.wade/tasks.json` | The GitHub project the task board mirrors this repo's tasks to |
+| `.space/` | What this repo is (`kind`) and, under `tasks`, the GitHub project the task board mirrors its tasks to |
 
 ## The layout
 

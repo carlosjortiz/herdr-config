@@ -12,7 +12,7 @@
 //               now, its session opens there, with no branch
 //   --task      start a task the board has in its backlog (looked up from --folder): its issue when it
 //               has one, else its title and what was written about it; the same task moves to todo
-//   --folder    the space the task belongs to, where .wade/tasks.json is looked up (default: --repo)
+//   --folder    the space the task belongs to, where the tasks section of .space/config.json is looked up (default: --repo)
 //   --space     the herdr space of the main checkout, for a story's session (default: a new space)
 //   --existing  the issue's branch exists: open it (no new branch, no reset)
 //   --dry-run   read and name, then print the plan; change nothing
@@ -33,11 +33,11 @@
 //                 it starts that backlog task there; with --text it makes the task for the folder.
 //                 Claude's session holds the task from the start
 //
-// Settings: .wade/tasks.json from the folder up to its workspace root (shared.json's roots), the
+// Settings: the tasks section of .space/config.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
 //   base         "origin/develop"          the branch new branches start from
 //   project      { owner, number, scope }  the GitHub project ("org" or "user"); default: the nearest
-//                                          .wade/devspace.config.json (owner, projectNumber, projectScope)
+//                                          .space/config.json (owner, projectNumber, projectScope)
 //   assign       true                      assign the issue to the viewer
 //   status       { field, from, to }       set the field to `to` when it is empty or in `from`
 //   start        { on }                    the task waits in todo until `on` starts it: a command
@@ -116,6 +116,13 @@ const under = (p, root) => norm(p) === norm(root) || norm(p).startsWith(norm(roo
 
 // ---------- settings ----------
 
+// A place's .space/config.json: its kind, a devspace's project, and the `tasks` section.
+function configIn(dir) {
+  const file = join(dir, ".space", "config.json");
+  return existsSync(file) ? json(readFileSync(file, "utf8")) : null;
+}
+const tasksIn = (dir) => configIn(dir)?.tasks ?? null;
+
 function settingsFor(folder) {
   const shared = json(readFileSync(join(HERE, "..", "shared.json"), "utf8"));
   const roots = (shared.workspaces ?? []).flatMap((w) => w.roots ?? []);
@@ -123,26 +130,23 @@ function settingsFor(folder) {
   // outermost folder above this one that has settings.
   let outermost = null;
   for (let dir = resolve(folder); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".wade", "tasks.json"))) outermost = dir;
+    if (tasksIn(dir)) outermost = dir;
     if (dirname(dir) === dir) break;
   }
   const root = roots.filter((r) => under(folder, r)).sort((a, b) => b.length - a.length)[0] ?? outermost;
-  if (!root) fail(`${folder} is in no herdr workspace (shared.json roots) and no folder above it has .wade/tasks.json`);
-  if (!existsSync(join(root, ".wade", "tasks.json"))) fail(`the workspace ${root} has no .wade/tasks.json`);
+  if (!root) fail(`${folder} is in no herdr workspace (shared.json roots) and no folder above it has a tasks section in .space/config.json`);
+  if (!tasksIn(root)) fail(`the workspace ${root} has no tasks section in its .space/config.json`);
   const files = [];
   for (let dir = resolve(folder); ; dir = dirname(dir)) {
-    const file = join(dir, ".wade", "tasks.json");
-    if (existsSync(file)) files.unshift(file);
+    const tasks = tasksIn(dir);
+    if (tasks) files.unshift(tasks);
     if (norm(dir) === norm(root) || dirname(dir) === dir) break;
   }
-  const settings = Object.assign({}, ...files.map((f) => json(readFileSync(f, "utf8"))));
-  // A devspace names its project in .wade/devspace.config.json.
+  const settings = Object.assign({}, ...files);
+  // A devspace names its project in its own .space/config.json.
   for (let dir = resolve(folder); !settings.project; dir = dirname(dir)) {
-    const file = join(dir, ".wade", "devspace.config.json");
-    if (existsSync(file)) {
-      const d = json(readFileSync(file, "utf8"));
-      if (d.projectNumber) settings.project = { owner: d.owner, number: d.projectNumber, scope: d.projectScope };
-    }
+    const d = configIn(dir);
+    if (d?.projectNumber) settings.project = { owner: d.owner, number: d.projectNumber, scope: d.projectScope };
     if (norm(dir) === norm(root) || dirname(dir) === dir) break;
   }
   return settings;

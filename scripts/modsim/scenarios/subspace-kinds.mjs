@@ -13,7 +13,7 @@ const shared = {
 export default {
   state: { spaces: [], panes: [], shared },
   exec: (a) => (a.command === "cmd" ? ok(["+caos-devspace", "-notes", "-qa-tests", "-group", "-proj"].join("\r\n")) : ok("")),
-  readTextFile: ({ path }) => (/\\proj\\\.wade\\devspace\.config\.json$/i.test(path) ? "{}" : null),
+  readTextFile: ({ path }) => (/\\proj\\\.space\\config\.json$/i.test(path) ? "{}" : null),
   async play(sim, View) {
     const check = (cond, what) => { if (!cond) sim.errors.push(`check failed: ${what}`); };
     const chips = () => [...JSON.stringify(sim.result().snapshots.at(-1).tree).matchAll(/"kind-([a-z]+)"/g)].map((m) => m[1]);
