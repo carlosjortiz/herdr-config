@@ -162,8 +162,18 @@ const fieldValues = `fieldValues(first: 30) { nodes {
   ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
   ... on ProjectV2ItemFieldIterationValue { title field { ... on ProjectV2FieldCommon { name } } } } }`;
 
+// The repo whose issues these are, as gh arguments. With an `upstream` remote gh reads upstream's issues:
+// right for a fork, wrong for a product that only started from someone else's code. So origin is named,
+// unless it is a GitHub fork or `gh repo set-default` already chose one.
+function issueRepo(main) {
+  if (tryGit(main, "config", "--get-regexp", "gh-resolved$") || !tryGit(main, "remote", "get-url", "upstream")) return [];
+  const origin = tryGit(main, "remote", "get-url", "origin");
+  if (!origin) return [];
+  return json(run("gh", ["repo", "view", origin, "--json", "isFork"], { cwd: main })).isFork ? [] : [origin];
+}
+
 function readIssue(main, number, settings) {
-  const repo = json(run("gh", ["repo", "view", "--json", "owner,name"], { cwd: main }));
+  const repo = json(run("gh", ["repo", "view", ...issueRepo(main), "--json", "owner,name"], { cwd: main }));
   const project = settings.project;
   const projectQuery = project
     ? `${project.scope === "user" ? "user" : "organization"}(login: $powner) { projectV2(number: $pnumber) { id
@@ -359,7 +369,8 @@ function reposOf(folder) {
 // The repo's open issues, newest first, each with the branch made for it (`<type>/<n>-...` or
 // `story/<n>`, local or on origin) and the worktree holding that branch, from what git knows now.
 function openIssues(main) {
-  const list = json(run("gh", ["issue", "list", "--state", "open", "--limit", "500", "--json", "number,title"], { cwd: main }));
+  const [repo] = issueRepo(main);
+  const list = json(run("gh", ["issue", "list", ...(repo ? ["--repo", repo] : []), "--state", "open", "--limit", "500", "--json", "number,title"], { cwd: main }));
   const refs = (tryGit(main, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin") || "")
     .toString().split(/\r?\n/).map((r) => r.replace(/^origin\//, "")).filter((r) => r && r !== "HEAD" && r !== "origin");
   const trees = worktrees(main);
