@@ -8,9 +8,10 @@
 // number lists the open issues it starts, words search their titles, and the first row offers a new
 // task from the text (Shift+↵ breaks its line: the field then holds several; Alt+I has Claude improve it). Tab switches To do / Backlog, Alt+A opens the agent picker (keys.json binds it
 // for this mod: "mod:create-task" wins over herdr's global Alt+A while the dialog has the focus) (Claude Code by
-// default, with a search of its own). A space's anchor fixes its workspace and space (locked chips)
-// and starts at Repo or Issue; a workspace root's anchor fixes the workspace. Opened from the command
-// palette (mod.open, no props), it starts where the focused space is, with nothing locked: Alt+← changes it.
+// default, with a search of its own). A space's anchor, a subspace's or a workspace root's too,
+// starts at Repo or Issue with that space picked, and fixes only the workspace (locked chip): Alt+←
+// goes to the workspace's spaces to change it. Opened from the command palette (mod.open, no props),
+// it starts where the focused space is, with nothing locked.
 // From a worktree's space, either way, it is its repo's space that counts.
 // A space with no git repository (a workspace's root folder) shows no issues and asks only what the
 // task is about: the task belongs to the space's folder, for work over several repos or none, and
@@ -46,7 +47,7 @@ const lib = globalThis[Symbol.for("herdr.lib.v1")] ??= {};
 const norm = (p) => lib.spaces.norm(p), under = (p, root) => lib.spaces.under(p, root);
 const workspaceBadge = (...a) => lib.spaces.workspaceBadge(...a), spaceMark = (...a) => lib.spaces.spaceMark(...a);
 const workspaces = () => lib.spaces.workspaces(), spacesIn = (ws) => lib.spaces.spacesIn(ws), treeOf = (...a) => lib.spaces.treeOf(...a);
-const childrenOf = (...a) => lib.spaces.childrenOf(...a), ancestorsOf = (...a) => lib.spaces.ancestorsOf(...a);
+const ancestorsOf = (...a) => lib.spaces.ancestorsOf(...a);
 const workspaceOf = (s) => lib.spaces.workspaceOf(s), rootedIn = (folder) => lib.spaces.rootedIn(folder);
 // A worktree's tasks are its repo's: the space of the main checkout, by the record my-spaces keeps, or by
 // the folder that holds .worktrees while there is none. Any other space, or a repo with no space open: itself.
@@ -86,7 +87,6 @@ export default class CreateTask extends View {
 
   setup(cx) {
     lib.spaces.look();
-    this.top = null; // the space whose part of the tree shows: an anchor's own, with its subspaces
     this.checkouts = {}; // space folder -> "main" | "linked" | null: whether the folder is a repo
     this.treeScroll = ScrollHandle.new();
     this.readCheckouts(cx);
@@ -144,7 +144,7 @@ export default class CreateTask extends View {
         }
       } catch {}
     });
-    // Where it opened: a space's own folder fixes workspace and space; a workspace root's, the workspace.
+    // Where it opened: a task fixes workspace and space; a space's anchor picks its space and fixes the workspace.
     const p = props() ?? {};
     if (p.task) {
       this.task = p.task;
@@ -155,29 +155,16 @@ export default class CreateTask extends View {
       this.locked = new Set(["workspace", "space"]);
       return this.go("repo", cx);
     }
-    // From an anchor the space is given and locked; from the palette it is the focused one, unlocked.
+    // From an anchor the space is given; from the palette it is the focused one. Alt+← changes either.
     const palette = !p.global && !p.space;
     const at = spaces().find((s) => s.id === (palette ? focused()?.space : p.space) && !s.machine);
     const own = at && repoSpaceOf(at);
     const ws = own ? workspaceOf(own) : null;
-    const all = ws ? spacesIn(ws) : [];
-    const inTree = all.find((s) => s.id === own.id);
-    // A workspace's own space: its root folder, or the folder every other space of it is in.
-    const root = Boolean(own && ws) && ((ws.roots ?? []).some((r) => norm(r) === norm(own.folder)) || (all.length > 1 && all.every((s) => under(s.folder, own.folder))));
     this.locked = new Set();
     if (p.global || !ws) return this.go("workspace", cx);
     this.ws = ws;
     if (!palette) this.locked.add("workspace");
-    // From a worktree there is nothing to choose: its repo's space, whatever spaces that one holds.
-    const fromWorktree = Boolean(own) && own.id !== at.id;
-    if (!fromWorktree && (root || (!palette && inTree && childrenOf(inTree, all).length))) {
-      // Here or a space under it; the workspace's own space offers the whole workspace.
-      if (!root) this.top = inTree;
-      this.go("space", cx);
-      return this.moveTo(this.rows().findIndex((r) => r.id === `sp-${own.id}`));
-    }
     this.space = own;
-    if (!palette) this.locked.add("space");
     this.go("repo", cx);
   }
 
@@ -324,7 +311,7 @@ export default class CreateTask extends View {
       }));
     if (this.step === "space") {
       const list = this.ws ? spacesIn(this.ws) : [];
-      const tree = treeOf(list, this.top);
+      const tree = treeOf(list);
       const want = fold(q.trim());
       // What matches, with the parents that lead to it.
       const hits = new Set(tree.filter((x) => fold(x.s.name).includes(want)).flatMap((x) => [x.s, ...ancestorsOf(x.s, list)]).map((s) => s.id));
@@ -593,7 +580,7 @@ export default class CreateTask extends View {
     const digits = Math.max(1, ...rows.filter((r) => r.number !== undefined).map((r) => String(r.number).length));
     const loading = (this.step === "repo" && this.repos.get(norm(this.space?.folder)) === null)
       || (this.step === "issue" && this.issues.get(norm(this.repo?.path)) === null);
-    const label = { workspace: "Workspace", space: this.top ? `${this.top.name}, or a space inside it` : `Space of ${this.ws?.name}: any level`, repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
+    const label = { workspace: "Workspace", space: `Space of ${this.ws?.name}: any level`, repo: "Repo", issue: this.repo ? "Issue number, words of its title, or what the task is about" : "What the task is about" }[this.step];
     const empty = { workspace: "No workspace matches.", space: "No open space matches in this workspace.", repo: "No repo matches.",
       issue: !this.repo ? "This space has no repo: describe the task, and it runs here." : this.text.trim() ? "No open issue matches." : "No open issues." }[this.step];
     const back = this.backTo();

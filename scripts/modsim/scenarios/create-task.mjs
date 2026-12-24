@@ -1,6 +1,6 @@
 // create-task (the New task dialog) against a fake create-task.mjs, driven by the keyboard as a person
 // would: from the global board, Workspace → Space → Issue by typing and ↵, Alt+← going
-// back; from a space's anchor, the locked chips and straight to Issue; a devspace with two repos and
+// back; from a space's anchor, that space picked, straight to Issue, and only the workspace locked; a devspace with two repos and
 // its Repo step; an issue number's autocomplete; a description's "New task from this text" row with
 // the issues that share its words; Tab for Backlog; Alt+A and the agent search; ↵ hands the run to
 // lib.launches, flies its card with task-launch (their scenario plays the run) and closes the dialog;
@@ -83,6 +83,8 @@ export default {
     const closes = () => sim.trace.filter((e) => e.kind === "closeOverlay").length;
     const mount = async (props) => { await sim.mount(View, props); await sim.advance(200); };
 
+    const locks = () => [...sim.view.locked].join();
+
     // 1. The global board: Workspace → Space by typing and ↵; Alt+← goes back; an issue
     // number lists the open issues it starts; ↓ then ↵ creates with the second one.
     await mount({ global: true, overlay: "ov1" });
@@ -121,12 +123,15 @@ export default {
     await key("enter");
     check(runs().length === 1, "a second ↵ starts nothing more");
 
-    // 2. A space's anchor: locked chips, straight to Issue. Tab for Backlog; a description offers a new
+    // 2. A space's anchor: its space picked, straight to Issue; Alt+← changes the space, not the workspace. Tab for Backlog; a description offers a new
     // task first, then the issues that share its words.
     await mount({ space: "spS", overlay: "ov2" });
-    check(text().includes("chip-workspace") && text().includes("chip-space") && text().includes("lock.svg"), "workspace and space locked");
+    check(text().includes("chip-workspace") && text().includes("chip-space") && locks() === "workspace" && text().includes("back to space"), "the space picked, only the workspace locked");
     await key("left", { alt: true });
-    check(text().includes("issue-1072") && !text().includes("back to"), "Alt+← never leaves the locked steps, and the keys row offers no way back");
+    check(sim.view.step === "space" && sim.view.rows()[sim.view.at]?.id === "sp-spS" && text().includes("sp-spRoot") && text().includes("sp-spD"), "Alt+← opens the workspace's spaces, on the one it left");
+    await key("left", { alt: true });
+    check(sim.view.step === "space" && !text().includes("back to"), "Alt+← never leaves the locked workspace, and the keys row offers no way back");
+    await key("enter");
     await key("tab");
     await type("Avisar cuando la exportación tarda");
     check(text().includes("new-text") && text().includes("issue-3") && text().includes("issue-2") && !text().includes("issue-1072"), "new-task row, then issues with the same words");
@@ -138,14 +143,14 @@ export default {
     // A worktree's anchor: the task is its repo's space's, by the folder and by the record my-spaces keeps.
     const own = () => sim.view.space?.id;
     await mount({ space: "spW", overlay: "ov2w" });
-    check(own() === "spS" && text().includes("lock.svg") && !text().includes("feat-2-x"), `a worktree's anchor locks its repo's space (${own()})`);
+    check(own() === "spS" && locks() === "workspace" && !text().includes("feat-2-x"), `a worktree's anchor picks its repo's space (${own()})`);
     await type("From a worktree");
     await key("enter");
     check(arg("--folder") === SANDBOX && runs().at(-1).space.id === "spS", "and the task goes there");
     await mount({ space: "spT", overlay: "ov2t" });
     check(own() === "spS" && sim.view.ws?.id === "w1", `a worktree outside its repo's folder too (${own()})`);
     await mount({ space: "spU", overlay: "ov2u" });
-    check(own() === "spD" && sim.view.step === "issue" && text().includes("lock.svg"), `a worktree of a space with subspaces: that space, with none to choose (${own()}, ${sim.view.step})`);
+    check(own() === "spD" && sim.view.step === "issue" && locks() === "workspace", `a worktree of a space with subspaces: that space, straight to Issue (${own()}, ${sim.view.step})`);
 
     // 3. Alt+A (keys.json binds it for this mod): the agent search lists installed agents only; picking Pi runs with Pi's argv.
     await mount({ space: "spS", overlay: "ov3" });
@@ -175,7 +180,7 @@ export default {
     await key("escape");
     check(closes() === shut + 1, "Esc with no menu closes the dialog");
 
-    // 4. A devspace with two repos: a Repo step; Alt+← from Issue goes back to Repo, not past the lock.
+    // 4. A devspace with two repos: a Repo step; Alt+← from Issue goes back to Repo.
     await mount({ space: "spC", overlay: "ov4" });
     await sim.advance(200);
     check(text().includes("repo-caos-api") && text().includes("repo-caos\""), "two repos: the Repo step lists them");
@@ -277,9 +282,17 @@ export default {
     await sim.advance(300);
     check(sim.view.space?.id === "spD", "the parent itself is a pick like any other");
     await mount({ space: "spD", overlay: "ov16" });
-    check(text().includes('"sp-spD"') && text().includes('"sp-spDR"') && !text().includes("sp-spS") && !text().includes("back to"), "the anchor of a space with subspaces: that space and its own, nothing above");
-    await mount({ space: "spRoot", overlay: "ov17" });
-    check(text().includes('"sp-spS"') && sim.view.rows()[sim.view.at]?.id === "sp-spRoot", "the anchor of the workspace's own space: the whole workspace, itself highlighted");
+    // Any space's anchor starts in that space, whatever spaces it holds or is under; Alt+← opens the whole tree on it.
+    for (const id of ["spD", "spDR", "spRoot"]) {
+      await mount({ space: id, overlay: `ov16-${id}` });
+      check(own() === id && sim.view.step === "issue" && locks() === "workspace", `the anchor of ${id}: that space, nothing to choose (${own()}, ${sim.view.step})`);
+      await key("left", { alt: true });
+      check(["spRoot", "spS", "spD", "spDR"].every((s) => text().includes(`"sp-${s}"`)) && sim.view.rows()[sim.view.at]?.id === `sp-${id}`, `Alt+← from ${id}: the whole workspace, itself highlighted`);
+    }
+    // The palette in a workspace's own space starts there too.
+    sim.state.focused = { space: "spRoot", tab: "t1", pane: null };
+    await mount({ overlay: "ov17" });
+    check(own() === "spRoot" && sim.view.step === "issue" && locks() === "", "the palette in the workspace's own space: that space, nothing locked");
 
     // 11. A workspace with no root folder holds the spaces put there by hand, as in the sidebar.
     await mount({ global: true, overlay: "ov18" });
