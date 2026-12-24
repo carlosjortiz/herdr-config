@@ -25,6 +25,7 @@ const ISSUES = [
   { number: 1069, title: "Auditoría de inspector_actions del gateway", branch: "fix/1069-x", worktree: "D:/w/1069" },
   { number: 3, title: "El total de la exportación redondea mal los decimales", branch: null, worktree: null },
   { number: 2, title: "Añadir el botón de exportación en la vista de historial", branch: null, worktree: null },
+  { number: 1, title: "Preparar la estructura base", branch: null, worktree: null },
 ];
 const AGENTS = [
   { key: "claude", name: "Claude Code", run: ["pwsh", "-File", "claude.ps1"], installed: true, agent: true, icon: "icons/claude.svg" },
@@ -105,6 +106,8 @@ export default {
     await sim.advance(300);
     sim.snapshot("issue step");
     check(text().includes("chip-space") && !text().includes("chip-repo") && text().includes("issue-1072"), "one repo: straight to Issue, the issues listed");
+    await type("1");
+    check(sim.view.rows().map((r) => r.number).join() === "1,1072,1070,1069", `the exact number comes first, so longer ones never push it out (${sim.view.rows().map((r) => r.number)})`);
     await type("10");
     check(text().includes("issue-1072") && text().includes("issue-1069") && !text().includes("issue-3\""), "a number lists the issues it starts");
     const enters = (text().match(/"↵"/g) ?? []).length;

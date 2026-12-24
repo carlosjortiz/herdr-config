@@ -347,7 +347,9 @@ export default class CreateTask extends View {
     if (!trimmed) return issues.slice(0, ROWS).map(issueRow);
     if (isNumber(trimmed) && this.repo) {
       const digits = trimmed.replace("#", "");
-      return issues.filter((it) => String(it.number).startsWith(digits)).map(issueRow);
+      // The exact number first: only ROWS are shown, and #1 is older than every #1x.
+      const exact = (it) => Number(String(it.number) === digits);
+      return issues.filter((it) => String(it.number).startsWith(digits)).sort((a, b) => exact(b) - exact(a)).map(issueRow);
     }
     const words = fold(trimmed).split(/\s+/).filter((w) => w.length > 2);
     const similar = issues.filter((it) => words.some((w) => fold(it.title).includes(w))).slice(0, ROWS - 1).map(issueRow);
