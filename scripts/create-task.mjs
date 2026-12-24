@@ -28,10 +28,14 @@
 //                 gets --name and its first message as arguments; another agent gets herdr's tab name
 //                 and first message (tab.new task)
 //   --model <m>   the model the agent runs with (its --model)
-//   --where space the task is the space's, not a repository's: a session in its folder (--folder), with
-//                 no branch, no worktree and no --repo, for work over several repos or none. With --task
-//                 it starts that backlog task there; with --text it makes the task for the folder.
-//                 Claude's session holds the task from the start
+//   --where <w>   where a task with no issue starts (an issue always gets its branch):
+//                 worktree  a branch and its worktree (default)
+//                 space     a session in the folder, with no branch and no worktree: the main checkout of
+//                           --repo, or --folder without one, for work over several repos or none. With
+//                           --task it starts that backlog task there; with --text it makes the task for
+//                           the folder. Claude's session holds the task from the start
+//                 auto      the naming call says whether the work changes the repository's files:
+//                           worktree when it does or it is unclear, else space
 //
 // Settings: the tasks section of .space/config.json from the folder up to its workspace root (shared.json's roots), the
 // nearest file winning key by key. The workspace root must have one. Keys (all optional):
@@ -274,18 +278,28 @@ const SLUG = "^[a-z0-9]+(-[a-z0-9]+)*$";
 
 // The one model call: the branch type and slug, the title of a task with no issue, the story points
 // an issue lacks. Validated by the JSON schema claude -p enforces, and again here.
-function nameWork({ issue, text, points, titled }) {
+// The agent skills a repository tracks, by name: the others live in the user's home folder.
+function skillsIn(main) {
+  const files = tryGit(main, "ls-files", ":(glob)**/SKILL.md");
+  return typeof files === "string" ? files.split(/\r?\n/).map((f) => f.split("/").at(-2)).filter(Boolean) : [];
+}
+
+// With `repo` ({ name, path }) it also says whether the work changes that repository's files (`changes`).
+function nameWork({ issue, text, points, titled, repo }) {
   const properties = {
     type: { enum: KINDS, description: "feat: new functionality; fix: a bug; refactor: restructuring without new behavior; chore: tooling, config, dependencies" },
     slug: { type: "string", pattern: SLUG, maxLength: 50, description: "short kebab-case branch name in English (translated if the work is described in another language), without the issue number" },
   };
   if (!issue && !titled) properties.title = { type: "string", maxLength: 80, description: "short task title, in the description's language" };
   if (points) properties.points = { enum: points, description: "story points from effort, uncertainty and risk (payments, credits, auth, permissions, stored data, contracts other systems consume)" };
+  if (repo) properties.changes = { enum: ["repo", "elsewhere"], description: "where the files this work changes are. " +
+    "elsewhere: it clearly changes nothing in the repository, such as a change to an agent's skill, prompt or settings in the user's home folder, to another repository or tool, or work that edits no file (check a deploy, write a comment on an issue, research). " +
+    "repo: it changes the repository's code, tests, configuration or documents, or it is unclear. Improving or fixing an agent skill is elsewhere unless the skill is one of those kept in the repository; doing the work with a skill is not a change to that skill" };
   const schema = { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
   const subject = issue
     ? `GitHub issue #${issue.number}: ${issue.title}\nLabels: ${issue.labels.nodes.map((l) => l.name).join(", ") || "none"}\n` +
       (issue.parent ? `Parent: #${issue.parent.number} ${issue.parent.title}\n` : "") + `\n${(issue.body ?? "").slice(0, 6000)}`
-    : `Task description:\n${text.slice(0, 6000)}`;
+    : (repo ? `Repository: ${repo.name} (${repo.path})\nAgent skills kept in this repository: ${skillsIn(repo.path).join(", ") || "none"}\n\n` : "") + `Task description:\n${text.slice(0, 6000)}`;
   const prompt = "Name the git branch for this work. The slug is English words only: translate a Spanish title, never copy its words. " +
     `Answer only with the requested fields.\n\n${subject}`;
   const args = ["-p", "--model", MODEL, "--setting-sources=", "--strict-mcp-config", "--tools", "", "--no-session-persistence",
@@ -376,6 +390,16 @@ function startInPlace(from, folder, how, background) {
   return 0;
 }
 
+// A new task for the folder itself, from its description: in the backlog, or started there.
+function newInPlace({ title, text, folder }, how, opts) {
+  step("board", "Adding the task to the board…");
+  const id = /deferred (?:#\d+ )?as #?(\w+)/.exec(run(process.execPath, [BOARD, "defer", "--title", title, "--detail", text, "--session", BOARD_SESSION], { cwd: folder }))?.[1];
+  if (!id) fail("board defer printed no task id");
+  if (opts.stage === "todo") return startInPlace({ id, title, detail: text }, folder, how, opts.background);
+  emit({ done: { task: id, title, branch: null, path: null, space: null, warnings: [] } });
+  return 0;
+}
+
 // ---------- the run ----------
 
 function main() {
@@ -428,10 +452,14 @@ function main() {
     model: opts.model ?? null,
   };
   const where = opts.where ?? "worktree";
-  if (!["worktree", "space"].includes(where)) fail("--where is worktree or space");
-  if (where === "space" && from) return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
-  // A new task for the space itself (--where space) has no repository, whatever the folder holds.
-  if (where === "space") opts.repo = undefined;
+  if (!["auto", "worktree", "space"].includes(where)) fail("--where is auto, worktree or space");
+  if (where === "space" && opts.issue) fail("an issue starts in its worktree, not with --where space");
+  // In the space itself: no branch, in the repository's main checkout when there is one.
+  if (where === "space") {
+    if (opts.repo) opts.folder = worktrees(opts.repo)[0]?.path ?? opts.folder;
+    opts.repo = undefined;
+    if (from) return startInPlace(from, opts.folder ?? from.cwd, how, opts.background);
+  }
   if (!opts.repo && from) fail("give --repo <checkout>");
   const asIssue = from ? from.issue?.number : opts.issue;
   const text = from ? (from.issue ? undefined : [from.title, from.detail].filter(Boolean).join("\n\n")) : opts.text?.trim();
@@ -447,12 +475,7 @@ function main() {
       emit({ plan: { title, stage: opts.stage, branch: null, worktree: false, session: sessionName(null, title, false), firstPrompt: text, folder: opts.folder } });
       return 0;
     }
-    step("board", "Adding the task to the board…");
-    const id = /deferred (?:#\d+ )?as #?(\w+)/.exec(run(process.execPath, [BOARD, "defer", "--title", title, "--detail", text, "--session", BOARD_SESSION], { cwd: opts.folder }))?.[1];
-    if (!id) fail("board defer printed no task id");
-    if (opts.stage === "todo") return startInPlace({ id, title, detail: text }, opts.folder, how, opts.background);
-    emit({ done: { task: id, title, branch: null, path: null, space: null, warnings: [] } });
-    return 0;
+    return newInPlace({ title, text, folder: opts.folder }, how, opts);
   }
   const number = asIssue ? Number(String(asIssue).replace(/^#/, "")) : null;
   if (asIssue && !Number.isInteger(number)) fail(`--issue ${asIssue} is not a number`);
@@ -484,9 +507,17 @@ function main() {
   let named = null;
   if (!issue || (now && !story && !found) || needsPoints) {
     step("name", issue ? "Naming the branch…" : "Naming the task…");
-    named = nameWork({ issue, text, titled: Boolean(from), points: needsPoints ? settings.storyPoints.scale ?? [1, 2, 3, 5, 8, 13, 21] : null });
+    const repo = now && !issue && where === "auto" ? { name: main.split(/[\\/]/).pop(), path: main } : null;
+    named = nameWork({ issue, text, repo, titled: Boolean(from), points: needsPoints ? settings.storyPoints.scale ?? [1, 2, 3, 5, 8, 13, 21] : null });
   }
   const title = issue ? issue.title : from ? from.title : named.title.trim();
+  if (named?.changes === "elsewhere") {
+    if (opts["dry-run"]) {
+      emit({ plan: { title, stage: opts.stage, branch: null, worktree: false, session: sessionName(null, title, false), firstPrompt: text, folder: main } });
+      return 0;
+    }
+    return from ? startInPlace(from, main, how, opts.background) : newInPlace({ title, text, folder: main }, how, opts);
+  }
   const branch = !now ? null
     : found ? found.branch
     : story ? `story/${number}`

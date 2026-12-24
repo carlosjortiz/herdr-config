@@ -16,6 +16,9 @@
 // A space with no git repository (a workspace's root folder) shows no issues and asks only what the
 // task is about: the task belongs to the space's folder, for work over several repos or none, and
 // started now its session opens there with that description, with no branch and no worktree.
+// In a repo, a task with no issue starts where Alt+W says: Auto (the script's naming call tells whether the
+// work changes the repo: a worktree if so or in doubt, else a session in its folder), Worktree or Session.
+// An issue always gets its branch.
 // With { task } (the task-detail dialog's Start, as `board agents` gives the task) it starts that task instead:
 // its folder fixes where, Repo asks only when the folder has several, then one screen shows the task
 // and ↵ starts it with the agent picked (script's --task): the same task moves to To do.
@@ -32,12 +35,14 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const ROWS = 7;
 // The dialog's width (mod.json), and its height around the Issue step's rows or the Start screen, for
 // where task-launch's card takes off from.
-const DIALOG_W = 680, DIALOG_H = { base: 250, row: 42, confirm: 280 };
+const DIALOG_W = 680, DIALOG_H = { base: 250, row: 42, confirm: 280, where: 38 };
 // The tree of spaces scrolls past this height: ten rows and half of the next.
 const TREE_HEIGHT = 440;
 const DEFAULT_AGENT = "claude";
 // The agents new-menu lists per machine ("" = this computer), as the anchor shows them.
 const KNOWN = "new-menu.agents";
+// Where a task with no issue starts (the script's --where).
+const WHERE = { auto: "Auto", worktree: "Worktree", space: "Session, no branch" };
 const STEPS = ["workspace", "space", "repo", "issue"];
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -91,6 +96,7 @@ export default class CreateTask extends View {
     this.treeScroll = ScrollHandle.new();
     this.readCheckouts(cx);
     this.stage = "todo";
+    this.where = "auto"; // a key of WHERE
     this.text = "";
     this.at = 0;
     this.repos = new Map(); // space folder -> [{ name, path }], null while read
@@ -124,12 +130,13 @@ export default class CreateTask extends View {
     this.agentList = this.installedAgents(shared(KNOWN)?.[""] ?? []);
     this.agent = this.agentList.find((a) => a.key === DEFAULT_AGENT) ?? this.agentList[0] ?? { key: DEFAULT_AGENT, name: "Claude Code" };
     // keys.json's "mod:create-task" commands: alt-a → "agent", escape → "escape", alt-left → "back",
-    // alt-right → "forward", alt-i → "improve" (herdr's own Alt+arrows move between panes).
+    // alt-right → "forward", alt-w → "where", alt-i → "improve" (herdr's own Alt+arrows move between panes).
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "agent") this.setAgentOpen(!this.agentOpen, cx);
         else if (c === "improve") this.improve(cx);
+        else if (c === "where") this.nextWhere(cx);
         else if (c === "escape") this.escapeOnce(cx, "command");
         else if ((c === "back" || c === "forward") && !this.agentOpen) this.moveOnce(cx, c, "command");
       }
@@ -347,6 +354,23 @@ export default class CreateTask extends View {
     return [{ id: "new-text", fresh: true, name: "New task from this text", pick: (cx) => this.start(cx, { text: trimmed }) }, ...similar];
   }
 
+  // Whether there is a choice of where it starts: in a repo, now, and not an issue's task.
+  hasWhere() {
+    return Boolean(this.repo) && (this.step === "confirm" ? !this.task.issue : this.step === "issue" && this.stage === "todo");
+  }
+
+  setWhere(where, cx) {
+    this.where = where;
+    cx.notify();
+    cx.timer.after(30, () => this.focusMain());
+  }
+
+  nextWhere(cx) {
+    if (!this.hasWhere() || this.agentOpen) return;
+    const keys = Object.keys(WHERE);
+    this.setWhere(keys[(keys.indexOf(this.where) + 1) % keys.length], cx);
+  }
+
   agentRows() {
     return ranked(this.agentList, this.agentText ?? "", (a) => a.name);
   }
@@ -451,7 +475,8 @@ export default class CreateTask extends View {
     const log = `${appHome()}/data/create-task/run-${Date.now()}.jsonl`;
     const repoSpace = this.repo && spaces().find((s) => !s.machine && norm(s.folder) === norm(this.repo.path));
     // With no repository the task belongs to the folder, and starts there.
-    const args = [SCRIPT(), ...(this.repo ? ["--repo", this.repo.path] : ["--where", "space"]), "--folder", this.space.folder, "--stage", this.stage, "--log", log,
+    const where = !this.repo ? "space" : this.hasWhere() && !what.issue ? this.where : "worktree";
+    const args = [SCRIPT(), ...(this.repo ? ["--repo", this.repo.path] : []), "--where", where, "--folder", this.space.folder, "--stage", this.stage, "--log", log,
       ...(what.task ? ["--task", String(what.task)] : what.issue ? ["--issue", String(what.issue)] : ["--text", what.text]),
       "--agent", this.agent.key, ...(this.agent.run ? ["--agent-run", JSON.stringify(this.agent.run)] : []),
       ...(repoSpace ? ["--space", repoSpace.id] : [])];
@@ -459,6 +484,7 @@ export default class CreateTask extends View {
     const title = what.task ? `#${this.task.id} ${this.task.title}` : issue ? `#${issue.number} ${issue.title}` : what.issue ? `#${what.issue}` : what.text.split(/\r?\n/)[0];
     const shown = Math.min(this.rows().length, ROWS);
     const dialog = { w: DIALOG_W, h: this.step === "confirm" ? DIALOG_H.confirm : DIALOG_H.base + DIALOG_H.row * shown };
+    if (this.hasWhere()) dialog.h += DIALOG_H.where;
     // Where it starts, for its card's chips as this dialog's: the workspace, and the space after the ones it is under.
     const above = this.space.id ? ancestorsOf(this.space, lib.spaces.allSpaces()) : [];
     const ws = this.ws && { id: this.ws.id, name: this.ws.name, icon: this.ws.icon, style: this.ws.style, color: this.ws.color };
@@ -476,6 +502,7 @@ export default class CreateTask extends View {
     else if (k === "escape") this.escapeOnce(cx, "key");
     // Alt+A comes as the "agent" command (keys.json); the key itself only where no binding takes it.
     else if (alt && k === "a") this.setAgentOpen(!this.agentOpen, cx);
+    else if (alt && k === "w") this.nextWhere(cx);
     else if (this.agentOpen && (k === "down" || k === "up")) {
       const n = this.agentRows().length;
       this.agentAt = n ? ((this.agentAt ?? 0) + (k === "down" ? 1 : n - 1)) % n : 0;
@@ -605,6 +632,7 @@ export default class CreateTask extends View {
         .child(this.stageChip(t, "todo", "To do · start now"))
         .child(this.stageChip(t, "backlog", "Backlog · later"))
         .child(this.kbd(t, "Tab"))))
+      .when(this.hasWhere(), (el) => el.child(this.whereRow(t)))
       .when(Boolean(this.problem || this.improver.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem || this.improver.problem)))
       .child(h_flex().justify_end().gap(14).pt(10).border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .when(!this.lined, (el) => el.child("↑↓ choose"))
@@ -628,8 +656,10 @@ export default class CreateTask extends View {
         .text_size(12).text_color(t.muted).child(detail.length > 420 ? detail.slice(0, 420) + "…" : detail)))
       .child(div().text_size(12).text_color(t.muted).child(task.issue
         ? `Starts issue #${task.issue.number}: its branch in ${this.repo.name}, and ${this.agent.name} on it. The task moves to To do.`
-        : !this.repo ? `Opens ${this.agent.name} in ${this.space.name}, as the folder stands, with no branch. The task moves to To do.`
+        : !this.repo || this.where === "space" ? `Opens ${this.agent.name} in ${this.repo?.name ?? this.space.name}, as the folder stands, with no branch. The task moves to To do.`
+        : this.where === "auto" ? `Opens ${this.agent.name} in a new branch and worktree of ${this.repo.name} when the task changes its files, else in its folder with no branch. The task moves to To do.`
         : `Makes its branch and worktree in ${this.repo.name}, and opens ${this.agent.name} on it. The task moves to To do.`))
+      .when(this.hasWhere(), (el) => el.child(this.whereRow(t)))
       .when(Boolean(this.problem), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.problem)))
       .child(h_flex().gap(14).pt(10).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.muted)
         .child(div().flex_1())
@@ -642,11 +672,22 @@ export default class CreateTask extends View {
           .child("Start").child(this.kbd(t, "↵"))));
   }
 
+  whereRow(t) {
+    return h_flex().gap(8).items_center().text_size(12)
+      .child(div().text_color(t.muted).child("Where"))
+      .children(Object.entries(WHERE).map(([id, label]) => this.choice(t, `where-${id}`, label, this.where === id, (cx) => this.setWhere(id, cx))))
+      .child(this.kbd(t, "Alt+W"))
+      .when(this.step === "issue", (el) => el.child(div().text_size(11).text_color(t.muted).child("An issue always gets a worktree")));
+  }
+
   stageChip(t, id, label) {
-    const on = this.stage === id;
-    return h_flex().id(`stage-${id}`).h(26).px(10).items_center().rounded(6).border(1).flex_none()
+    return this.choice(t, `stage-${id}`, label, this.stage === id, (cx) => { this.stage = id; cx.notify(); cx.timer.after(30, () => this.focusMain()); });
+  }
+
+  choice(t, id, label, on, pick) {
+    return h_flex().id(id).h(26).px(10).items_center().rounded(6).border(1).flex_none()
       .border_color(on ? t.accent : t.border).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
-      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.stage = id; cx.notify(); cx.timer.after(30, () => this.focusMain()); })
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => pick(cx))
       .child(label);
   }
 

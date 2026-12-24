@@ -216,7 +216,7 @@ export default {
     await key("a", { alt: true });
     await type("p", "agentInput");
     await key("enter");
-    check(sim.view.agent.key === "pi" && text().includes("opens Pi on it"), "Alt+A picks the agent, and the screen names it");
+    check(sim.view.agent.key === "pi" && text().includes("Opens Pi in a new branch"), "Alt+A picks the agent, and the screen names it");
     before = closes();
     await key("enter");
     await sim.advance(400);
@@ -343,5 +343,40 @@ export default {
     check(sim.view.lined && sim.view.draft.value() === "Corrige el total.\nRevisa el redondeo." && !text().includes("improving-row-0"), "the answer is in the field, over several lines");
     await sim.click("improve-undo");
     check(sim.view.draft.value() === "arregla el total" && !text().includes("improve-undo"), "Undo brings back what was typed");
+
+    // 14. Where a task with no issue starts: Auto unless Alt+W or a click says otherwise; never asked for
+    // an issue, the backlog or a space with no repo.
+    await mount({ space: "spS", overlay: "ov22" });
+    check(text().includes("where-auto") && sim.view.where === "auto", "a repo's space asks where, Auto picked");
+    sim.snapshot("where");
+    await type("mejora la skill");
+    await key("enter");
+    check(arg("--where") === "auto" && Boolean(arg("--repo")), "Auto goes to the script with the repo");
+    await mount({ space: "spS", overlay: "ov23" });
+    await key("w", { alt: true });
+    await key("w", { alt: true });
+    await type("mejora la skill");
+    await key("enter");
+    check(arg("--where") === "space" && Boolean(arg("--repo")), "Alt+W twice: a session with no branch");
+    await mount({ space: "spS", overlay: "ov24" });
+    await sim.click("where-space");
+    await type("1072");
+    await key("enter");
+    check(arg("--issue") === "1072" && arg("--where") === "worktree", "an issue gets its worktree whatever is picked");
+    await mount({ space: "spS", overlay: "ov25" });
+    await key("tab");
+    check(!text().includes("where-auto"), "the backlog has no where");
+    await mount({ space: "spRoot", overlay: "ov26" });
+    check(!text().includes("where-auto"), "nor has a space with no repo");
+    const backlog = { id: "1610", title: "Mejorar la skill", detail: "En ~/.claude/skills", cwd: SANDBOX, stage: "backlog", issue: null };
+    await mount({ task: backlog, overlay: "ov27" });
+    check(text().includes("where-auto"), "a backlog task's start asks where too");
+    await sim.click("where-space");
+    check(text().includes("with no branch"), "and says what the pick does");
+    sim.snapshot("start where");
+    await key("enter");
+    check(arg("--task") === "1610" && arg("--where") === "space", "the backlog task starts as a session");
+    await mount({ task: { ...backlog, issue: { number: 1072 } }, overlay: "ov28" });
+    check(!text().includes("where-auto"), "a backlog task with an issue has no where");
   },
 };

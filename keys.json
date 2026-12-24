@@ -86,6 +86,7 @@
   "mod:create-task": {
     "alt-a": "create-task.agent",
     "alt-i": "create-task.improve",
+    "alt-w": "create-task.where",
     "alt-left": "create-task.back",
     "alt-right": "create-task.forward",
     "escape": "create-task.escape"
