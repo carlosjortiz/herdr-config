@@ -103,21 +103,26 @@ function startTask(task) {
 
 // What the global board needs to say where each card belongs, read from Herdr once per render: every
 // space of this computer with its place, the parent map, and each top space's workspace. Asking spaces()
-// and panes() per card made a render with many spaces run out of time.
+// and panes() per card made a render with many spaces run out of time, and so did comparing each card's
+// folder with every space's: `byPlace` finds a space by its folder (the first of those in one folder).
 function lineageIndex() {
   const firstCwd = new Map();
   for (const p of panes()) if (p.cwd && !firstCwd.has(p.tab)) firstCwd.set(p.tab, p.cwd);
   const all = spaces();
   const list = all.filter((s) => !s.machine).map((s) => ({ s, at: norm((s.tabs ?? []).map((c) => firstCwd.get(c.id)).find(Boolean) || s.folder) }));
+  const workspaces = Array.isArray(shared("workspaces")) ? shared("workspaces") : [];
+  const byPlace = new Map();
+  for (const x of list) if (x.at && !byPlace.has(x.at)) byPlace.set(x.at, x);
   return {
-    list,
+    byPlace,
     byId: new Map(all.map((x) => [x.id, x])),
     subs: shared("subspaces") ?? {},
     spaceWs: shared("space.workspace") ?? {},
-    workspaces: Array.isArray(shared("workspaces")) ? shared("workspaces") : [],
+    workspaces,
+    roots: workspaces.flatMap((w) => (w.roots ?? []).map((root) => ({ w, at: norm(root) }))).filter((x) => x.at),
     placeOf: new Map(list.map((x) => [x.s.id, x.at])),
     worktrees: new Set(list.filter((x) => /\\\.worktrees\\/.test(x.at)).map((x) => x.s.id)),
-    memo: new Map(),
+    memo: new Map(), // by folder as given, so a card asks for its place without normalizing it again
   };
 }
 
@@ -130,9 +135,7 @@ function workspaceOf(top, ix) {
   if (stored?.manual && byId(stored.ws)) return byId(stored.ws);
   const at = ix.placeOf.get(top.id) ?? "";
   let rule = null;
-  for (const w of ix.workspaces) for (const root of w.roots ?? []) {
-    if (under(at, root) && norm(root).length > (rule?.depth ?? -1)) rule = { w, depth: norm(root).length };
-  }
+  for (const x of ix.roots) if (x.at.length > (rule?.at.length ?? -1) && (at === x.at || at.startsWith(x.at + "\\"))) rule = x;
   return rule?.w ?? byId(stored?.ws);
 }
 
@@ -140,10 +143,10 @@ function workspaceOf(top, ix) {
 // holds it (the deepest), and above it its parent spaces (a worktree's is the space of its checkout)
 // and its workspace. { top, chain, workspace } or null when no space holds it.
 function belonging(cwd, ix) {
-  const key = norm(cwd);
-  if (ix.memo.has(key)) return ix.memo.get(key);
+  if (ix.memo.has(cwd)) return ix.memo.get(cwd);
+  // From the folder up, the first one a space is in.
   let best = null;
-  for (const x of ix.list) if (x.at && under(key, x.at) && x.at.length > (best?.at.length ?? -1)) best = x;
+  for (let at = norm(cwd); at && !best; at = at.slice(0, Math.max(0, at.lastIndexOf("\\")))) best = ix.byPlace.get(at) ?? null;
   let out = null;
   if (best) {
     let chain = [best.s];
@@ -157,7 +160,7 @@ function belonging(cwd, ix) {
     const top = chain[0];
     out = { top, chain, workspace: workspaceOf(top, ix) };
   }
-  ix.memo.set(key, out);
+  ix.memo.set(cwd, out);
   return out;
 }
 
